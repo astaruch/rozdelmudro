@@ -99,10 +99,6 @@ export interface OnboardingDictionary {
   profileNotLoggedInDesc: string;
   inviteGuestHelper: string;
 
-  // Post-join `iOS-1+` guard (`PwaInstallGuideModal` & `PushAndInstallCard`)
-  iosGuestPostJoinWarningTitle: string;
-  iosGuestPostJoinWarningBody: string;
-
   // Invite Step 1b (Reload-safe merge consent)
   mergeStepTag: string;
   mergeTitle: (count: number) => string;
@@ -248,10 +244,6 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   profileNotLoggedInDesc:
     'Prihláste sa alebo si vytvorte účet, aby boli vaše výlety a platobné údaje dostupné na každom zariadení.',
   inviteGuestHelper: 'Bez hesla — PIN alebo účet si môžete pridať kedykoľvek neskôr.',
-
-  iosGuestPostJoinWarningTitle: 'Už ste vo výlete bez účtu',
-  iosGuestPostJoinWarningBody:
-    'iOS oddeľuje pamäť Safari od aplikácie na ploche. Aby ste o výlety neprišli po pridaní na plochu, najprv si v Profile vytvorte účet alebo si v každom výlete nastavte 4-miestny PIN.',
 
   mergeStepTag: 'Pred výberom mena',
   mergeTitle: (count) =>
@@ -448,10 +440,6 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
     'Přihlaste se nebo si vytvořte účet, aby byly vaše výlety a platební údaje dostupné na každém zařízení.',
   inviteGuestHelper: 'Bez hesla — PIN nebo účet si můžete přidat kdykoli později.',
 
-  iosGuestPostJoinWarningTitle: 'Už jste ve výletu bez účtu',
-  iosGuestPostJoinWarningBody:
-    'iOS odděluje paměť Safari od aplikace na ploše. Abyste o výlety nepřišli po přidání na plochu, nejprve si v Profilu vytvořte účet nebo si v každém výletu nastavte 4místný PIN.',
-
   mergeStepTag: 'Před výběrem jména',
   mergeTitle: (count) =>
     count === 1
@@ -644,10 +632,6 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   profileNotLoggedInDesc:
     'Log in or sign up to keep your trips and payment details synced across all your devices.',
   inviteGuestHelper: 'No password needed — add a PIN or sign up anytime later.',
-
-  iosGuestPostJoinWarningTitle: 'You already joined a trip as a guest',
-  iosGuestPostJoinWarningBody:
-    'iOS separates Safari storage from the Home Screen app. To keep your trips after installing, sign up in Profile first or set a 4-digit PIN in each trip.',
 
   mergeStepTag: 'Before picking your name',
   mergeTitle: (count) =>

@@ -456,7 +456,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(window.location.hash).toBe(`#/t/${invitedTrip.trip.id}`);
   });
 
-  it('shows post-join iOS-1+ guest install guard in PwaInstallBanner, PwaInstallGuideModal (both hosts), and PushAndInstallCard only for non-webview iOS guests with >= 1 trip', async () => {
+  it('keeps optional iOS visual install guide and Apple in-app webview tip intact while omitting post-join iOS guest storage scare banners everywhere', async () => {
     window.__RM_FORCE_IOS_INSTALL_GUIDE__ = true;
 
     const ownerRepo = createLocalRepository({
@@ -482,19 +482,21 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
       newNickname: 'Petra',
     });
 
-    // 1. Inside full App (PwaInstallBanner modal host + AccountSettingsView PushAndInstallCard)
+    // 1. Inside full App (PwaInstallBanner modal host + AccountSettingsView PushAndInstallCard): zero guest storage scare banners
     const appView = renderWithApp(guestRepo, 'sk');
     expect(await screen.findByTestId('pwa-ios-guide')).toBeInTheDocument();
-    expect(screen.getByTestId('pwa-ios-banner-guest-guard')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-ios-banner-guest-guard')).not.toBeInTheDocument();
 
-    // Open PwaInstallGuideModal via PwaInstallBanner host -> warning appears on iOS tab
+    // Open PwaInstallGuideModal via PwaInstallBanner host -> visual steps stay intact with zero guest storage warning
     fireEvent.click(screen.getByTestId('pwa-open-guide-btn'));
-    expect(await screen.findByTestId('pwa-guide-ios-guest-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('pwa-guide-steps-ios')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('pwa-guide-close-btn'));
 
-    // Open Profile -> PushAndInstallCard shows post-join iOS guest guard
+    // Open Profile -> PushAndInstallCard keeps install helper with zero post-join iOS guest storage warning
     fireEvent.click(screen.getByTestId('header-account-btn'));
-    expect(await screen.findByTestId('account-ios-guest-install-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-pwa-install-helper')).toBeInTheDocument();
+    expect(screen.queryByTestId('account-ios-guest-install-guard')).not.toBeInTheDocument();
     appView.unmount();
 
     // 2. Standalone AccountSettingsView fallback modal host (without PwaInstallBanner mounted)
@@ -502,21 +504,26 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
       <ThemeProvider initialTheme="light">
         <I18nProvider initialLocale="sk">
           <SyncProvider repository={guestRepo}>
-            <AccountSettingsView showIosGuestInstallGuard />
+            <AccountSettingsView />
           </SyncProvider>
         </I18nProvider>
       </ThemeProvider>,
     );
-    expect(await screen.findByTestId('account-ios-guest-install-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-pwa-install-helper')).toBeInTheDocument();
+    expect(screen.queryByTestId('account-ios-guest-install-guard')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('account-open-pwa-guide-btn'));
-    expect(await screen.findByTestId('pwa-guide-ios-guest-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('pwa-guide-steps-ios')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     standaloneView.unmount();
 
-    // 3. Guard MUST NOT appear when inAppWebview === true
+    // 3. In-app webview tip inside PwaInstallGuideModal stays intact (Apple Add to Home Screen limitation)
     window.__RM_FORCE_IN_APP_WEBVIEW__ = true;
     const webviewView = renderWithApp(guestRepo, 'sk');
     expect(await screen.findByTestId('pwa-ios-guide')).toBeInTheDocument();
     expect(screen.queryByTestId('pwa-ios-banner-guest-guard')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pwa-open-guide-btn'));
+    expect(await screen.findByTestId('pwa-guide-webview-warning')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     webviewView.unmount();
   });
 
