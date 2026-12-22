@@ -247,14 +247,18 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     fireEvent.change(langSelect, { target: { value: 'en' } });
     expect(screen.getByTestId('continue-as-guest-btn')).toHaveTextContent('Continue as guest');
 
-    // (i) toggle opens truthful neutral Callout with iOS Safari 7-day note
+    // (i) toggle opens neutral Callout without Safari 7-day note; Compare dialog also omits Safari 7-day note
     const infoBtn = screen.getByTestId('guest-info-toggle-btn');
     expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(infoBtn);
     expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
     const infoCallout = screen.getByTestId('guest-info-callout');
-    expect(infoCallout).toHaveTextContent(/Safari/i);
+    expect(infoCallout).not.toHaveTextContent(/Safari/i);
     expect(infoCallout).not.toHaveTextContent('100%');
+    fireEvent.click(screen.getByTestId('welcome-compare-options-btn'));
+    const compareDialog = await screen.findByTestId('account-compare-dialog');
+    expect(compareDialog).not.toHaveTextContent(/Safari/i);
+    fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
     // reCAPTCHA attribution links are rendered with >=44px touch targets
     expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();

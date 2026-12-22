@@ -251,7 +251,7 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 Account-Only OFF (344x882)');
     await assertWcagAA(page, 'Invite Step 1 Account-Only OFF (344x882)');
 
-    // 2b. Shareable &flag_guest=on in chat webview + iOS simultaneously -> strictly isolated single webview card (never stacks green iOS guide)
+    // 2b. Shareable &flag_guest=on in chat webview + iOS simultaneously -> 1-tap straight to Step 2 (zero webview/iOS walls)
     const guestInviteUrl = `${inviteUrl}&flag_guest=on`;
     await page.goto(guestInviteUrl);
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
@@ -259,36 +259,28 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     expect(page.url()).not.toContain('flag_guest');
 
     await page.getByTestId('invite-continue-as-guest-btn').click();
-    await expect(page.getByTestId('invite-webview-guest-callout')).toBeVisible();
+    await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
     await expect(page.getByTestId('invite-ios-install-first-callout')).toHaveCount(0);
-    const showLinkBtn = page.getByTestId('invite-webview-show-link-btn');
-    await expect(showLinkBtn).toHaveAttribute('aria-expanded', 'false');
-    await showLinkBtn.click();
-    await expect(showLinkBtn).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByTestId('invite-webview-raw-link-input')).toBeVisible();
-    await expect(page.getByTestId('invite-webview-raw-link-input')).toHaveValue(/flag_guest=on/);
     expect(page.url()).not.toContain('?k=');
-    await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 Chat Webview Guide (344x882)');
-    await assertWcagAA(page, 'Invite Step 1 Chat Webview Guide (344x882)');
 
-    // 3. Non-webview iOS Invite Step 1 (&flag_guest=on) -> 3-step `nainštalujete` guide -> Step 2 C1 radio + D2-A M2 Show all (6) + PIN unlock
-    await page.getByTestId('invite-header-back-btn').click();
+    // 3. Non-webview iOS Invite Step 1 (&flag_guest=on) -> AccountCompareDialog omits Safari 7-day note, and 1-tap Continue as guest enters Step 2 directly
+    await page.getByTestId('invite-step2-back-to-step1-btn').click();
     await page.evaluate(() => {
       const w = window as unknown as { __RM_FORCE_IN_APP_WEBVIEW__?: boolean };
       w.__RM_FORCE_IN_APP_WEBVIEW__ = false;
     });
     await page.goto(guestInviteUrl);
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
-    await page.getByTestId('invite-continue-as-guest-btn').click();
-    await expect(page.getByTestId('invite-ios-install-first-callout')).toBeVisible();
-    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
-    await expect(page.getByTestId('invite-ios-install-first-callout')).toContainText(/nainštalujete/i);
-    await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 iOS 3-Step Guide (344x882)');
-    await assertWcagAA(page, 'Invite Step 1 iOS 3-Step Guide (344x882)');
+    await page.getByTestId('invite-compare-options-btn').click();
+    await expect(page.getByTestId('account-compare-dialog')).toBeVisible();
+    await expect(page.getByTestId('account-compare-dialog')).not.toContainText(/Safari/i);
+    await page.getByTestId('account-compare-done-btn').click();
 
-    // Proceed to Step 2 -> verify Krok 2 z 2, M1 social proof, C1 radio >= 44px touch target, and D2-A M2 top-5 -> Show all (6)
-    await page.getByTestId('invite-ios-continue-browser-btn').click();
+    await page.getByTestId('invite-continue-as-guest-btn').click();
     await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+    await expect(page.getByTestId('invite-ios-install-first-callout')).toHaveCount(0);
+    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
     await expect(page.getByTestId('invite-step2-eyebrow-tag')).toContainText('Krok 2 z 2');
     await expect(page.getByTestId('invite-social-proof')).toContainText('Adam');
     await expect(page.getByTestId('invite-taken-list').locator(':scope > li')).toHaveCount(5);

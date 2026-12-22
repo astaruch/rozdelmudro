@@ -14,7 +14,6 @@ import type { SyncAccountStatus } from '../../sync/types';
 import { AccountCompareDialog } from '../AccountCompareDialog';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from '../auth/InlineAuthForm';
 import {
-  isIosInstallGuideEligible,
   isStandaloneDisplayMode,
   usePwaInstallState,
 } from '../PwaInstallBanner';
@@ -230,7 +229,6 @@ export function WelcomeLandingView({
   );
   const pwaInstall = usePwaInstallState();
   const isStandaloneMode = pwaInstall.standalone || isStandaloneDisplayMode();
-  const showIosSevenDayNote = !isStandaloneMode && (pwaInstall.iosEligible || isIosInstallGuideEligible());
 
   const [guestInfoOpen, setGuestInfoOpen] = useState<boolean>(false);
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
@@ -368,11 +366,6 @@ export function WelcomeLandingView({
                 <Callout id={guestInfoId} variant="neutral" size="xs" data-testid="guest-info-callout">
                   <div className="space-y-1">
                     <p>{obs.guestInfoBody}</p>
-                    {showIosSevenDayNote && (
-                      <p className="font-semibold text-[var(--rm-text)]">
-                        {obs.guestInfoIosSevenDayNote}
-                      </p>
-                    )}
                     <div>
                       <Button
                         type="button"
@@ -403,7 +396,6 @@ export function WelcomeLandingView({
               )}
               <AccountCompareDialog
                 open={compareOpen}
-                showIosSevenDayNote={showIosSevenDayNote}
                 onClose={() => setCompareOpen(false)}
               />
             </div>

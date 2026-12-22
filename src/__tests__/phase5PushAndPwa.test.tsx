@@ -1400,44 +1400,14 @@ describe('Phase 5 — Detailed Web Push Backend, Bundled Zero-CDN SW, PWA Instal
         });
         expect(window.location.href).not.toContain(created.inviteSecret);
 
-        // On iOS non-standalone Safari, tapping Continue as guest reveals the 3-step `nainštalujete` guide
-        // AND the top PwaInstallBanner strip is suppressed on all Invite steps (while modal host stays mounted!)
+        // On iOS non-standalone Safari, tapping Continue as guest goes straight to Step 2 in 1 tap
+        // with zero pre-join install wall, while the top PwaInstallBanner strip stays suppressed on Invite steps
         expect(screen.queryByTestId('pwa-ios-guide')).not.toBeInTheDocument();
         fireEvent.click(screen.getByTestId('invite-continue-as-guest-btn'));
-        expect(screen.getByTestId('invite-ios-install-first-callout')).toBeInTheDocument();
-        expect(screen.getByTestId('invite-ios-install-first-callout')).toHaveTextContent(/nainštalujete/i);
+        expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
+        expect(screen.queryByTestId('invite-ios-install-first-callout')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('invite-webview-guest-callout')).not.toBeInTheDocument();
         expect(screen.queryByTestId('pwa-ios-guide')).not.toBeInTheDocument();
-
-        // When both navigator.clipboard.writeText and document.execCommand('copy') fail/deny, do NOT show false-positive notice
-        writeTextMock.mockRejectedValueOnce(new Error('Clipboard blocked'));
-        const originalExecCommand = document.execCommand;
-        document.execCommand = vi.fn().mockReturnValue(false);
-        try {
-          fireEvent.click(screen.getByTestId('invite-copy-link-btn'));
-          await waitFor(() => {
-            expect(writeTextMock).toHaveBeenCalledTimes(1);
-            expect(document.execCommand).toHaveBeenCalledWith('copy');
-          });
-          expect(screen.getByTestId('invite-copy-link-btn')).toHaveTextContent(/Kopírovanie zlyhalo/i);
-        } finally {
-          document.execCommand = originalExecCommand;
-        }
-
-        fireEvent.click(screen.getByTestId('invite-copy-link-btn'));
-        await waitFor(() => {
-          expect(writeTextMock).toHaveBeenCalledTimes(2);
-          expect(writeTextMock.mock.calls[1]?.[0]).toContain(
-            `#/t/${created.trip.id}?k=${created.inviteSecret}`,
-          );
-          expect(screen.getByTestId('invite-copy-link-btn')).toHaveTextContent(
-            /Pozývací odkaz bol skopírovaný/i,
-          );
-        });
-
-        // Opening visual guide from the invite callout opens PwaInstallGuideModal directly on iOS tab
-        fireEvent.click(screen.getByTestId('invite-ios-open-guide-btn'));
-        expect(await screen.findByTestId('pwa-install-guide-modal')).toBeInTheDocument();
-        expect(screen.getByTestId('pwa-guide-steps-ios')).toBeInTheDocument();
       } finally {
         delete window.__RM_FORCE_IOS_INSTALL_GUIDE__;
         if (originalClipboard) {

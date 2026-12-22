@@ -117,12 +117,7 @@ export interface PwaPushDictionary {
   androidSvgInstallRowLabel: string;
   androidSvgOfflineReadyLabel: string;
 
-  // iPhone Install-First Callout on `InviteJoinView` + Trips `Paste Invite Link` Handoff
-  inviteIosInstallFirstTitle: string;
-  inviteIosInstallFirstBody: (appName: string) => string;
-  inviteCopyLinkBtn: string;
-  inviteLinkCopiedNotice: string;
-
+  // Trips `Paste Invite Link` Handoff
   pasteInviteToggleBtn: string;
   pasteInviteFormTitle: string;
   pasteInviteFormHint: string;
@@ -267,12 +262,6 @@ const SK_PWA_PUSH_STRINGS: PwaPushDictionary = {
   androidSvgMenuLabel: 'Ponuka',
   androidSvgInstallRowLabel: 'Inštalovať aplikáciu',
   androidSvgOfflineReadyLabel: 'Offline + Push',
-
-  inviteIosInstallFirstTitle: 'Používate iPhone alebo iPad? Pridajte si aplikáciu na plochu pred výberom mena',
-  inviteIosInstallFirstBody: (appName) =>
-    `iOS oddeľuje pamäť aplikácie na ploche od Safari. Skopírujte si pozývací odkaz nižšie, pridajte ${appName} na plochu, otvorte ho z novej ikony a odkaz vložte tam — vyhnete sa hláseniu o už obsadenom mene.`,
-  inviteCopyLinkBtn: 'Skopírovať pozývací odkaz',
-  inviteLinkCopiedNotice: 'Pozývací odkaz bol skopírovaný do schránky.',
 
   pasteInviteToggleBtn: 'Vložiť pozývací odkaz',
   pasteInviteFormTitle: GLOSSARY.sk.openTripViaInviteTitle,
@@ -426,12 +415,6 @@ const CS_PWA_PUSH_STRINGS: PwaPushDictionary = {
   androidSvgInstallRowLabel: 'Instalovat aplikaci',
   androidSvgOfflineReadyLabel: 'Offline + Push',
 
-  inviteIosInstallFirstTitle: 'Používáte iPhone nebo iPad? Přidejte si aplikaci na plochu před výběrem jména',
-  inviteIosInstallFirstBody: (appName) =>
-    `iOS odděluje paměť aplikace na ploše od Safari. Zkopírujte si zvací odkaz níže, přidejte ${appName} na plochu, otevřete jej z nové ikony a odkaz vložte tam — vyhnete se hlášení o již obsazeném jménu.`,
-  inviteCopyLinkBtn: 'Zkopírovat zvací odkaz',
-  inviteLinkCopiedNotice: 'Zvací odkaz byl zkopírován do schránky.',
-
   pasteInviteToggleBtn: 'Vložit zvací odkaz',
   pasteInviteFormTitle: GLOSSARY.cs.openTripViaInviteTitle,
   pasteInviteFormHint:
@@ -582,12 +565,6 @@ const EN_PWA_PUSH_STRINGS: PwaPushDictionary = {
   androidSvgMenuLabel: 'Menu',
   androidSvgInstallRowLabel: 'Install app',
   androidSvgOfflineReadyLabel: 'Offline + Push',
-
-  inviteIosInstallFirstTitle: 'On iPhone or iPad? Add to Home Screen before picking your name',
-  inviteIosInstallFirstBody: (appName) =>
-    `iOS separates Home Screen app storage from Safari. Copy the invite link below, add ${appName} to your Home Screen, open the new icon, and paste the link there before claiming your name.`,
-  inviteCopyLinkBtn: 'Copy invite link',
-  inviteLinkCopiedNotice: 'Invite link copied to clipboard.',
 
   pasteInviteToggleBtn: 'Paste Invite Link',
   pasteInviteFormTitle: GLOSSARY.en.openTripViaInviteTitle,
