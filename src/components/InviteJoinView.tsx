@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isMemberProtected, memberHasPin } from '../domain/security/accessPolicy';
 import { useFeatureFlags } from '../flags';
 import { ASYNC_BUSY_SHOW_DELAY_MS, useDelayedFlag } from '../hooks/useDelayedFlag';
@@ -28,7 +28,6 @@ import {
   Card,
   CardSection,
   CheckIcon,
-  InfoCircleIcon,
   InlineConfirm,
   LockIcon,
   PlusIcon,
@@ -108,7 +107,6 @@ export function InviteJoinView({
     cancelInvite,
   } = useSync();
 
-  const guestInfoId = useId();
   const [guestStep1CompletedTripId, setGuestStep1CompletedTripId] = useState<string | null>(() =>
     readInviteGuestStep1TripId(),
   );
@@ -116,7 +114,6 @@ export function InviteJoinView({
     readInviteGuestStep1TripId(),
   );
   const [pendingAutoEnterTripId, setPendingAutoEnterTripId] = useState<string | null>(null);
-  const [guestInfoOpen, setGuestInfoOpen] = useState<boolean>(false);
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
   const [takeoverConfirmed, setTakeoverConfirmed] = useState<boolean>(false);
   const [takeoverValidationError, setTakeoverValidationError] = useState<boolean>(false);
@@ -176,7 +173,6 @@ export function InviteJoinView({
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
       autoEnterInFlightRef.current = false;
-      setGuestInfoOpen(false);
       setCompareOpen(false);
       setTakeoverConfirmed(false);
       setTakeoverValidationError(false);
@@ -201,7 +197,6 @@ export function InviteJoinView({
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
       autoEnterInFlightRef.current = false;
-      setGuestInfoOpen(false);
       setCompareOpen(false);
       setTakeoverConfirmed(false);
       setTakeoverValidationError(false);
@@ -724,91 +719,52 @@ export function InviteJoinView({
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-stretch gap-2">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  busy={retryingPreview}
+                  busyLabel={uxs.tripHydrationRetryingBtn}
+                  disabled={authTransition}
+                  data-testid="invite-revoked-guest-btn"
+                  onClick={() => {
+                    if (retryPreviewInFlightRef.current || retryingPreview) return;
+                    retryPreviewInFlightRef.current = true;
+                    setRetryingPreview(true);
+                    pendingGuestContinueTripIdRef.current = revokedTripId;
+                    void openInviteFromLink(
+                      buildInviteUrl(
+                        revokedTripId,
+                        revokedInviteSecret,
+                        undefined,
+                        inviteGuestOverrideOpts,
+                      ),
+                      {
+                        allowAnonymousCreationAfterRevocation: true,
+                        guestModeEnabled,
+                      },
+                    ).finally(() => {
+                      retryPreviewInFlightRef.current = false;
+                      setRetryingPreview(false);
+                    });
+                  }}
+                >
+                  {obs.continueAsGuestBtn}
+                </Button>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-[var(--rm-muted)] break-words">
+                    {obs.inviteGuestHelper}
+                  </p>
                   <Button
-                    variant="secondary"
-                    fullWidth
-                    busy={retryingPreview}
-                    busyLabel={uxs.tripHydrationRetryingBtn}
-                    disabled={authTransition}
-                    data-testid="invite-revoked-guest-btn"
-                    onClick={() => {
-                      if (retryPreviewInFlightRef.current || retryingPreview) return;
-                      retryPreviewInFlightRef.current = true;
-                      setRetryingPreview(true);
-                      pendingGuestContinueTripIdRef.current = revokedTripId;
-                      void openInviteFromLink(
-                        buildInviteUrl(
-                          revokedTripId,
-                          revokedInviteSecret,
-                          undefined,
-                          inviteGuestOverrideOpts,
-                        ),
-                        {
-                          allowAnonymousCreationAfterRevocation: true,
-                          guestModeEnabled,
-                        },
-                      ).finally(() => {
-                        retryPreviewInFlightRef.current = false;
-                        setRetryingPreview(false);
-                      });
-                    }}
-                    className="flex-1"
-                  >
-                    {obs.continueAsGuestBtn}
-                  </Button>
-                  <button
                     type="button"
-                    data-testid="invite-revoked-guest-info-toggle-btn"
-                    aria-expanded={guestInfoOpen}
-                    aria-controls={guestInfoId}
-                    aria-label={obs.guestInfoAriaLabel}
-                    title={obs.guestInfoAriaLabel}
-                    onClick={() => setGuestInfoOpen((prev) => !prev)}
-                    className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 px-2.5 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] hover:bg-[var(--rm-subtle)] shrink-0 cursor-pointer"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="invite-revoked-compare-options-btn"
+                    onClick={() => setCompareOpen(true)}
+                    className="shrink-0"
                   >
-                    <InfoCircleIcon className="w-[18px] h-[18px] shrink-0" />
-                  </button>
+                    {obs.compareOptionsBtn}
+                  </Button>
                 </div>
-                {guestInfoOpen ? (
-                  <Callout
-                    id={guestInfoId}
-                    variant="neutral"
-                    size="xs"
-                    data-testid="invite-revoked-guest-info-callout"
-                  >
-                    <div className="space-y-1">
-                      <p>{obs.guestInfoBody}</p>
-                      <div>
-                        <Button
-                          type="button"
-                          variant="subtle"
-                          size="sm"
-                          data-testid="invite-revoked-compare-options-btn"
-                          onClick={() => setCompareOpen(true)}
-                        >
-                          {obs.compareOptionsBtn}
-                        </Button>
-                      </div>
-                    </div>
-                  </Callout>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <p className="text-xs text-[var(--rm-muted)] break-words">
-                      {obs.inviteGuestHelper}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="subtle"
-                      size="sm"
-                      data-testid="invite-revoked-compare-options-btn"
-                      onClick={() => setCompareOpen(true)}
-                      className="shrink-0"
-                    >
-                      {obs.compareOptionsBtn}
-                    </Button>
-                  </div>
-                )}
               </div>
             </>
           )}
@@ -1527,70 +1483,31 @@ export function InviteJoinView({
               </div>
 
               <div className="space-y-2.5">
-                <div className="flex items-stretch gap-2">
-                  <Button
-                    variant="secondary"
-                    fullWidth
-                    disabled={authTransition}
-                    data-testid="invite-continue-as-guest-btn"
-                    onClick={handleClickContinueAsGuest}
-                    className="flex-1"
-                  >
-                    {obs.continueAsGuestBtn}
-                  </Button>
-                  <button
-                    type="button"
-                    data-testid="invite-guest-info-toggle-btn"
-                    aria-expanded={guestInfoOpen}
-                    aria-controls={guestInfoId}
-                    aria-label={obs.guestInfoAriaLabel}
-                    title={obs.guestInfoAriaLabel}
-                    onClick={() => setGuestInfoOpen((prev) => !prev)}
-                    className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 px-2.5 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] hover:bg-[var(--rm-subtle)] shrink-0 cursor-pointer"
-                  >
-                    <InfoCircleIcon className="w-[18px] h-[18px] shrink-0" />
-                  </button>
-                </div>
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  disabled={authTransition}
+                  data-testid="invite-continue-as-guest-btn"
+                  onClick={handleClickContinueAsGuest}
+                >
+                  {obs.continueAsGuestBtn}
+                </Button>
 
-                {guestInfoOpen ? (
-                  <Callout
-                    id={guestInfoId}
-                    variant="neutral"
-                    size="xs"
-                    data-testid="invite-guest-info-callout"
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-[var(--rm-muted)] break-words">
+                    {obs.inviteGuestHelper}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="invite-compare-options-btn"
+                    onClick={() => setCompareOpen(true)}
+                    className="shrink-0"
                   >
-                    <div className="space-y-1">
-                      <p>{obs.guestInfoBody}</p>
-                      <div>
-                        <Button
-                          type="button"
-                          variant="subtle"
-                          size="sm"
-                          data-testid="invite-compare-options-btn"
-                          onClick={() => setCompareOpen(true)}
-                        >
-                          {obs.compareOptionsBtn}
-                        </Button>
-                      </div>
-                    </div>
-                  </Callout>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <p className="text-xs text-[var(--rm-muted)] break-words">
-                      {obs.inviteGuestHelper}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="subtle"
-                      size="sm"
-                      data-testid="invite-compare-options-btn"
-                      onClick={() => setCompareOpen(true)}
-                      className="shrink-0"
-                    >
-                      {obs.compareOptionsBtn}
-                    </Button>
-                  </div>
-                )}
+                    {obs.compareOptionsBtn}
+                  </Button>
+                </div>
               </div>
             </>
           )}

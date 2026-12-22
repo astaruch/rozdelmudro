@@ -55,27 +55,29 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
 
     await page.goto('./');
 
-    // 0. Default ON (3-level Guest Mode): W1 exposes Continue as guest + (i) alongside Account form
+    // 0. Default ON (3-level Guest Mode): W1 exposes Continue as guest + Compare options (zero redundant (i) toggle)
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     await expect(page.getByTestId('tunneled-landing-header')).toBeVisible();
     await expect(page.getByTestId('header-account-btn')).toHaveCount(0);
     await expect(page.getByTestId('continue-as-guest-btn')).toBeVisible();
-    await expect(page.getByTestId('guest-info-toggle-btn')).toBeVisible();
+    await expect(page.getByTestId('guest-info-toggle-btn')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-compare-options-btn')).toBeVisible();
     await expect(page.getByTestId('open-demo-trip-card')).toBeVisible();
     await expect(page.getByTestId('onboarding-recaptcha-notice')).toBeVisible();
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Default ON (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Default ON (Light)');
 
-    // 0b. Shareable Account-only override (?flag_guest=off): strips param, hides Guest CTA & (i) toggle
+    // 0b. Shareable Account-only override (?flag_guest=off): strips param, hides Guest CTA & Compare options
     await page.goto('./#/?flag_guest=off');
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     expect(page.url()).not.toContain('flag_guest');
     await expect(page.getByTestId('continue-as-guest-btn')).toHaveCount(0);
     await expect(page.getByTestId('guest-info-toggle-btn')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-compare-options-btn')).toHaveCount(0);
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Account-Only OFF (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Account-Only OFF (Light)');
 
-    // 1. Shareable variant override (?flag_guest=on): strips param from URL, reveals Continue as guest + (i)
+    // 1. Shareable variant override (?flag_guest=on): strips param from URL, reveals Continue as guest + Compare options
     await page.goto('./#/?flag_guest=on');
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     expect(page.url()).not.toContain('flag_guest');
@@ -83,9 +85,11 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Guest ON (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Guest ON (Light)');
 
-    // Toggle (i) guest info callout and switch language SK -> EN + theme Light -> Dark directly from tunneled header
-    await page.getByTestId('guest-info-toggle-btn').click();
-    await expect(page.getByTestId('guest-info-callout')).toBeVisible();
+    // Open Compare options modal (zero Safari 7-day note), then switch language SK -> EN + theme Light -> Dark from tunneled header
+    await page.getByTestId('welcome-compare-options-btn').click();
+    await expect(page.getByTestId('account-compare-dialog')).toBeVisible();
+    await expect(page.getByTestId('account-compare-dialog')).not.toContainText(/Safari/i);
+    await page.getByTestId('account-compare-done-btn').click();
     await page.getByTestId('tunneled-lang-select').selectOption('en');
     await expect(page.getByTestId('continue-as-guest-btn')).toHaveText('Continue as guest');
     await page.getByTestId('tunneled-theme-toggle').click();

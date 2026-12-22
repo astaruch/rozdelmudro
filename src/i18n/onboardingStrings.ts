@@ -31,8 +31,6 @@ export interface OnboardingDictionary {
   landingInviteOnlyNote: string;
   authRevokedNotice: string;
   continueAsGuestBtn: string;
-  guestInfoAriaLabel: string;
-  guestInfoBody: string;
   compareOptionsBtn: string;
   compareTitle: string;
   compareSubtitle: string;
@@ -178,9 +176,6 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Výlety zakladá správca výletu — pripojíte sa cez pozývací odkaz.',
   authRevokedNotice: 'Vaša relácia skončila — prihláste sa znova.',
   continueAsGuestBtn: GLOSSARY.sk.continueAsGuest,
-  guestInfoAriaLabel: 'Ako funguje používanie bez účtu',
-  guestInfoBody:
-    'Bez účtu môžete hneď zapisovať výdavky a platiť cez QR. Kedykoľvek v nastaveniach výletu si pridáte 4-miestny PIN alebo si vytvoríte účet na IBAN, notifikácie a synchronizáciu medzi zariadeniami.',
   compareOptionsBtn: 'Porovnať možnosti',
   compareTitle: 'Bez účtu, PIN alebo účet?',
   compareSubtitle: 'Začnite jednoducho bez účtu a úroveň ochrany si kedykoľvek zvýšte.',
@@ -380,9 +375,6 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Výlety zakládá správce výletu — připojíte se přes zvací odkaz.',
   authRevokedNotice: 'Vaše relace skončila — přihlaste se znovu.',
   continueAsGuestBtn: GLOSSARY.cs.continueAsGuest,
-  guestInfoAriaLabel: 'Jak funguje používání bez účtu',
-  guestInfoBody:
-    'Bez účtu můžete hned zapisovat výdaje a platit přes QR. Kdykoli v nastavení výletu si přidáte 4místný PIN nebo si vytvoříte účet pro IBAN, oznámení a synchronizaci mezi zařízeními.',
   compareOptionsBtn: 'Porovnat možnosti',
   compareTitle: 'Bez účtu, PIN nebo účet?',
   compareSubtitle: 'Začněte jednoduše bez účtu a úroveň ochrany si kdykoli zvyšte.',
@@ -582,9 +574,6 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Trips are started by a trip admin — you join with an invite link.',
   authRevokedNotice: 'Your session ended — please log in again.',
   continueAsGuestBtn: GLOSSARY.en.continueAsGuest,
-  guestInfoAriaLabel: 'How guest mode works',
-  guestInfoBody:
-    'Join right away to add expenses and pay via QR. Add a 4-digit PIN or sign up anytime in trip settings for IBAN payouts, notifications, and multi-device sync.',
   compareOptionsBtn: 'Compare options',
   compareTitle: 'Guest, PIN, or Account?',
   compareSubtitle: 'Start friction-free as a guest and upgrade protection anytime.',

@@ -189,12 +189,12 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(screen.getByTestId('auth-tab-create')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();
 
-    // (i) toggle expands neutral guest explanation
-    const infoBtn = screen.getByTestId('invite-guest-info-toggle-btn');
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(infoBtn);
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('invite-guest-info-callout')).toBeInTheDocument();
+    // Redundant (i) toggle is removed; Compare options opens compact 4-column comparison dialog directly
+    expect(screen.queryByTestId('invite-guest-info-toggle-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('invite-guest-info-callout')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('invite-compare-options-btn'));
+    expect(await screen.findByTestId('account-compare-dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
     // Continue as guest advances to Step 2, writes per-trip rm_invite_guest_step1_v1, and shows Krok 2 z 2
     fireEvent.click(screen.getByTestId('invite-continue-as-guest-btn'));
@@ -1293,13 +1293,14 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
         expect(card.querySelector('[data-testid="onboarding-recaptcha-notice"]')).toBeNull();
         expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();
 
-        // R3-06: (i) toggle discloses guest-mode details without Safari 7-day note
-        const infoBtn = screen.getByTestId('invite-revoked-guest-info-toggle-btn');
-        expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
-        fireEvent.click(infoBtn);
-        expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
-        const infoCallout = screen.getByTestId('invite-revoked-guest-info-callout');
-        expect(infoCallout).not.toHaveTextContent(/Safari/i);
+        // R3-06: redundant (i) toggle is removed; Compare options opens compact 4-column modal without Safari 7-day note
+        expect(screen.queryByTestId('invite-revoked-guest-info-toggle-btn')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('invite-revoked-guest-info-callout')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('invite-revoked-compare-options-btn'));
+        const compareDialog = await screen.findByTestId('account-compare-dialog');
+        expect(compareDialog).toBeInTheDocument();
+        expect(compareDialog).not.toHaveTextContent(/Safari/i);
+        fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
         // Opting into Guest on iOS or webview goes straight to Step 2 in 1 tap AND moves focus to Step 2 H2 (never BODY)
         fireEvent.click(screen.getByTestId('invite-revoked-guest-btn'));
