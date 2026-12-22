@@ -4,7 +4,7 @@
   "private": true,
   "description": "Lockfile-pinned Firebase CLI tooling for keyless CI deployment (never bundled into Cloud Functions or static PWA).",
   "dependencies": {
-    "firebase-tools": "15.38.1"
+    "firebase-tools": "16.0.1"
   },
   "overrides": {
     "tar": "^8.1.3"
