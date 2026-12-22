@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+functions/node_modules/
+tools/firebase-cli/node_modules/
+
+# Build outputs
+dist/
+dist-financesplit/
+functions/lib/
+dev-dist/
+
+# Test & coverage artifacts
+coverage/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+.security-reports/
+
+# Local env, keys & Firebase emulators (never commit credentials or local env)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+gha-creds-*.json
+.firebase/
+firebase-export-*/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+pubsub-debug.log
+
+# OS / Editor
+.DS_Store
+*.swp
+.idea/
+.claude/
+.vscode/*
+!.vscode/extensions.json

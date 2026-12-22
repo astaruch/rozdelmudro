@@ -1,0 +1,176 @@
+import type { SVGProps } from 'react';
+
+export interface IconProps extends SVGProps<SVGSVGElement> {
+  className?: string;
+}
+
+const BASE_PROPS = {
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  'aria-hidden': true as const,
+  focusable: 'false' as const,
+};
+
+export function CheckIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  );
+}
+
+export function AlertTriangleIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
+export function InfoCircleIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </svg>
+  );
+}
+
+export function ErrorCircleIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="m15 9-6 6" />
+      <path d="m9 9 6 6" />
+    </svg>
+  );
+}
+
+export function LockIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </svg>
+  );
+}
+
+export function ChevronRightIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+export function RefreshIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+    </svg>
+  );
+}
+
+export function SpinnerIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={`rm-spin ${className}`} {...rest}>
+      <path className="rm-spinner-arc" d="M21 12a9 9 0 1 1-6.219-8.56" />
+      <g className="rm-spinner-dots" fill="currentColor" stroke="none">
+        <circle cx="4" cy="12" r="2.2" opacity="0.45" />
+        <circle cx="12" cy="12" r="2.2" opacity="0.75" />
+        <circle cx="20" cy="12" r="2.2" />
+      </g>
+    </svg>
+  );
+}
+
+export function BellIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
+  );
+}
+
+export function UserIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M20 21a8 8 0 0 0-16 0" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </svg>
+  );
+}
+
+export function DeviceIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
+      <path d="M12 18h.01" />
+    </svg>
+  );
+}
+
+export function ShieldCheckIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+export function ShareIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+    </svg>
+  );
+}

@@ -1,0 +1,9 @@
+.git
+node_modules
+functions/node_modules
+dist
+dist-financesplit
+dev-dist
+playwright-report
+test-results
+coverage

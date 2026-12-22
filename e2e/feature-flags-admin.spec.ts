@@ -1,0 +1,220 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+async function assertNoOverflowAndTouchTargets(page: Page, label: string) {
+  const layoutAudit = await page.evaluate(() => {
+    const winW = window.innerWidth;
+    const docOverflow = document.documentElement.scrollWidth - winW;
+    let maxRightOverflow = 0;
+    for (const el of document.querySelectorAll(
+      'header, nav, main, section, form, button, input, select',
+    )) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.right - winW > maxRightOverflow) {
+        maxRightOverflow = Math.ceil(rect.right - winW);
+      }
+    }
+
+    const undersizedControls: string[] = [];
+    for (const ctrl of document.querySelectorAll('button, input, select, a[href]')) {
+      const style = window.getComputedStyle(ctrl);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const rect = ctrl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      if (rect.height < 43.5 || rect.width < 43.5) {
+        undersizedControls.push(
+          `${ctrl.tagName.toLowerCase()}(${Math.round(rect.width)}x${Math.round(rect.height)}):${(ctrl.textContent || '').trim().slice(0, 20)}`,
+        );
+      }
+    }
+    return { docOverflow, maxRightOverflow, undersizedControls };
+  });
+
+  expect(layoutAudit.docOverflow, `scrollWidth overflow on ${label}`).toBeLessThanOrEqual(0);
+  expect(layoutAudit.maxRightOverflow, `element right-edge overflow on ${label}`).toBeLessThanOrEqual(
+    1,
+  );
+  expect(layoutAudit.undersizedControls, `touch targets < 44x44px on ${label}`).toEqual([]);
+}
+
+async function assertWcagAA(page: Page, label: string) {
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations, `WCAG AA violations on ${label}`).toEqual([]);
+}
+
+test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (Spec v2.3)', () => {
+  test('exercises 3-tab Admin Console (Flags save + Links generator) and fresh-context &flag_guest=on paste surviving reload (344px WCAG AA)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 344, height: 882 });
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem('rm_locale', 'sk');
+      window.localStorage.setItem(
+        'rm_local_approval_gate_v1',
+        JSON.stringify({ enabled: true, platformAdminUids: ['uid_e2e_ff_admin'] }),
+      );
+      if (!window.localStorage.getItem('rm_device_uid')) {
+        window.localStorage.setItem('rm_device_uid', 'uid_e2e_ff_admin');
+      }
+    });
+
+    // 1. Seed a trip as Platform Admin and capture its base invite URL
+    await page.goto('./');
+    await page.getByTestId('toggle-create-trip').click();
+    await page.locator('#trip-name-input').fill('Flags E2E Trip');
+    await page.locator('#trip-creator-input').fill('Adam');
+    await page.locator('#trip-members-input').fill('Martin');
+    await page.getByTestId('submit-create-trip').click();
+    await expect(page.getByRole('heading', { name: 'Flags E2E Trip' })).toBeVisible();
+
+    await page.getByTestId('mobile-trip-tab-group').click();
+    const inviteUrl = await page.getByTestId('settings-invite-url').inputValue();
+    expect(inviteUrl).toContain('#/t/');
+    expect(inviteUrl).toContain('?k=');
+
+    // 2. Navigate Home -> open Top-Bar Admin Console -> defaults to Flags tab (0 pending approvals)
+    await page.goto('./');
+    await expect(page.getByTestId('header-admin-btn')).toBeVisible();
+    await page.getByTestId('header-admin-btn').click();
+    await expect(page.getByTestId('admin-console-view')).toBeVisible();
+    await expect(page.getByTestId('admin-feature-flags-panel')).toBeVisible();
+    await assertNoOverflowAndTouchTargets(page, 'Admin Console Flags Tab (344x882 Light)');
+    await assertWcagAA(page, 'Admin Console Flags Tab (344x882 Light)');
+
+    // 3. Toggle guestMode OFF (from default ON) -> switching to Approvals shows dirty `!` cue on Flags tab & preserves draft -> save via diff-aware InlineConfirm
+    await expect(page.getByTestId('admin-tab-flags-dirty-cue')).toHaveCount(0);
+    await expect(page.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await page.getByTestId('admin-flag-guest-mode-switch').click();
+    await expect(page.getByTestId('admin-flags-unsaved-badge')).toBeVisible();
+    await page.getByTestId('admin-tab-approvals').click();
+    await expect(page.getByTestId('admin-tab-flags-dirty-cue')).toBeVisible();
+    await page.getByTestId('admin-tab-flags').click();
+    await expect(page.getByTestId('admin-tab-flags-dirty-cue')).toHaveCount(0);
+    await expect(page.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    await page.getByTestId('admin-flags-save-btn').click();
+    await expect(page.getByTestId('admin-flags-confirm-save-btn')).toBeVisible();
+    await assertNoOverflowAndTouchTargets(page, 'Admin Flags Diff Confirm (344x882 Light)');
+    await assertWcagAA(page, 'Admin Flags Diff Confirm (344x882 Light)');
+
+    await page.getByTestId('admin-flags-confirm-save-btn').click();
+    await expect(page.getByTestId('admin-flags-unsaved-badge')).toHaveCount(0);
+    await expect(page.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    // 4. Switch to Links tab -> verify Site link & Trip Invite variant generator
+    await page.getByTestId('admin-tab-links').click();
+    await expect(page.getByTestId('admin-share-links-panel')).toBeVisible();
+    await expect(page.getByTestId('admin-links-generated-url')).toHaveText(/#\/\?flag_guest=on$/);
+    await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Site Tab (344x882 Light)');
+    await assertWcagAA(page, 'Admin Share Links Site Tab (344x882 Light)');
+
+    await page.getByTestId('admin-links-kind-invite').click();
+    await page.getByTestId('admin-links-invite-input').fill(inviteUrl);
+    await page.getByTestId('admin-links-variant-on').click();
+    const generatedGuestInviteUrl =
+      (await page.getByTestId('admin-links-generated-url').textContent())?.trim() ?? '';
+    expect(generatedGuestInviteUrl).toContain('#/t/');
+    expect(generatedGuestInviteUrl).toContain('&flag_guest=on');
+    await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Invite Tab (344x882 Light)');
+
+    // 5. Open generated &flag_guest=on invite URL in a fresh visitor state (global flag is OFF, link wins!)
+    await page.evaluate(() => {
+      window.localStorage.setItem('rm_device_uid', 'uid_e2e_ff_fresh_visitor');
+      window.sessionStorage.clear();
+    });
+    await page.goto(generatedGuestInviteUrl);
+    await expect(page.getByTestId('invite-step1-card')).toBeVisible();
+    expect(page.url()).not.toContain('?k=');
+    expect(page.url()).not.toContain('flag_guest');
+    await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
+
+    // Reloading the page preserves the session-scoped &flag_guest=on override without ?k= or flag_guest in URL
+    await page.reload();
+    await expect(page.getByTestId('invite-step1-card')).toBeVisible();
+    await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
+    await assertNoOverflowAndTouchTargets(
+      page,
+      'Fresh Visitor Invite Step 1 via &flag_guest=on (344x882)',
+    );
+    await assertWcagAA(page, 'Fresh Visitor Invite Step 1 via &flag_guest=on (344x882)');
+  });
+
+  test('enforces D10 Scope-Aware Option 2 unsaved-draft guard (dirty Admin Flags warns; hidden ExpenseFormView triggers zero false prompt)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.addInitScript(() => {
+      window.localStorage.setItem('rm_locale', 'sk');
+      window.localStorage.setItem(
+        'rm_local_approval_gate_v1',
+        JSON.stringify({ enabled: true, platformAdminUids: ['uid_e2e_d10_admin'] }),
+      );
+      window.localStorage.setItem('rm_device_uid', 'uid_e2e_d10_admin');
+    });
+
+    await page.goto('./');
+    await page.getByTestId('toggle-create-trip').click();
+    await page.locator('#trip-name-input').fill('D10 Guard Trip');
+    await page.locator('#trip-creator-input').fill('Adam');
+    await page.locator('#trip-members-input').fill('Eva');
+    await page.getByTestId('submit-create-trip').click();
+    await expect(page.getByRole('heading', { name: 'D10 Guard Trip' })).toBeVisible();
+
+    // 1. Open ExpenseFormView and type an unsaved draft description
+    await page.getByTestId('header-add-expense-btn').click();
+    const descInput = page.getByTestId('expense-description-input');
+    await expect(descInput).toBeVisible();
+    await descInput.fill('Večera D10 Draft');
+
+    // 2. Open Desktop top-bar Admin Console (ExpenseFormView stays preserved in background)
+    await expect(page.getByTestId('trip-header-admin-btn')).toBeVisible();
+    await page.getByTestId('trip-header-admin-btn').click();
+    await expect(page.getByTestId('admin-console-view')).toBeVisible();
+    await expect(page.getByTestId('admin-feature-flags-panel')).toBeVisible();
+
+    // 3. Clean Admin Console -> clicking <- Back must NOT show a false unsaved-draft prompt for hidden ExpenseFormView!
+    await page.getByTestId('account-back-btn').click();
+    await expect(page.getByTestId('sw-deeplink-draft-banner')).toHaveCount(0);
+    await expect(descInput).toBeVisible();
+    await expect(descInput).toHaveValue('Večera D10 Draft');
+
+    // 4. Re-open Admin Console -> dirty the guestMode flag -> switching to Profile triggers D10 non-blocking banner
+    await page.getByTestId('trip-header-admin-btn').click();
+    await expect(page.getByTestId('admin-feature-flags-panel')).toBeVisible();
+    await page.getByTestId('admin-flag-guest-mode-switch').click();
+    await expect(page.getByTestId('admin-flags-unsaved-badge')).toBeVisible();
+
+    await page.getByTestId('account-switch-to-profile-btn').click();
+    await expect(page.getByTestId('sw-deeplink-draft-banner')).toBeVisible();
+    await assertNoOverflowAndTouchTargets(page, 'D10 Unsaved Draft Banner (1280x800)');
+    await assertWcagAA(page, 'D10 Unsaved Draft Banner (1280x800)');
+
+    // Stay keeps dirty toggle intact
+    await page.getByTestId('sw-deeplink-stay-btn').click();
+    await expect(page.getByTestId('sw-deeplink-draft-banner')).toHaveCount(0);
+    await expect(page.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    // Clicking <- Back while Flags is dirty warns; Proceed discards Flags draft and restores hidden ExpenseFormView draft!
+    await page.getByTestId('account-back-btn').click();
+    await expect(page.getByTestId('sw-deeplink-draft-banner')).toBeVisible();
+    await page.getByTestId('sw-deeplink-proceed-btn').click();
+    await expect(descInput).toBeVisible();
+    await expect(descInput).toHaveValue('Večera D10 Draft');
+  });
+});

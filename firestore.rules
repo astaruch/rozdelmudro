@@ -1,0 +1,785 @@
+rules_version = '2';
+
+// RozdelMúdro v3 — Hardened Zero-Leak Subcollection Security Rules (europe-west6 Zürich)
+// See docs/SPEC.md §2, §5 and docs/ARCHITECTURE.md §3.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isNonAnonymousAuth() {
+      return isSignedIn()
+        && 'firebase' in request.auth.token
+        && (
+          (
+            'sign_in_provider' in request.auth.token.firebase
+            && request.auth.token.firebase.sign_in_provider is string
+            && request.auth.token.firebase.sign_in_provider != 'anonymous'
+          )
+          || (
+            'identities' in request.auth.token.firebase
+            && request.auth.token.firebase.identities is map
+            && request.auth.token.firebase.identities.size() > 0
+          )
+        );
+    }
+
+    function isOpenMemberData(m) {
+      return ('protectionMode' in m && m.protectionMode == 'open')
+        || (!('protectionMode' in m) && m.isLocked != true);
+    }
+
+    function isProtectedMemberData(m) {
+      return ('protectionMode' in m && m.protectionMode in ['pin', 'account', 'account_pin'])
+        || (!('protectionMode' in m) && m.isLocked == true);
+    }
+
+    function isEffectivePaymentOwner(m) {
+      return isProtectedMemberData(m)
+        && (
+          ('protectionMode' in m && m.protectionMode in ['account', 'account_pin'])
+            ? (
+              'accountOwnerUid' in m
+              && m.accountOwnerUid is string
+              && request.auth.uid == m.accountOwnerUid
+            )
+            : (request.auth.uid in m.claimedByUids)
+        );
+    }
+
+    function canManagePaymentProfile(tripId, memberId) {
+      let m = getMember(tripId, memberId);
+      return isEffectivePaymentOwner(m);
+    }
+
+    function isKillSwitchActive() {
+      return exists(/databases/$(database)/documents/_secrets/killSwitch);
+    }
+
+    function isSafeId(val) {
+      return val is string && val.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+
+    function tripExists(tripId) {
+      return isSafeId(tripId)
+        && exists(/databases/$(database)/documents/trips/$(tripId));
+    }
+
+    function getTrip(tripId) {
+      return get(/databases/$(database)/documents/trips/$(tripId)).data;
+    }
+
+    function isTripMember(tripId) {
+      return isSignedIn()
+        && !isKillSwitchActive()
+        && tripExists(tripId)
+        && request.auth.uid in getTrip(tripId).allowedUids;
+    }
+
+    function isTripAdmin(tripId) {
+      return isSignedIn()
+        && !isKillSwitchActive()
+        && tripExists(tripId)
+        && request.auth.uid in getTrip(tripId).adminUids;
+    }
+
+    function memberExistsFast(tripId, memberId) {
+      return isSafeId(memberId)
+        && exists(/databases/$(database)/documents/trips/$(tripId)/members/$(memberId));
+    }
+
+    function memberExists(tripId, memberId) {
+      return isSafeId(tripId) && memberExistsFast(tripId, memberId);
+    }
+
+    function getMember(tripId, memberId) {
+      return get(/databases/$(database)/documents/trips/$(tripId)/members/$(memberId)).data;
+    }
+
+    function isTripMemberFast(tripId) {
+      let path = /databases/$(database)/documents/trips/$(tripId);
+      return !isKillSwitchActive() && exists(path) && request.auth.uid in get(path).data.allowedUids;
+    }
+
+    function canActOnMemberPath(p) {
+      let m = get(p).data;
+      return request.auth.uid in m.claimedByUids || (isOpenMemberData(m) && m.claimedByUids.size() == 0);
+    }
+
+    function isValidMemberActor(tripId, memberId) {
+      let p = /databases/$(database)/documents/trips/$(tripId)/members/$(memberId);
+      return isSafeId(memberId) && exists(p) && canActOnMemberPath(p);
+    }
+
+    function isSupportedCurrency(ccy) {
+      return ccy in ['EUR', 'CHF', 'CZK', 'PLN', 'HUF', 'GBP', 'USD', 'JPY'];
+    }
+
+    function isValidFxRateSource(src) {
+      return src in ['same-currency', 'auto-ecb', 'manual-rate', 'manual-base-amount'];
+    }
+
+    function isValidIsoTimestamp(val) {
+      let s = val;
+      return s is string && s.size() >= 10 && s.size() <= 40;
+    }
+
+    function isOptionalStringMax(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalRegexOrEmpty(data, field, pattern) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && (data[field].size() == 0 || data[field].matches(pattern)));
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function hasBoundedStringList(listVal, minLen, maxLen, maxChars) {
+      return listVal is list
+        && listVal.size() >= minLen
+        && listVal.size() <= maxLen
+        && listVal.join('').size() <= maxChars;
+    }
+
+    function isValidFcmEntry(entry) {
+      return entry is map
+        && entry.keys().hasOnly(['token', 'platform', 'updatedAtIso'])
+        && entry.token is string
+        && entry.token.size() >= 1
+        && entry.token.size() <= 350
+        && entry.platform in ['android', 'ios-pwa', 'desktop']
+        && isValidIsoTimestamp(entry.updatedAtIso);
+    }
+
+    function isValidFcmSlot(tokens, idx) {
+      return tokens.keys().size() <= idx || isValidFcmEntry(tokens[tokens.keys()[idx]]);
+    }
+
+    // 10-zero-padded ternary-chunked additive + non-negative `let` validators enforce
+    // 100% UNIFORM security invariants across EVERY allowed expense (ZERO size-threshold
+    // padding bypass!) while staying well below Firestore's 1,000-expression ceiling:
+    //  - `areAll30IntsSum` (1..30 participants): proves EVERY split is a non-negative integer
+    //    (`v[i] >= 0`) AND `total is int && total == expectedSum` (exact Hamilton conservation,
+    //    rejecting negatives, floats, strings, maps, lists, bools, nulls, and 1 MiB blobs).
+    //  - `areAll20Nums` (<= 20 participants for `shares`/`percentage`/FX-`exact`; `equal` &
+    //    same-currency `exact` support up to 30 via O(1) `hasOnly([0, 1])` / map equality):
+    //    proves EVERY `splitInputs` value is a finite number (`0.0 <= total <= 5e10` blocks
+    //    strings, maps, lists, 1 MiB blobs, `NaN`, and `±Infinity`).
+    function areAll30IntsSum(m, z10, expectedSum) {
+      let vals = m.values();
+      let n = vals.size();
+      let v = vals.concat(z10);
+      let allNonNeg = (
+        (v[0] >= 0 && v[1] >= 0 && v[2] >= 0 && v[3] >= 0 && v[4] >= 0)
+        && (v[5] >= 0 && v[6] >= 0 && v[7] >= 0 && v[8] >= 0 && v[9] >= 0)
+      )
+      && (n <= 10 ? true : (
+        (v[10] >= 0 && v[11] >= 0 && v[12] >= 0 && v[13] >= 0 && v[14] >= 0)
+        && (v[15] >= 0 && v[16] >= 0 && v[17] >= 0 && v[18] >= 0 && v[19] >= 0)
+      ))
+      && (n <= 20 ? true : (
+        (v[20] >= 0 && v[21] >= 0 && v[22] >= 0 && v[23] >= 0 && v[24] >= 0)
+        && (v[25] >= 0 && v[26] >= 0 && v[27] >= 0 && v[28] >= 0 && v[29] >= 0)
+      ));
+      let s0 = (v[0] + v[1] + v[2] + v[3] + v[4]) + (v[5] + v[6] + v[7] + v[8] + v[9]);
+      let s1 = n <= 10 ? 0 : ((v[10] + v[11] + v[12] + v[13] + v[14]) + (v[15] + v[16] + v[17] + v[18] + v[19]));
+      let s2 = n <= 20 ? 0 : ((v[20] + v[21] + v[22] + v[23] + v[24]) + (v[25] + v[26] + v[27] + v[28] + v[29]));
+      let total = s0 + s1 + s2;
+      return n >= 1 && n <= 30 && allNonNeg && total is int && total == expectedSum;
+    }
+
+    function areAll20Nums(m, z10) {
+      let vals = m.values();
+      let n = vals.size();
+      let v = vals.concat(z10);
+      let s0 = (0.0 + v[0] + v[1] + v[2] + v[3] + v[4]) + (v[5] + v[6] + v[7] + v[8] + v[9]);
+      let s1 = n <= 10 ? 0.0 : ((0.0 + v[10] + v[11] + v[12] + v[13] + v[14]) + (v[15] + v[16] + v[17] + v[18] + v[19]));
+      let total = s0 + s1;
+      return n <= 20 && total is float && total >= 0.0 && total <= 50000000000.0;
+    }
+
+    function hasValidExpenseSchema(data) {
+      let d = data;
+      return d.keys().hasOnly([
+          'id',
+          'tripId',
+          'type',
+          'description',
+          'payerMemberId',
+          'originalAmountMinor',
+          'originalCurrency',
+          'fxRateToBase',
+          'fxRateSource',
+          'baseAmountMinor',
+          'splitMode',
+          'splitInputs',
+          'splitsBaseMinorUnits',
+          'expenseDate',
+          'revision',
+          'createdAtIso',
+          'updatedAtIso',
+          'createdByMemberId',
+          'createdByUid',
+          'updatedByMemberId',
+          'updatedByUid',
+          'isDeleted'
+        ])
+        && d.revision is int
+        && d.revision >= 1
+        && d.revision <= 1000000
+        && d.type in ['expense', 'settlement']
+        && d.splitMode in ['equal', 'exact', 'shares', 'percentage']
+        && isSupportedCurrency(d.originalCurrency)
+        && (!('fxRateSource' in d) || isValidFxRateSource(d.fxRateSource))
+        && d.originalAmountMinor is int
+        && d.originalAmountMinor > 0
+        && d.originalAmountMinor <= 1000000000
+        && d.baseAmountMinor is int
+        && d.baseAmountMinor > 0
+        && d.baseAmountMinor <= 1000000000
+        && d.fxRateToBase is number
+        && d.fxRateToBase > 0
+        && d.fxRateToBase < 1000000
+        && d.description is string
+        && d.description.size() <= 160
+        && d.isDeleted is bool
+        && d.expenseDate is string
+        && d.expenseDate.size() == 10
+        && isValidIsoTimestamp(d.createdAtIso)
+        && isValidIsoTimestamp(d.updatedAtIso)
+        && d.splitsBaseMinorUnits is map
+        && d.splitsBaseMinorUnits.keys().join('').size() <= 2000
+        && d.splitInputs is map
+        && d.splitInputs.keys().join('').size() <= 2000;
+    }
+
+    function hasValidExpenseBounds(data) {
+      let d = data;
+      let z10 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      return hasValidExpenseSchema(d)
+        && (
+          d.type == 'settlement'
+            ? true
+            : (
+              areAll30IntsSum(d.splitsBaseMinorUnits, z10, d.baseAmountMinor)
+              && (
+                d.splitMode == 'equal'
+                  ? (d.splitInputs.size() <= 30 && d.splitInputs.values().hasOnly([0, 1]))
+                  : (
+                    d.splitInputs.size() == 0
+                      ? true
+                      : (
+                        d.splitMode == 'exact' && d.splitInputs == d.splitsBaseMinorUnits
+                          ? true
+                          : areAll20Nums(d.splitInputs, z10)
+                      )
+                  )
+              )
+            )
+        );
+    }
+
+    // Owner-only UserProfile (< 8 KB strict schema bounds) — raw email is strictly forbidden in Firestore
+    match /users/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid && !isKillSwitchActive();
+      allow create, update: if isSignedIn()
+        && request.auth.uid == uid
+        && !isKillSwitchActive()
+        && !('email' in request.resource.data)
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'locale',
+          'theme',
+          'savedPayments',
+          'notificationPrefs',
+          'joinedTripIds',
+          'fcmTokens',
+          'updatedAtIso'
+        ])
+        && (!('uid' in request.resource.data) || request.resource.data.uid == uid)
+        && (!('displayName' in request.resource.data) || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 60))
+        && (!('updatedAtIso' in request.resource.data) || isValidIsoTimestamp(request.resource.data.updatedAtIso))
+        && (
+          !('savedPayments' in request.resource.data)
+          || (
+            request.resource.data.savedPayments is map
+            && request.resource.data.savedPayments.keys().hasOnly(['iban', 'holderName', 'bic', 'revtag', 'twintPhone'])
+            && isOptionalStringMax(request.resource.data.savedPayments, 'iban', 34)
+            && isOptionalStringMax(request.resource.data.savedPayments, 'holderName', 70)
+            && isOptionalStringMax(request.resource.data.savedPayments, 'bic', 11)
+            && isOptionalStringMax(request.resource.data.savedPayments, 'revtag', 32)
+            && isOptionalStringMax(request.resource.data.savedPayments, 'twintPhone', 12)
+            && (
+              isNonAnonymousAuth()
+              || request.resource.data.savedPayments.size() == 0
+              || (
+                resource != null
+                && 'savedPayments' in resource.data
+                && request.resource.data.savedPayments == resource.data.savedPayments
+              )
+            )
+          )
+        )
+        && (
+          !('notificationPrefs' in request.resource.data)
+          || (
+            request.resource.data.notificationPrefs is map
+            && request.resource.data.notificationPrefs.keys().hasOnly([
+              'addedInvolvingMe',
+              'editedInvolvingMe',
+              'settledWithMe',
+              'allTripActivity',
+              'hideLockScreenAmounts',
+              'mutedTripIds'
+            ])
+            && isOptionalBool(request.resource.data.notificationPrefs, 'addedInvolvingMe')
+            && isOptionalBool(request.resource.data.notificationPrefs, 'editedInvolvingMe')
+            && isOptionalBool(request.resource.data.notificationPrefs, 'settledWithMe')
+            && isOptionalBool(request.resource.data.notificationPrefs, 'allTripActivity')
+            && isOptionalBool(request.resource.data.notificationPrefs, 'hideLockScreenAmounts')
+            && (
+              !('mutedTripIds' in request.resource.data.notificationPrefs)
+              || hasBoundedStringList(request.resource.data.notificationPrefs.mutedTripIds, 0, 100, 1200)
+            )
+          )
+        )
+        && hasBoundedStringList(request.resource.data.joinedTripIds, 0, 100, 1400)
+        && request.resource.data.fcmTokens is map
+        && request.resource.data.fcmTokens.keys().size() <= 10
+        && request.resource.data.fcmTokens.keys().join('').size() <= 320
+        && isValidFcmSlot(request.resource.data.fcmTokens, 0)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 1)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 2)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 3)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 4)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 5)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 6)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 7)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 8)
+        && isValidFcmSlot(request.resource.data.fcmTokens, 9)
+        && request.resource.data.locale in ['sk', 'cs', 'en']
+        && request.resource.data.theme in ['light', 'dark', 'system'];
+      allow delete: if isSignedIn() && request.auth.uid == uid && !isKillSwitchActive();
+    }
+
+    // Server-private platform configuration (Admin SDK ONLY: _secrets/platformAdmin, _secrets/killSwitch, _secrets/featureFlagsAudit)
+    match /_secrets/{docId} {
+      allow read, write: if false;
+    }
+
+    // Public authenticated app configuration (Admin SDK writes ONLY, zero PII: appConfig/featureFlags)
+    match /appConfig/{docId} {
+      allow get: if isSignedIn() && docId == 'featureFlags' && !isKillSwitchActive();
+      allow list, create, update, delete: if false;
+    }
+
+    // Invite-only pending trip creation requests (Admin SDK writes ONLY; requester can read own requests; NO email stored)
+    match /tripRequests/{requestId} {
+      allow get: if isSignedIn() && !isKillSwitchActive() && resource.data.requesterUid == request.auth.uid;
+      allow list: if isSignedIn()
+        && request.query.limit != null
+        && request.query.limit <= 20
+        && !isKillSwitchActive()
+        && resource.data.requesterUid == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Trip aggregate root + isolated subcollections
+    match /trips/{tripId} {
+      allow get: if isSignedIn() && isSafeId(tripId) && !isKillSwitchActive() && request.auth.uid in resource.data.allowedUids;
+      allow list: if isSignedIn()
+        && request.query.limit != null
+        && request.query.limit <= 100
+        && !isKillSwitchActive()
+        && request.auth.uid in resource.data.allowedUids;
+
+      // Direct client trip creation is strictly forbidden (all trips are created via tripCreationGate RPC)
+      allow create: if false;
+
+      // Zero-cost schema/immutability guards short-circuit BEFORE any membership reads
+      allow update: if isSignedIn()
+        && isSafeId(tripId)
+        && !isKillSwitchActive()
+        && !('email' in request.resource.data)
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'name',
+          'baseCurrency',
+          'adminUids',
+          'allowedUids',
+          'isSettled',
+          'createdAtIso',
+          'updatedAtIso'
+        ])
+        && request.resource.data.id == tripId
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.baseCurrency == resource.data.baseCurrency
+        && isSupportedCurrency(request.resource.data.baseCurrency)
+        && request.resource.data.createdAtIso == resource.data.createdAtIso
+        && isValidIsoTimestamp(request.resource.data.createdAtIso)
+        && isValidIsoTimestamp(request.resource.data.updatedAtIso)
+        && request.resource.data.isSettled is bool
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 80
+        // allowedUids & adminUids membership changes are Admin SDK ONLY (joinTrip / manageTripMembers / transferAnonymousSession)
+        && request.resource.data.allowedUids == resource.data.allowedUids
+        && request.resource.data.adminUids == resource.data.adminUids
+        && hasBoundedStringList(request.resource.data.allowedUids, 1, 50, 2000)
+        && hasBoundedStringList(request.resource.data.adminUids, 1, 10, 400)
+        && request.resource.data.allowedUids.hasAll(request.resource.data.adminUids)
+        && (request.auth.uid in resource.data.allowedUids)
+        && (
+          (request.auth.uid in resource.data.adminUids)
+          || (
+            request.resource.data.name == resource.data.name
+            && request.resource.data.isSettled == resource.data.isSettled
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAtIso'])
+          )
+        );
+
+      allow delete: if false;
+
+      // Server-private secrets (Admin SDK ONLY: inviteSecretHash + salted PBKDF2 PINs + lockouts)
+      match /_secrets/{secretId} {
+        allow read, write: if false;
+      }
+
+      // Trip members (archived, never hard-deleted; creation, claims & isLocked transitions are Admin SDK ONLY)
+      match /members/{memberId} {
+        allow get: if isSignedIn() && isSafeId(tripId) && isSafeId(memberId) && isTripMember(tripId);
+        allow list: if isSignedIn()
+          && isSafeId(tripId)
+          && request.query.limit != null
+          && request.query.limit <= 110
+          && isTripMember(tripId);
+
+        // Direct client member creation is forbidden so server callables strictly enforce <= 50 active / <= 100 total members
+        allow create: if false;
+
+        allow update: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(memberId)
+          && !('email' in request.resource.data)
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'nickname',
+            'claimedByUids',
+            'protectionMode',
+            'accountOwnerUid',
+            'isLocked',
+            'isArchived',
+            'createdAtIso'
+          ])
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.id == memberId
+          && request.resource.data.createdAtIso == resource.data.createdAtIso
+          && isValidIsoTimestamp(request.resource.data.createdAtIso)
+          && request.resource.data.nickname is string
+          && request.resource.data.nickname.size() >= 1
+          && request.resource.data.nickname.size() <= 40
+          && hasBoundedStringList(request.resource.data.claimedByUids, 0, 5, 400)
+          // Claims, protectionMode, accountOwnerUid, and PIN lock toggles run exclusively through Admin SDK RPCs
+          && request.resource.data.claimedByUids == resource.data.claimedByUids
+          && ('protectionMode' in request.resource.data) == ('protectionMode' in resource.data)
+          && request.resource.data.get('protectionMode', null) == resource.data.get('protectionMode', null)
+          && ('accountOwnerUid' in request.resource.data) == ('accountOwnerUid' in resource.data)
+          && request.resource.data.get('accountOwnerUid', null) == resource.data.get('accountOwnerUid', null)
+          && request.resource.data.isLocked == resource.data.isLocked
+          && request.resource.data.isArchived is bool
+          && isTripMember(tripId)
+          && (
+            request.resource.data.isArchived == resource.data.isArchived
+            || (
+              isTripAdmin(tripId)
+              && (
+                !(resource.data.isArchived == true && request.resource.data.isArchived == false)
+                || resource.data.claimedByUids.size() == 0
+              )
+              && (
+                getTrip(tripId).adminUids.size() == 0
+                || (
+                  !(getTrip(tripId).adminUids[0] in resource.data.claimedByUids)
+                  && resource.data.get('accountOwnerUid', null) != getTrip(tripId).adminUids[0]
+                )
+                || request.auth.uid == getTrip(tripId).adminUids[0]
+              )
+            )
+          )
+          && (
+            request.resource.data.nickname == resource.data.nickname
+            || (resource.data.claimedByUids.size() == 0 && isTripAdmin(tripId))
+            || (
+              resource.data.claimedByUids.size() > 0
+              && (
+                ('protectionMode' in resource.data && resource.data.protectionMode in ['account', 'account_pin'])
+                  ? (request.auth.uid == resource.data.get('accountOwnerUid', null) || isTripAdmin(tripId))
+                  : (request.auth.uid in resource.data.claimedByUids || isTripAdmin(tripId))
+              )
+            )
+          )
+          && (
+            !(resource.data.isLocked == true || resource.data.claimedByUids.size() > 0)
+            || request.auth.uid in resource.data.claimedByUids
+            || isTripAdmin(tripId)
+          );
+
+        allow delete: if false;
+      }
+
+      // Reusable member subgroups (e.g. Auto 1, Apartmán B)
+      match /subgroups/{subgroupId} {
+        allow get: if isSignedIn() && isSafeId(tripId) && isSafeId(subgroupId) && isTripMember(tripId);
+        allow list: if isSignedIn()
+          && isSafeId(tripId)
+          && request.query.limit != null
+          && request.query.limit <= 100
+          && isTripMember(tripId);
+        allow create, update: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(subgroupId)
+          && !('email' in request.resource.data)
+          && request.resource.data.keys().hasOnly(['id', 'name', 'memberIds', 'updatedAtIso'])
+          && (!('id' in request.resource.data) || request.resource.data.id == subgroupId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 1
+          && request.resource.data.name.size() <= 40
+          && hasBoundedStringList(request.resource.data.memberIds, 1, 50, 2000)
+          && (!('updatedAtIso' in request.resource.data) || isValidIsoTimestamp(request.resource.data.updatedAtIso))
+          && isTripMember(tripId);
+        allow delete: if isSignedIn() && isSafeId(tripId) && isSafeId(subgroupId) && isTripMember(tripId);
+      }
+
+      // Non-custodial payment profiles (IBAN/Revolut/TWINT) — strictly claimed owner only!
+      match /paymentProfiles/{memberId} {
+        allow get: if isSignedIn() && isSafeId(tripId) && isSafeId(memberId) && isTripMember(tripId);
+        allow list: if isSignedIn()
+          && isSafeId(tripId)
+          && request.query.limit != null
+          && request.query.limit <= 110
+          && isTripMember(tripId);
+        allow create, update: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(memberId)
+          && !('email' in request.resource.data)
+          && request.resource.data.keys().hasOnly([
+            'memberId',
+            'iban',
+            'holderName',
+            'bic',
+            'revtag',
+            'twintPhone',
+            'updatedAtIso',
+            'configuredByOwner'
+          ])
+          && request.resource.data.memberId == memberId
+          && isValidIsoTimestamp(request.resource.data.updatedAtIso)
+          && request.resource.data.configuredByOwner == true
+          && isOptionalStringMax(request.resource.data, 'iban', 34)
+          && isOptionalStringMax(request.resource.data, 'holderName', 70)
+          && isOptionalStringMax(request.resource.data, 'bic', 11)
+          && isOptionalRegexOrEmpty(request.resource.data, 'revtag', '^[a-zA-Z0-9._-]{1,32}$')
+          && isOptionalRegexOrEmpty(request.resource.data, 'twintPhone', '^\\+41[0-9]{9}$')
+          && isTripMember(tripId)
+          && memberExists(tripId, memberId)
+          && canManagePaymentProfile(tripId, memberId);
+        allow delete: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(memberId)
+          && isTripMember(tripId)
+          && memberExists(tripId, memberId)
+          && canManagePaymentProfile(tripId, memberId);
+      }
+
+      // Expenses & settlements (optimistic concurrency revision +1, PIN lock & settlement party guard)
+      match /expenses/{expenseId} {
+        function isValidSettlementSingleRecipient(data, splitKey, inputKey) {
+          let d = data;
+          let k = splitKey;
+          return k == inputKey
+            && isSafeId(k)
+            && k != d.payerMemberId
+            && d.splitsBaseMinorUnits[k] == d.baseAmountMinor
+            && d.splitInputs[k] == d.originalAmountMinor
+            && memberExists(tripId, k)
+            && (
+              isTripAdmin(tripId)
+              || (request.auth.uid in getMember(tripId, d.payerMemberId).claimedByUids)
+              || (request.auth.uid in getMember(tripId, k).claimedByUids)
+            );
+        }
+
+        function isValidSettlementPartyAndShape(data) {
+          let d = data;
+          let sKeys = d.splitsBaseMinorUnits.keys();
+          let iKeys = d.splitInputs.keys();
+          return d.splitMode == 'exact'
+            && sKeys.size() == 1
+            && iKeys.size() == 1
+            && isValidSettlementSingleRecipient(d, sKeys[0], iKeys[0]);
+        }
+
+        function canEditCreatedBy(tripId, createdByMemberId) {
+          let m = getMember(tripId, createdByMemberId);
+          return isOpenMemberData(m) || request.auth.uid in m.claimedByUids || isTripAdmin(tripId);
+        }
+
+        function canCreateExpense(data, tripId, expenseId) {
+          let d = data;
+          return d.id == expenseId
+            && d.tripId == tripId
+            && d.revision == 1
+            && d.createdByUid == request.auth.uid
+            && d.updatedByUid == request.auth.uid
+            && hasValidExpenseBounds(d)
+            && isTripMemberFast(tripId)
+            && isValidMemberActor(tripId, d.createdByMemberId)
+            && (d.payerMemberId == d.createdByMemberId ? true : memberExistsFast(tripId, d.payerMemberId))
+            && (d.updatedByMemberId == d.createdByMemberId ? true : isValidMemberActor(tripId, d.updatedByMemberId))
+            && (d.type != 'settlement' || isValidSettlementPartyAndShape(d));
+        }
+
+        function canUpdateExpense(data, prevData, tripId, expenseId) {
+          let d = data;
+          let prev = prevData;
+          return prev.revision is int
+            && d.revision is int
+            && d.revision == prev.revision + 1
+            && d.id == prev.id
+            && d.id == expenseId
+            && d.tripId == prev.tripId
+            && d.tripId == tripId
+            && d.type == prev.type
+            && d.createdByMemberId == prev.createdByMemberId
+            && d.createdByUid == prev.createdByUid
+            && d.createdAtIso == prev.createdAtIso
+            && d.updatedByUid == request.auth.uid
+            && hasValidExpenseBounds(d)
+            && isTripMemberFast(tripId)
+            && isValidMemberActor(tripId, d.updatedByMemberId)
+            && (d.payerMemberId == d.updatedByMemberId ? true : memberExistsFast(tripId, d.payerMemberId))
+            && (
+              prev.createdByMemberId == d.updatedByMemberId
+                ? true
+                : (memberExistsFast(tripId, prev.createdByMemberId) && canEditCreatedBy(tripId, prev.createdByMemberId))
+            )
+            && (
+              prev.type != 'settlement'
+              || (
+                d.payerMemberId == prev.payerMemberId
+                && d.splitsBaseMinorUnits == prev.splitsBaseMinorUnits
+                && d.splitInputs == prev.splitInputs
+                && d.baseAmountMinor == prev.baseAmountMinor
+                && d.originalAmountMinor == prev.originalAmountMinor
+                && d.originalCurrency == prev.originalCurrency
+                && d.fxRateToBase == prev.fxRateToBase
+                && isValidSettlementPartyAndShape(d)
+              )
+            );
+        }
+
+        allow get: if isSignedIn() && isSafeId(tripId) && isSafeId(expenseId) && isTripMember(tripId);
+        allow list: if isSignedIn()
+          && isSafeId(tripId)
+          && request.query.limit != null
+          && request.query.limit <= 500
+          && isTripMember(tripId);
+
+        allow create: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(expenseId)
+          && canCreateExpense(request.resource.data, tripId, expenseId);
+
+        allow update: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(expenseId)
+          && canUpdateExpense(request.resource.data, resource.data, tripId, expenseId);
+
+        allow delete: if false;
+      }
+
+      // Append-only audit activity log (strict schema + bounded list queries)
+      match /activity/{logId} {
+        allow get: if isSignedIn() && isSafeId(tripId) && isSafeId(logId) && isTripMember(tripId);
+        allow list: if isSignedIn()
+          && isSafeId(tripId)
+          && request.query.limit != null
+          && request.query.limit <= 200
+          && isTripMember(tripId);
+        allow create: if isSignedIn()
+          && isSafeId(tripId)
+          && isSafeId(logId)
+          && !('email' in request.resource.data)
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'tripId',
+            'action',
+            'actorMemberId',
+            'actorUid',
+            'targetExpenseId',
+            'beforeSnapshot',
+            'afterSnapshot',
+            'afterRevision',
+            'summaryText',
+            'createdAtIso'
+          ])
+          && request.resource.data.id == logId
+          && request.resource.data.tripId == tripId
+          && request.resource.data.action in [
+            'expense_created',
+            'expense_updated',
+            'expense_deleted',
+            'expense_restored',
+            'settlement_recorded',
+            'member_renamed',
+            'subgroup_saved'
+          ]
+          && isSafeId(request.resource.data.actorMemberId)
+          && request.resource.data.actorUid == request.auth.uid
+          && (!('targetExpenseId' in request.resource.data) || request.resource.data.targetExpenseId == null || isSafeId(request.resource.data.targetExpenseId))
+          && (!('afterRevision' in request.resource.data) || request.resource.data.afterRevision == null || (request.resource.data.afterRevision is int && request.resource.data.afterRevision >= 1 && request.resource.data.afterRevision <= 1000000))
+          && (!('beforeSnapshot' in request.resource.data)
+            || request.resource.data.beforeSnapshot == null
+            || (
+              'targetExpenseId' in request.resource.data
+              && isSafeId(request.resource.data.targetExpenseId)
+              && exists(/databases/$(database)/documents/trips/$(tripId)/expenses/$(request.resource.data.targetExpenseId))
+              && request.resource.data.beforeSnapshot == get(/databases/$(database)/documents/trips/$(tripId)/expenses/$(request.resource.data.targetExpenseId)).data
+            )
+          )
+          && (!('afterSnapshot' in request.resource.data)
+            || request.resource.data.afterSnapshot == null
+            || (
+              'targetExpenseId' in request.resource.data
+              && isSafeId(request.resource.data.targetExpenseId)
+              && existsAfter(/databases/$(database)/documents/trips/$(tripId)/expenses/$(request.resource.data.targetExpenseId))
+              && request.resource.data.afterSnapshot == getAfter(/databases/$(database)/documents/trips/$(tripId)/expenses/$(request.resource.data.targetExpenseId)).data
+            )
+          )
+          && isValidIsoTimestamp(request.resource.data.createdAtIso)
+          && request.resource.data.summaryText is string
+          && request.resource.data.summaryText.size() >= 1
+          && request.resource.data.summaryText.size() <= 300
+          && isTripMember(tripId)
+          && memberExists(tripId, request.resource.data.actorMemberId)
+          && (request.auth.uid in getMember(tripId, request.resource.data.actorMemberId).claimedByUids);
+        allow update, delete: if false;
+      }
+    }
+
+    // Default deny across the entire database
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

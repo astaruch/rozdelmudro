@@ -1,0 +1,23 @@
+title = "RozdelMúdro v3 Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore build/report dirs and exact verified synthetic unit-test fixtures (zero real secrets)"
+paths = [
+  '''^node_modules/''',
+  '''^functions/node_modules/''',
+  '''^tools/firebase-cli/node_modules/''',
+  '''^dist/''',
+  '''^dist-financesplit/''',
+  '''^functions/lib/''',
+  '''^\.security-reports/''',
+]
+regexTarget = "line"
+regexes = [
+  '''wrong_secret_guess_1234''',
+  '''eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ1X2Fub25fb2xkIn0\.signature_ok''',
+  '''eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ1X2Fub25fc3F1YXQifQ\.sig123456''',
+  '''rm_pending_guest_trips_v1''',
+]

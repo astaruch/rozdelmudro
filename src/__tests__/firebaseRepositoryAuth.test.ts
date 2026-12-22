@@ -1,0 +1,865 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatLocalizedError } from '../i18n/errorMessages';
+
+const firebaseMocks = vi.hoisted(() => {
+  const authState: { currentUser: Record<string, unknown> | null } = {
+    currentUser: null,
+  };
+  const authMock = {
+    get currentUser() {
+      return authState.currentUser;
+    },
+    authStateReady: vi.fn(async () => undefined),
+  };
+  const appMock = { name: 'test-firebase-app' };
+  const dbMock = { type: 'firestore' };
+  const functionsMock = { type: 'functions' };
+
+  return {
+    authState,
+    authMock,
+    appMock,
+    dbMock,
+    functionsMock,
+    initializeApp: vi.fn(() => appMock),
+    getApps: vi.fn(() => []),
+    deleteApp: vi.fn(async () => undefined),
+    getAuth: vi.fn(() => authMock),
+    onAuthStateChanged: vi.fn(() => vi.fn()),
+    signInAnonymously: vi.fn(),
+    signInWithEmailAndPassword: vi.fn(),
+    createUserWithEmailAndPassword: vi.fn(),
+    linkWithCredential: vi.fn(),
+    sendEmailVerification: vi.fn(async () => undefined),
+    signOut: vi.fn(async () => {
+      authState.currentUser = null;
+    }),
+    getFirestore: vi.fn(() => dbMock),
+    initializeFirestore: vi.fn(() => dbMock),
+    terminate: vi.fn(async () => undefined),
+    doc: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
+    collection: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
+    getDoc: vi.fn(),
+    getDocFromServer: vi.fn(),
+    getDocs: vi.fn(),
+    onSnapshot: vi.fn(() => vi.fn()),
+    query: vi.fn((ref: { path: string }) => ref),
+    setDoc: vi.fn(async () => undefined),
+    getFunctions: vi.fn(() => functionsMock),
+    httpsCallable: vi.fn(() => vi.fn(async () => ({ data: {} }))),
+    EmailAuthProvider: {
+      credential: vi.fn((email: string, password: string) => ({
+        providerId: 'password',
+        email,
+        password,
+      })),
+    },
+  };
+});
+
+vi.mock('firebase/app', () => ({
+  initializeApp: firebaseMocks.initializeApp,
+  getApps: firebaseMocks.getApps,
+  deleteApp: firebaseMocks.deleteApp,
+}));
+
+vi.mock('firebase/app-check', () => ({
+  initializeAppCheck: vi.fn(),
+  ReCaptchaEnterpriseProvider: vi.fn(),
+}));
+
+vi.mock('firebase/auth', () => ({
+  connectAuthEmulator: vi.fn(),
+  createUserWithEmailAndPassword: firebaseMocks.createUserWithEmailAndPassword,
+  EmailAuthProvider: firebaseMocks.EmailAuthProvider,
+  getAuth: firebaseMocks.getAuth,
+  linkWithCredential: firebaseMocks.linkWithCredential,
+  onAuthStateChanged: firebaseMocks.onAuthStateChanged,
+  reload: vi.fn(async () => undefined),
+  sendEmailVerification: firebaseMocks.sendEmailVerification,
+  sendPasswordResetEmail: vi.fn(async () => undefined),
+  signInAnonymously: firebaseMocks.signInAnonymously,
+  signInWithEmailAndPassword: firebaseMocks.signInWithEmailAndPassword,
+  signOut: firebaseMocks.signOut,
+}));
+
+vi.mock('firebase/firestore', () => ({
+  collection: firebaseMocks.collection,
+  connectFirestoreEmulator: vi.fn(),
+  deleteDoc: vi.fn(async () => undefined),
+  doc: firebaseMocks.doc,
+  documentId: vi.fn(),
+  getDoc: firebaseMocks.getDoc,
+  getDocFromServer: firebaseMocks.getDocFromServer,
+  getDocs: firebaseMocks.getDocs,
+  getFirestore: firebaseMocks.getFirestore,
+  initializeFirestore: firebaseMocks.initializeFirestore,
+  limit: vi.fn(),
+  onSnapshot: firebaseMocks.onSnapshot,
+  orderBy: vi.fn(),
+  persistentLocalCache: vi.fn(() => ({})),
+  persistentMultipleTabManager: vi.fn(() => ({})),
+  query: firebaseMocks.query,
+  runTransaction: vi.fn(),
+  setDoc: firebaseMocks.setDoc,
+  startAfter: vi.fn(),
+  terminate: firebaseMocks.terminate,
+  updateDoc: vi.fn(async () => undefined),
+  where: vi.fn(),
+  writeBatch: vi.fn(),
+}));
+
+vi.mock('firebase/functions', () => ({
+  connectFunctionsEmulator: vi.fn(),
+  getFunctions: firebaseMocks.getFunctions,
+  httpsCallable: firebaseMocks.httpsCallable,
+}));
+
+import { WIPE_BROADCAST_CHANNEL_NAME } from '../storage';
+import {
+  createFirebaseRepository,
+  mapFirebaseCallableError,
+  resolveEffectiveSavedPaymentsForProfileWrite,
+} from '../sync/firebaseRepository';
+
+const TEST_FIREBASE_CONFIG = {
+  apiKey: 'synthetic-firebase-api-key',
+  authDomain: 'example.firebaseapp.com',
+  projectId: 'demo-rozdelmudro',
+  appId: '1:000000000000:web:0000000000000000000000',
+  region: 'europe-west6',
+  useEmulator: false,
+};
+
+function makeFirebaseUser(overrides: {
+  uid: string;
+  isAnonymous: boolean;
+  email?: string | null;
+  emailVerified?: boolean;
+}) {
+  return {
+    uid: overrides.uid,
+    isAnonymous: overrides.isAnonymous,
+    email: overrides.email ?? null,
+    emailVerified: overrides.emailVerified ?? false,
+    providerData: overrides.isAnonymous
+      ? []
+      : [{ providerId: 'password', email: overrides.email ?? null }],
+    getIdToken: vi.fn(async () => 'synthetic-id-token-0123456789abcdef'),
+  };
+}
+
+describe('firebaseRepository auth resilience', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    firebaseMocks.authState.currentUser = null;
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(async () => {
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.wipeAndSignOut().catch(() => undefined);
+    firebaseMocks.authState.currentUser = null;
+  });
+
+  it('R-01: signInEmailAccount preserves authoritative Auth identity when post-login profile read fails', async () => {
+    firebaseMocks.authState.currentUser = makeFirebaseUser({
+      uid: 'uid_guest_r01',
+      isAnonymous: true,
+    });
+    const signedInUser = makeFirebaseUser({
+      uid: 'uid_signed_r01',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    firebaseMocks.signInWithEmailAndPassword.mockImplementation(async () => {
+      firebaseMocks.authState.currentUser = signedInUser;
+      return { user: signedInUser };
+    });
+    firebaseMocks.getDoc.mockRejectedValue(
+      Object.assign(new Error('Failed to get document because the client is offline.'), {
+        code: 'unavailable',
+      }),
+    );
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    const status = await repo.signInEmailAccount!('user@example.com', 'valid-passphrase-14');
+
+    expect(status).toEqual({
+      uid: 'uid_signed_r01',
+      isAnonymous: false,
+      linkedProvider: 'email',
+      displayName: '',
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+  });
+
+  it('R-01: linkEmailAccount preserves authoritative Auth identity and fallback displayName when post-link profile read fails', async () => {
+    const anonUser = makeFirebaseUser({
+      uid: 'uid_anon_link_r01',
+      isAnonymous: true,
+    });
+    firebaseMocks.authState.currentUser = anonUser;
+    const linkedUser = makeFirebaseUser({
+      uid: 'uid_anon_link_r01',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: false,
+    });
+    firebaseMocks.getDoc
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({
+          uid: 'uid_anon_link_r01',
+          displayName: 'Petra',
+          joinedTripIds: [],
+          mutedTripIds: [],
+          fcmTokens: {},
+          createdAtIso: '2026-06-01T10:00:00.000Z',
+          updatedAtIso: '2026-06-01T10:00:00.000Z',
+        }),
+      })
+      .mockRejectedValue(
+        Object.assign(new Error('Client is offline'), { code: 'unavailable' }),
+      );
+    firebaseMocks.linkWithCredential.mockImplementation(async () => {
+      firebaseMocks.authState.currentUser = linkedUser;
+      return { user: linkedUser };
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    const status = await repo.linkEmailAccount('user@example.com', 'valid-passphrase-14', {
+      strictCreateOnly: true,
+    });
+
+    expect(status).toEqual({
+      uid: 'uid_anon_link_r01',
+      isAnonymous: false,
+      linkedProvider: 'email',
+      displayName: 'Petra',
+      email: 'user@example.com',
+      emailVerified: false,
+    });
+  });
+
+  it('R-05: linkEmailAccount from noSession uses createUserWithEmailAndPassword directly without creating an orphan anonymous user on failure', async () => {
+    firebaseMocks.authState.currentUser = null;
+    firebaseMocks.createUserWithEmailAndPassword.mockRejectedValue(
+      Object.assign(new Error('Email already in use'), { code: 'auth/email-already-in-use' }),
+    );
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await expect(
+      repo.linkEmailAccount('user@example.com', 'valid-passphrase-14', { strictCreateOnly: true }),
+    ).rejects.toMatchObject({ code: 'EMAIL_ALREADY_IN_USE' });
+
+    expect(firebaseMocks.createUserWithEmailAndPassword).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.signInAnonymously).not.toHaveBeenCalled();
+    expect(firebaseMocks.linkWithCredential).not.toHaveBeenCalled();
+    expect(firebaseMocks.setDoc).not.toHaveBeenCalled();
+    expect(firebaseMocks.authState.currentUser).toBeNull();
+  });
+
+  it('R-05: linkEmailAccount from noSession creates email account directly and sends verification email', async () => {
+    firebaseMocks.authState.currentUser = null;
+    const createdUser = makeFirebaseUser({
+      uid: 'uid_direct_signup_r05',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: false,
+    });
+    firebaseMocks.createUserWithEmailAndPassword.mockImplementation(async () => {
+      firebaseMocks.authState.currentUser = createdUser;
+      return { user: createdUser };
+    });
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    const status = await repo.linkEmailAccount('user@example.com', 'valid-passphrase-14', {
+      strictCreateOnly: true,
+    });
+
+    expect(firebaseMocks.createUserWithEmailAndPassword).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.signInAnonymously).not.toHaveBeenCalled();
+    expect(firebaseMocks.sendEmailVerification).toHaveBeenCalledWith(createdUser);
+    expect(status).toEqual({
+      uid: 'uid_direct_signup_r05',
+      isAnonymous: false,
+      linkedProvider: 'email',
+      displayName: '',
+      email: 'user@example.com',
+      emailVerified: false,
+    });
+  });
+
+  it('R-02: revoked signed-in session throws AUTH_ERROR without calling signInAnonymously and persists across cold boot until wipe', async () => {
+    const signedInUser = makeFirebaseUser({
+      uid: 'uid_revoked_r02',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    firebaseMocks.signInWithEmailAndPassword.mockImplementation(async () => {
+      firebaseMocks.authState.currentUser = signedInUser;
+      return { user: signedInUser };
+    });
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.signInEmailAccount!('user@example.com', 'valid-passphrase-14');
+    expect(repo.hasPersistedSignedInSession?.()).toBe(true);
+
+    // Simulate Firebase Auth SDK _logoutIfInvalidated clearing currentUser to null
+    firebaseMocks.authState.currentUser = null;
+
+    // Cold-boot fresh repository instance should detect persisted signed-in session
+    const coldRepo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    expect(coldRepo.hasPersistedSignedInSession?.()).toBe(true);
+    await expect(coldRepo.getAccountStatus()).rejects.toMatchObject({ code: 'AUTH_ERROR' });
+    expect(firebaseMocks.signInAnonymously).not.toHaveBeenCalled();
+
+    // Intentional wipe clears the persisted flag so future fresh sessions are not misclassified
+    await coldRepo.wipeAndSignOut();
+    expect(coldRepo.hasPersistedSignedInSession?.()).toBe(false);
+  });
+
+  it('R-18: closes runtime BroadcastChannel wipe listener inside wipeAndSignOut', async () => {
+    const closeSpy = vi.fn();
+    const createdChannels: string[] = [];
+    const origBroadcastChannel = globalThis.BroadcastChannel;
+
+    class MockBroadcastChannel {
+      name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        createdChannels.push(name);
+      }
+      postMessage() {
+        // no-op
+      }
+      close() {
+        closeSpy(this.name);
+      }
+    }
+
+    Object.defineProperty(globalThis, 'BroadcastChannel', {
+      configurable: true,
+      writable: true,
+      value: MockBroadcastChannel,
+    });
+
+    try {
+      const signedInUser = makeFirebaseUser({
+        uid: 'uid_bc_r18',
+        isAnonymous: false,
+        email: 'user@example.com',
+        emailVerified: true,
+      });
+      firebaseMocks.authState.currentUser = signedInUser;
+      firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      await repo.getAccountStatus();
+      expect(createdChannels).toContain(WIPE_BROADCAST_CHANNEL_NAME);
+
+      await repo.wipeAndSignOut();
+      expect(closeSpy).toHaveBeenCalledWith(WIPE_BROADCAST_CHANNEL_NAME);
+    } finally {
+      Object.defineProperty(globalThis, 'BroadcastChannel', {
+        configurable: true,
+        writable: true,
+        value: origBroadcastChannel,
+      });
+    }
+  });
+
+  it('D2-01: previewInvite blocks silent anon creation on revocation, formats as session-revoked (never invalid invite), and clears persisted flag only after explicit guest sign-in succeeds', async () => {
+    const signedInUser = makeFirebaseUser({
+      uid: 'uid_revoked_d201',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    firebaseMocks.signInWithEmailAndPassword.mockImplementation(async () => {
+      firebaseMocks.authState.currentUser = signedInUser;
+      return { user: signedInUser };
+    });
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const previewRpc = vi.fn(async () => ({
+      data: {
+        tripId: 'trip_d201',
+        tripName: 'Revoked Recovery Trip',
+        baseCurrency: 'EUR',
+        isSettled: false,
+        members: [{ id: 'm1', nickname: 'Adam', isClaimed: false, isLocked: false }],
+      },
+    }));
+    firebaseMocks.httpsCallable.mockReturnValue(previewRpc);
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.signInEmailAccount!('user@example.com', 'valid-passphrase-14');
+    firebaseMocks.authState.currentUser = null;
+
+    // 1. Default previewInvite (no guest opt-in) rejects with AUTH_ERROR and 0 signInAnonymously / RPC calls
+    let capturedErr: unknown = null;
+    try {
+      await repo.previewInvite('trip_d201', 'secret_d201_123456');
+    } catch (err) {
+      capturedErr = err;
+    }
+    expect(capturedErr).toMatchObject({ code: 'AUTH_ERROR' });
+    expect(firebaseMocks.signInAnonymously).not.toHaveBeenCalled();
+    expect(previewRpc).not.toHaveBeenCalled();
+
+    // 2. formatLocalizedError maps revocation AUTH_ERROR to sessionRevoked across SK/CS/EN (never inviteInvalid)
+    expect(formatLocalizedError(capturedErr, 'en', 'fallback')).toMatch(/session expired|revoked/i);
+    expect(formatLocalizedError(capturedErr, 'en', 'fallback')).not.toMatch(/invite link/i);
+    expect(formatLocalizedError(capturedErr, 'sk', 'fallback')).toMatch(/relácia vypršala|zrušená/i);
+    expect(formatLocalizedError(capturedErr, 'sk', 'fallback')).not.toMatch(/Pozvánka je neplatná/i);
+    expect(formatLocalizedError(capturedErr, 'cs', 'fallback')).toMatch(/relace vypršela|ukončena/i);
+    expect(formatLocalizedError(capturedErr, 'cs', 'fallback')).not.toMatch(/Pozvánka je neplatná/i);
+
+    // 3. Explicit guest opt-in preserves rm_had_signed_in_session_v1 if signInAnonymously fails transiently
+    firebaseMocks.signInAnonymously.mockRejectedValueOnce(new Error('auth/network-request-failed'));
+    await expect(
+      repo.previewInvite('trip_d201', 'secret_d201_123456', {
+        allowAnonymousCreationAfterRevocation: true,
+      }),
+    ).rejects.toThrow();
+    expect(repo.hasPersistedSignedInSession?.()).toBe(true);
+
+    // 4. Once signInAnonymously succeeds with explicit guest opt-in, persisted flag clears and preview loads
+    const anonUser = makeFirebaseUser({ uid: 'uid_guest_d201', isAnonymous: true });
+    firebaseMocks.signInAnonymously.mockImplementationOnce(async () => {
+      firebaseMocks.authState.currentUser = anonUser;
+      return { user: anonUser };
+    });
+    const preview = await repo.previewInvite('trip_d201', 'secret_d201_123456', {
+      allowAnonymousCreationAfterRevocation: true,
+    });
+    expect(preview.tripName).toBe('Revoked Recovery Trip');
+    expect(repo.hasPersistedSignedInSession?.()).toBe(false);
+    expect(previewRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('D2-05: sibling-tab BroadcastChannel wipe and localStorage clear reset hadSignedInSessionInMemory so tab is not poisoned as revoked', async () => {
+    const origBroadcastChannel = globalThis.BroadcastChannel;
+    const channels: Array<{ name: string; onmessage: ((event: MessageEvent) => void) | null }> = [];
+
+    class MockBroadcastChannel {
+      name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        channels.push(this);
+      }
+      postMessage() {
+        // no-op
+      }
+      close() {
+        // no-op
+      }
+    }
+
+    Object.defineProperty(globalThis, 'BroadcastChannel', {
+      configurable: true,
+      writable: true,
+      value: MockBroadcastChannel,
+    });
+
+    try {
+      const signedInUser = makeFirebaseUser({
+        uid: 'uid_sibling_d205',
+        isAnonymous: false,
+        email: 'user@example.com',
+        emailVerified: true,
+      });
+      firebaseMocks.signInWithEmailAndPassword.mockImplementation(async () => {
+        firebaseMocks.authState.currentUser = signedInUser;
+        return { user: signedInUser };
+      });
+      firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      await repo.signInEmailAccount!('user@example.com', 'valid-passphrase-14');
+      expect(repo.hasPersistedSignedInSession?.()).toBe(true);
+
+      // 1. Sibling tab sends BroadcastChannel wipe-requested and clears localStorage
+      firebaseMocks.authState.currentUser = null;
+      window.localStorage.clear();
+      const wipeCh = channels.find((c) => c.name === WIPE_BROADCAST_CHANNEL_NAME);
+      expect(wipeCh).toBeDefined();
+      wipeCh?.onmessage?.({
+        data: { type: 'wipe-requested', senderTabId: 'other-tab-id-d205' },
+      } as MessageEvent);
+
+      expect(repo.hasPersistedSignedInSession?.()).toBe(false);
+
+      // Subsequent getAccountStatus creates fresh guest session cleanly instead of throwing AUTH_ERROR
+      const freshGuest = makeFirebaseUser({ uid: 'uid_fresh_guest_d205', isAnonymous: true });
+      firebaseMocks.signInAnonymously.mockImplementationOnce(async () => {
+        firebaseMocks.authState.currentUser = freshGuest;
+        return { user: freshGuest };
+      });
+      const status = await repo.getAccountStatus();
+      expect(status.uid).toBe('uid_fresh_guest_d205');
+      expect(status.isAnonymous).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, 'BroadcastChannel', {
+        configurable: true,
+        writable: true,
+        value: origBroadcastChannel,
+      });
+    }
+  });
+
+  it('D2-09: linkEmailAccount awaits any in-flight signInAnonymously before inspecting currentUser so a late anonymous sign-in cannot overwrite the new account', async () => {
+    let resolveAnon!: (res: { user: Record<string, unknown> }) => void;
+    firebaseMocks.signInAnonymously.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAnon = resolve;
+        }),
+    );
+    const anonUser = makeFirebaseUser({ uid: 'uid_anon_race_d209', isAnonymous: true });
+    const linkedUser = makeFirebaseUser({
+      uid: 'uid_anon_race_d209',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: false,
+    });
+    firebaseMocks.linkWithCredential.mockImplementationOnce(async () => {
+      firebaseMocks.authState.currentUser = linkedUser;
+      return { user: linkedUser };
+    });
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ displayName: '' }),
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    // Start an anonymous boot read that leaves rt.inFlightAuthPromise pending
+    const bootPromise = repo.getAccountStatus();
+
+    // Start email sign-up while signInAnonymously is still in flight
+    const signUpPromise = repo.linkEmailAccount!('user@example.com', 'valid-passphrase-14', {
+      strictCreateOnly: true,
+    });
+
+    // Neither createUserWithEmailAndPassword nor linkWithCredential should run before inFlightAuthPromise settles
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(firebaseMocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+    expect(firebaseMocks.linkWithCredential).not.toHaveBeenCalled();
+
+    // Resolve the in-flight anonymous sign-in; linkEmailAccount then upgrades that user cleanly
+    firebaseMocks.authState.currentUser = anonUser;
+    resolveAnon({ user: anonUser });
+
+    const [bootStatus, signUpStatus] = await Promise.all([bootPromise, signUpPromise]);
+    expect(bootStatus.uid).toBe('uid_anon_race_d209');
+    expect(signUpStatus.uid).toBe('uid_anon_race_d209');
+    expect(signUpStatus.isAnonymous).toBe(false);
+    expect(firebaseMocks.linkWithCredential).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.createUserWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+
+  it('R5-1: getTripWorkspace flags fromCache across backing snapshots and skips tripLedgerCache writes on cached reads', async () => {
+    const uid = 'uid_r5_cache_guard';
+    const tripId = 'trip_r5_cache_guard';
+    firebaseMocks.authState.currentUser = makeFirebaseUser({ uid, isAnonymous: false });
+    const makeSnap = (docs: Array<{ id: string; data: () => Record<string, unknown> }>, fromCache: boolean) => ({
+      docs,
+      empty: docs.length === 0,
+      metadata: { fromCache },
+    });
+
+    let expensesFromCache = true;
+    const expenseCalls: number[] = [];
+
+    firebaseMocks.getDoc.mockResolvedValue({
+      id: tripId,
+      exists: () => true,
+      metadata: { fromCache: false },
+      data: () => ({
+        name: 'Torn Read Trip',
+        baseCurrency: 'EUR',
+        isSettled: false,
+        adminUids: [uid],
+        allowedUids: [uid],
+        createdAtIso: '2026-06-24T10:00:00.000Z',
+        updatedAtIso: '2026-06-24T10:05:00.000Z',
+      }),
+    });
+
+    firebaseMocks.getDocs.mockImplementation(async (ref: { path?: string }) => {
+      const path = ref?.path ?? '';
+      if (path.endsWith('/members')) {
+        return makeSnap(
+          [
+            {
+              id: 'm1',
+              data: () => ({
+                nickname: 'Alex',
+                claimedByUids: [uid],
+                isLocked: false,
+                isArchived: false,
+                createdAtIso: '2026-06-24T10:00:00.000Z',
+              }),
+            },
+          ],
+          false,
+        );
+      }
+      if (path.endsWith('/expenses')) {
+        expenseCalls.push(expensesFromCache ? 1 : 0);
+        return makeSnap(
+          [
+            {
+              id: expensesFromCache ? 'exp_stale_v1' : 'exp_fresh_v2',
+              data: () => ({
+                description: expensesFromCache ? 'Stale V1' : 'Fresh V2',
+                baseAmountMinor: 1000,
+              }),
+            },
+          ],
+          expensesFromCache,
+        );
+      }
+      return makeSnap([], false);
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+
+    // 1) Trip doc is from server (V2), expenses fell back to cache (V1) -> torn read
+    const cachedWs = await repo.getTripWorkspace(tripId, { includeActivity: false });
+    expect(cachedWs.fromCache).toBe(true);
+    expect(cachedWs.expenses[0]?.id).toBe('exp_stale_v1');
+
+    // 2) Next call at the SAME updatedAtIso MUST re-fetch expenses (not reuse poisoned cache)
+    expensesFromCache = false;
+    const serverWs = await repo.getTripWorkspace(tripId, { includeActivity: false });
+    expect(serverWs.fromCache).toBeUndefined();
+    expect(serverWs.expenses[0]?.id).toBe('exp_fresh_v2');
+    expect(expenseCalls).toEqual([1, 0]);
+
+    // 3) Third call at the SAME updatedAtIso hits the now-verified server cache (no extra expense read)
+    const reusedWs = await repo.getTripWorkspace(tripId, { includeActivity: false });
+    expect(reusedWs.fromCache).toBeUndefined();
+    expect(reusedWs.expenses[0]?.id).toBe('exp_fresh_v2');
+    expect(expenseCalls).toEqual([1, 0]);
+  });
+
+  it('R5-1: listJoinedTrips skips tripLedgerCache writes when any backing snapshot is fromCache', async () => {
+    const uid = 'uid_r5_list_cache';
+    const tripId = 'trip_r5_list_cache';
+    firebaseMocks.authState.currentUser = makeFirebaseUser({ uid, isAnonymous: false });
+    const makeSnap = (docs: Array<{ id: string; data: () => Record<string, unknown> }>, fromCache: boolean) => ({
+      docs,
+      empty: docs.length === 0,
+      metadata: { fromCache },
+    });
+
+    let expensesFromCache = true;
+    let expenseFetchCount = 0;
+    firebaseMocks.getDocs.mockImplementation(async (ref: { path?: string }) => {
+      const path = ref?.path ?? '';
+      if (path === 'trips') {
+        return makeSnap(
+          [
+            {
+              id: tripId,
+              data: () => ({
+                name: 'List Cache Trip',
+                baseCurrency: 'EUR',
+                isSettled: false,
+                adminUids: [uid],
+                allowedUids: [uid],
+                createdAtIso: '2026-06-24T10:00:00.000Z',
+                updatedAtIso: '2026-06-24T10:05:00.000Z',
+              }),
+            },
+          ],
+          false,
+        );
+      }
+      if (path.endsWith('/members')) {
+        return makeSnap([], false);
+      }
+      if (path.endsWith('/expenses')) {
+        expenseFetchCount += 1;
+        return makeSnap(
+          [
+            {
+              id: expensesFromCache ? 'exp_cached' : 'exp_server',
+              data: () => ({ description: 'Item', baseAmountMinor: 500 }),
+            },
+          ],
+          expensesFromCache,
+        );
+      }
+      return makeSnap([], false);
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.listJoinedTrips();
+    expensesFromCache = false;
+    const second = await repo.listJoinedTrips();
+    expect(second[0]?.expenses[0]?.id).toBe('exp_server');
+    expect(expenseFetchCount).toBe(2);
+  });
+
+  it('keeps subscribeAuthUid and getFeatureFlags strictly zero-init / wipe-safe and treats fromCache as non-authoritative', async () => {
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+
+    // Zero-init: neither subscribeAuthUid nor getFeatureFlags calls initializeApp when no runtime exists
+    const receivedUids: Array<string | null> = [];
+    const unsub = repo.subscribeAuthUid!((uid) => receivedUids.push(uid));
+    expect(firebaseMocks.initializeApp).not.toHaveBeenCalled();
+    expect(await repo.getFeatureFlags!()).toBeNull();
+    expect(firebaseMocks.initializeApp).not.toHaveBeenCalled();
+
+    // Once runtime initializes via normal auth flow, getFeatureFlags uses getDocFromServer cleanly
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_flags_1',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+      providerData: [{ providerId: 'password' }],
+    };
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false, data: () => ({}) });
+    await repo.getAccountStatus();
+    expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);
+
+    firebaseMocks.getDocFromServer.mockResolvedValueOnce({
+      exists: () => true,
+      metadata: { fromCache: true },
+      data: () => ({ revision: 7, allowUrlOverrides: true, flags: { guestMode: true } }),
+    });
+    const cachedSnap = await repo.getFeatureFlags!();
+    expect(cachedSnap?.fromCache).toBe(true);
+
+    firebaseMocks.getDocFromServer.mockResolvedValueOnce({
+      exists: () => true,
+      metadata: { fromCache: false },
+      data: () => ({
+        revision: 3,
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+        allowUrlOverrides: false,
+        flags: { guestMode: true },
+      }),
+    });
+    const serverSnap = await repo.getFeatureFlags!();
+    expect(serverSnap).toEqual({
+      fromCache: false,
+      config: {
+        revision: 3,
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+        allowUrlOverrides: false,
+        flags: { guestMode: true },
+      },
+    });
+
+    // After wipeAndSignOut, subscribeAuthUid receives null and getFeatureFlags/setFeatureFlags fail closed without re-init
+    await repo.wipeAndSignOut();
+    expect(receivedUids[receivedUids.length - 1]).toBeNull();
+    expect(await repo.getFeatureFlags!()).toBeNull();
+    await expect(
+      repo.setFeatureFlags!({
+        expectedRevision: 3,
+        allowUrlOverrides: true,
+        flags: { guestMode: false },
+      }),
+    ).rejects.toMatchObject({ code: 'AUTH_ERROR' });
+    expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.signInAnonymously).not.toHaveBeenCalled();
+    unsub();
+  });
+
+  it('maps feature_flags_revision_conflict and orders resource-exhausted billing/rate-limit checks before member caps', () => {
+    expect(
+      mapFirebaseCallableError({
+        code: 'functions/failed-precondition',
+        message: 'feature_flags_revision_conflict',
+      }).code,
+    ).toBe('FLAGS_REVISION_CONFLICT');
+
+    expect(
+      mapFirebaseCallableError({
+        code: 'functions/resource-exhausted',
+        message: 'Service temporarily paused by automated billing protection.',
+      }).code,
+    ).toBe('NETWORK_ERROR');
+
+    expect(
+      mapFirebaseCallableError({
+        code: 'functions/resource-exhausted',
+        message: 'Too many requests in a short window. Please wait a minute and try again.',
+      }).code,
+    ).toBe('AUTH_RATE_LIMITED');
+
+    // "50,000 daily read cap" must NOT misclassify as MAX_TRIP_MEMBERS_REACHED
+    expect(
+      mapFirebaseCallableError({
+        code: 'functions/resource-exhausted',
+        message: 'Exceeded 50,000 daily read cap.',
+      }).code,
+    ).not.toBe('MAX_TRIP_MEMBERS_REACHED');
+
+    expect(
+      mapFirebaseCallableError({
+        code: 'functions/resource-exhausted',
+        message: 'Trip has reached the maximum of 50 active members.',
+      }).code,
+    ).toBe('MAX_TRIP_MEMBERS_REACHED');
+  });
+
+  it('preserves legacy anonymous savedPayments on unrelated profile writes while allowing explicit clear and blocking new non-empty create (R1-05)', () => {
+    const legacyIban = { iban: 'SK8911000000002612345678', holderName: 'Adam Demo' };
+    expect(
+      resolveEffectiveSavedPaymentsForProfileWrite({
+        isAnonymousCaller: true,
+        docExists: true,
+        currentSavedPayments: legacyIban,
+        nextSavedPayments: legacyIban,
+      }),
+    ).toEqual(legacyIban);
+    expect(
+      resolveEffectiveSavedPaymentsForProfileWrite({
+        isAnonymousCaller: true,
+        docExists: true,
+        currentSavedPayments: legacyIban,
+        nextSavedPayments: {},
+      }),
+    ).toEqual({});
+    expect(
+      resolveEffectiveSavedPaymentsForProfileWrite({
+        isAnonymousCaller: true,
+        docExists: false,
+        currentSavedPayments: {},
+        nextSavedPayments: legacyIban,
+      }),
+    ).toEqual({});
+    expect(
+      resolveEffectiveSavedPaymentsForProfileWrite({
+        isAnonymousCaller: true,
+        docExists: true,
+        currentSavedPayments: legacyIban,
+        nextSavedPayments: { ...legacyIban, holderName: 'Mutated' },
+      }),
+    ).toEqual(legacyIban);
+    expect(
+      resolveEffectiveSavedPaymentsForProfileWrite({
+        isAnonymousCaller: false,
+        docExists: true,
+        currentSavedPayments: {},
+        nextSavedPayments: legacyIban,
+      }),
+    ).toEqual(legacyIban);
+  });
+});

@@ -1,0 +1,375 @@
+@import "tailwindcss" source("../");
+@source not "../__tests__";
+@source not "../domain/security";
+@source not "../**/*.test.*";
+@source not "../**/*.spec.*";
+
+:root,
+:root[data-theme="light"] {
+  --rm-bg: #eef2f6;
+  --rm-surface: #ffffff;
+  --rm-subtle: #edf2f7;
+  --rm-tab-strip: #dde4ee;
+  --rm-track: #e2e8f0;
+  --rm-track-border: #64748b;
+  --rm-border: #94a3b8;
+  --rm-input-border: #64748b;
+  --rm-header-bg: #15803d;
+  --rm-header-fg: #ffffff;
+  --rm-header-border: #bbf7d0;
+  --rm-header-active: #052e16;
+  --rm-header-hover: #166534;
+  --rm-header-btn-bg: #ffffff;
+  --rm-header-btn-fg: #14532d;
+  --rm-text: #0f172a;
+  --rm-muted: #475569;
+  --rm-primary: #15803d;
+  --rm-primary-text: #166534;
+  --rm-primary-fg: #ffffff;
+  --rm-primary-soft: #dcfce7;
+  --rm-primary-soft-fg: #14532d;
+  --rm-pos: #065f46;
+  --rm-neg: #be123c;
+  --rm-neg-bg: #ffe4e6;
+  --rm-warn-bg: #fef3c7;
+  --rm-warn-border: #b45309;
+  --rm-warn-fg: #92400e;
+  --rm-diff-bg: #e0f2fe;
+  --rm-diff-border: #0284c7;
+  --rm-diff-fg: #0c4a6e;
+  --rm-diff-pill-bg: #0369a1;
+  --rm-diff-pill-fg: #ffffff;
+  --rm-chart-shared: #334155;
+  --rm-chart-solo: #0284c7;
+  --rm-chart-solo-text: #0369a1;
+  --rm-progress-track: #052e16;
+  --rm-progress-fill: #bbf7d0;
+  --rm-focus-ring: #15803d;
+  --rm-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%230f172a' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --rm-header-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --rm-bg: #0f1310;
+    --rm-surface: #171c18;
+    --rm-subtle: #202722;
+    --rm-tab-strip: #0b0e0c;
+    --rm-track: #202722;
+    --rm-track-border: #6b7a70;
+    --rm-border: #435047;
+    --rm-input-border: #6b7a70;
+    --rm-header-bg: #14532d;
+    --rm-header-fg: #f0fdf4;
+    --rm-header-border: #86efac;
+    --rm-header-active: #052e16;
+    --rm-header-hover: #052e16;
+    --rm-header-btn-bg: #4ade80;
+    --rm-header-btn-fg: #052e16;
+    --rm-text: #f3f4f6;
+    --rm-muted: #9ca3af;
+    --rm-primary: #4ade80;
+    --rm-primary-text: #4ade80;
+    --rm-primary-fg: #052e16;
+    --rm-primary-soft: #052e16;
+    --rm-primary-soft-fg: #86efac;
+    --rm-pos: #34d399;
+    --rm-neg: #fda4af;
+    --rm-neg-bg: #2c0b0e;
+    --rm-warn-bg: #2e1f05;
+    --rm-warn-border: #f59e0b;
+    --rm-warn-fg: #fde68a;
+    --rm-diff-bg: #0c3b5e;
+    --rm-diff-border: #38bdf8;
+    --rm-diff-fg: #f0f9ff;
+    --rm-diff-pill-bg: #38bdf8;
+    --rm-diff-pill-fg: #082f49;
+    --rm-chart-shared: #94a3b8;
+    --rm-chart-solo: #38bdf8;
+    --rm-chart-solo-text: #7dd3fc;
+    --rm-progress-track: #052e16;
+    --rm-progress-fill: #86efac;
+    --rm-focus-ring: #4ade80;
+    --rm-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23f3f4f6' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    --rm-header-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23f0fdf4' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --rm-bg: #0f1310;
+  --rm-surface: #171c18;
+  --rm-subtle: #202722;
+  --rm-tab-strip: #0b0e0c;
+  --rm-track: #202722;
+  --rm-track-border: #6b7a70;
+  --rm-border: #435047;
+  --rm-input-border: #6b7a70;
+  --rm-header-bg: #14532d;
+  --rm-header-fg: #f0fdf4;
+  --rm-header-border: #86efac;
+  --rm-header-active: #052e16;
+  --rm-header-hover: #052e16;
+  --rm-header-btn-bg: #4ade80;
+  --rm-header-btn-fg: #052e16;
+  --rm-text: #f3f4f6;
+  --rm-muted: #9ca3af;
+  --rm-primary: #4ade80;
+  --rm-primary-text: #4ade80;
+  --rm-primary-fg: #052e16;
+  --rm-primary-soft: #052e16;
+  --rm-primary-soft-fg: #86efac;
+  --rm-pos: #34d399;
+  --rm-neg: #fda4af;
+  --rm-neg-bg: #2c0b0e;
+  --rm-warn-bg: #2e1f05;
+  --rm-warn-border: #f59e0b;
+  --rm-warn-fg: #fde68a;
+  --rm-diff-bg: #0c3b5e;
+  --rm-diff-border: #38bdf8;
+  --rm-diff-fg: #f0f9ff;
+  --rm-diff-pill-bg: #38bdf8;
+  --rm-diff-pill-fg: #082f49;
+  --rm-chart-shared: #94a3b8;
+  --rm-chart-solo: #38bdf8;
+  --rm-chart-solo-text: #7dd3fc;
+  --rm-progress-track: #052e16;
+  --rm-progress-fill: #86efac;
+  --rm-focus-ring: #4ade80;
+  --rm-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23f3f4f6' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --rm-header-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23f0fdf4' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  color-scheme: dark;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--rm-bg);
+    color: var(--rm-text);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  header {
+    --rm-focus-ring: var(--rm-header-fg);
+  }
+
+  /* Unified high-contrast keyboard focus ring across all interactive elements */
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--rm-focus-ring);
+    outline-offset: 2px;
+  }
+
+  /* Accessible >= 6:1 placeholder contrast in both Light and Dark themes */
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--rm-muted);
+    opacity: 1;
+  }
+
+  /* Consistent disabled & pointer affordances */
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  /* Fix Chromium/Linux <select> top-stuck text with Tailwind v4 Preflight + min-h-[44px], and ensure uniform vertical centering on all inputs */
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+    padding-left: 0.75rem;
+    padding-right: 2.25rem;
+    line-height: 1.5;
+    background-image: var(--rm-select-chevron);
+    background-position: right 0.75rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem 1rem;
+  }
+
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+    line-height: 1.5;
+  }
+
+  input[type="search"],
+  input[type="date"] {
+    appearance: none;
+    -webkit-appearance: none;
+  }
+
+  input[type="date"] {
+    display: block;
+    max-width: 100%;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* High-contrast white chevron for 16px language <select> inside dark-green tunneled headers */
+select.rm-header-select {
+  padding-left: 0.625rem;
+  padding-right: 1.875rem;
+  background-image: var(--rm-header-select-chevron);
+  background-position: right 0.5rem center;
+  background-size: 0.9rem 0.9rem;
+}
+
+/* Daltonism-friendly diagonal hatch on Solo ('Len ja') chart bars for non-color differentiation */
+.rm-solo-hatch {
+  background-color: var(--rm-chart-solo);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.25) 0px,
+    rgba(255, 255, 255, 0.25) 3px,
+    transparent 3px,
+    transparent 7px
+  );
+}
+
+/* Safe-area padding helper for viewport-fit=cover standalone PWAs */
+.rm-safe-header {
+  position: relative;
+  padding-top: max(0.625rem, env(safe-area-inset-top));
+  padding-bottom: 0.625rem;
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+@media (min-width: 640px) {
+  .rm-safe-header {
+    padding-left: max(1.25rem, env(safe-area-inset-left));
+    padding-right: max(1.25rem, env(safe-area-inset-right));
+  }
+}
+
+.rm-safe-x {
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
+
+@media (min-width: 640px) {
+  .rm-safe-x {
+    padding-left: max(1.25rem, env(safe-area-inset-left));
+    padding-right: max(1.25rem, env(safe-area-inset-right));
+  }
+}
+
+/* Smooth GPU-composited 60/120fps countdown bar for in-place settlement Undo */
+@keyframes rm-settle-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.rm-settle-progress-bar {
+  transform-origin: left center;
+  will-change: transform;
+  animation: rm-settle-countdown 3000ms linear forwards;
+}
+
+.rm-settle-progress-bar[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+/* GPU-composited zero-CLS header async progress bar & inline spinner */
+@keyframes rm-async-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.45);
+  }
+  100% {
+    transform: translateX(225%) scaleX(0.45);
+  }
+}
+
+.rm-async-progress-bar {
+  transform-origin: left center;
+  will-change: transform;
+  animation: rm-async-slide 1150ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes rm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rm-spin {
+  animation: rm-spin 900ms linear infinite;
+}
+
+.rm-spinner-dots {
+  display: none;
+}
+
+/* Hide floating 256x60px reCAPTCHA Enterprise badge so it never overlaps the mobile + FAB on 344px Fold Cover (inline attribution shown in Account footer per Google Terms) */
+.grecaptcha-badge {
+  visibility: hidden !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .rm-settle-progress-bar {
+    animation: none !important;
+    opacity: 0.4;
+  }
+
+  .rm-async-progress-bar {
+    animation: none !important;
+    transform: scaleX(1) !important;
+    opacity: 0.85;
+  }
+
+  .rm-spin {
+    animation: none !important;
+  }
+
+  .rm-spinner-arc {
+    display: none;
+  }
+
+  .rm-spinner-dots {
+    display: inline;
+  }
+}

@@ -1,0 +1,33 @@
+FROM node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+
+# Install OpenJDK 21 JRE (required by Cloud Firestore Emulator) + curl for healthchecks
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openjdk-21-jre-headless curl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+# Install pinned Firebase CLI without postinstall scripts (local emulator image; independent of tools/firebase-cli/)
+RUN npm install --global --ignore-scripts firebase-tools@13.31.2 \
+  && npm cache clean --force
+
+# Pre-install Cloud Functions v2 production dependencies in an isolated layer so host functions/ stays clean
+WORKDIR /opt/functions-deps
+COPY functions/package.json functions/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts \
+  && chown -R node:node /opt/functions-deps
+
+COPY docker/emulator-entrypoint.sh /usr/local/bin/emulator-entrypoint.sh
+RUN chmod 755 /usr/local/bin/emulator-entrypoint.sh
+
+# Pre-download Firestore Emulator JAR and Emulator UI ZIP as unprivileged `node` user so subsequent `up` boots offline in ~3s
+USER node
+ENV HOME=/home/node
+RUN firebase setup:emulators:firestore \
+  && firebase setup:emulators:ui
+
+WORKDIR /workspace
+EXPOSE 4000 4400 5001 8080 9099
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
+  CMD curl -sf http://127.0.0.1:4400/emulators >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/emulator-entrypoint.sh"]

@@ -1,0 +1,155 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'feat/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  unit-and-security:
+    name: Security, Typecheck, Lint & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository with full history for commit PII scan
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Dependency audit (high/critical gate)
+        run: npm audit --audit-level=high && npm --prefix functions audit --omit=dev --audit-level=high && npm --prefix tools/firebase-cli audit --audit-level=high
+
+      - name: Scan tracked files and Git history for PII, IBANs, phone numbers & secrets
+        run: npm run check:pii
+
+      - name: Verify security mirror and documentation sync
+        run: npm run check:docs
+
+      - name: Verify shipped-bundle-aware client version bump
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        env:
+          VERSION_BASE_REF: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: npm run check:version
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Compile Cloud Functions v2 ESM bundle & verify Node 22 import + policy registry
+        run: |
+          npm --prefix functions ci --ignore-scripts && npm --prefix functions run build
+          node -e "import('./functions/lib/index.js').then(() => console.log('ESM OK'))"
+          node scripts/check-functions-policy.mjs
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Vitest unit tests
+        run: npm test
+
+  security-scanners:
+    name: Fork-Safe Secret (Gitleaks) & Dependency/IaC (Trivy) Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository with full history for Gitleaks scan
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run Gitleaks full-history secret scan (.gitleaks.toml)
+        run: >-
+          docker run --rm
+          -v "$GITHUB_WORKSPACE:/repo:ro"
+          zricethezav/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4
+          detect --source /repo --config /repo/.gitleaks.toml --redact
+
+      - name: Run Trivy filesystem vulnerability & IaC misconfiguration scan
+        run: >-
+          docker run --rm
+          -v "$GITHUB_WORKSPACE:/repo:ro"
+          aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56
+          fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1
+          --skip-dirs node_modules,functions/node_modules,tools/firebase-cli/node_modules,dist,dist-financesplit,functions/lib
+          /repo
+
+  e2e-tier-a:
+    name: Playwright 6-Viewport Subpath & WCAG 2.2 AA Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VITE_BASE_PATH: /rozdelmudro/
+      VITE_ENABLE_E2E_BRIDGE: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install cached Chromium for fast 6-viewport sweep
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production PWA bundle under /rozdelmudro/ subpath
+        run: npm run build
+
+      - name: Run Tier-A Playwright viewport & axe-core WCAG 2.2 AA suite
+        run: npm run test:e2e
+
+  e2e-cross-engine-main:
+    name: Full Cross-Engine Matrix (Firefox FullHD/4K + WebKit)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VITE_BASE_PATH: /rozdelmudro/
+      VITE_ENABLE_E2E_BRIDGE: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install Firefox and WebKit (Chromium already runs in e2e-tier-a)
+        run: npx playwright install --with-deps firefox webkit
+
+      - name: Build production PWA bundle under /rozdelmudro/ subpath
+        run: npm run build
+
+      - name: Run Firefox (FullHD + 4K) & WebKit (iPhone + iPad Mini) Playwright suite
+        run: npx playwright test --project=desktop-firefox-fullhd --project=desktop-firefox-4k --project=ios-webkit-iphone15pro --project=ipad-mini-webkit

@@ -1,0 +1,29 @@
+services:
+  firebase-emulator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.emulator
+    container_name: rozdelmudro-firebase-emulator
+    environment:
+      FIREBASE_EMULATOR_PROJECT_ID: demo-rozdelmudro
+    # Strictly loopback-bound on the host (never exposed on 0.0.0.0 / LAN / Wi-Fi)
+    ports:
+      - "127.0.0.1:4000:4000"
+      - "127.0.0.1:4400:4400"
+      - "127.0.0.1:5001:5001"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9099:9099"
+      - "127.0.0.1:9150:9150"
+    volumes:
+      - .:/workspace:ro
+      - ./docker/emulator-entrypoint.sh:/usr/local/bin/emulator-entrypoint.sh:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1:4400/emulators >/dev/null && curl -fsS http://127.0.0.1:8080/ >/dev/null && curl -fsS http://127.0.0.1:9099/ >/dev/null",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s

@@ -1,0 +1,175 @@
+name: Tag Client Release (vX.Y.Z)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'package.json'
+
+permissions:
+  contents: read
+
+# Intentionally no concurrency group: GitHub cancels queued pending runs when >2 pushes
+# arrive rapidly, which could drop a release tag. POST /git/refs is atomic and surfaces
+# collisions cleanly, so concurrent runs remain safe.
+jobs:
+  tag-release:
+    name: Create vX.Y.Z Git Tag on Version Bump (main only)
+    if: github.ref == 'refs/heads/main' && github.repository == 'astaruch/rozdelmudro'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository (zero dependency install, read-only checkout credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve and validate client version bump (zero token in env)
+        id: resolve-version
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          # Use preinstalled runner Node.js without GH_TOKEN in env when importing repo code
+          VERSION=$(node --input-type=module -e "
+            import { readFileSync } from 'node:fs';
+            import { parseSemver } from './scripts/version-bump-lib.mjs';
+            const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+            const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+            const parsed = parseSemver(pkg.version);
+            if (!parsed) {
+              console.error('ERROR: Invalid SemVer in package.json:', pkg.version);
+              process.exit(1);
+            }
+            if (lock.version !== parsed.raw || lock.packages?.['']?.version !== parsed.raw) {
+              console.error('ERROR: package-lock.json version is out of sync with package.json:', parsed.raw);
+              process.exit(1);
+            }
+            process.stdout.write(parsed.raw);
+          ")
+
+          BEFORE_VERSION=""
+          if [[ -n "$BEFORE_SHA" && ! "$BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "${BEFORE_SHA}:package.json" 2>/dev/null; then
+            BEFORE_VERSION=$(git show "${BEFORE_SHA}:package.json" | node --input-type=module -e "
+              import { readFileSync } from 'node:fs';
+              import { parseSemver } from './scripts/version-bump-lib.mjs';
+              const pkg = JSON.parse(readFileSync(0, 'utf8'));
+              const parsed = parseSemver(pkg.version);
+              process.stdout.write(parsed ? parsed.raw : '');
+            ")
+          fi
+
+          if [ -n "$BEFORE_VERSION" ]; then
+            CMP=$(node --input-type=module -e "
+              import { compareSemver } from './scripts/version-bump-lib.mjs';
+              process.stdout.write(String(compareSemver(process.argv[1], process.argv[2])));
+            " "$VERSION" "$BEFORE_VERSION")
+            if [ "$CMP" = "0" ]; then
+              echo "Root package.json version unchanged (${VERSION}); skipping tag creation."
+              echo "should_tag=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$CMP" = "-1" ]; then
+              echo "ERROR: Root package.json version decreased (${BEFORE_VERSION} -> ${VERSION}); refusing to mint backwards tag."
+              exit 1
+            fi
+          else
+            # Fallback monotonic floor against highest existing v* SemVer tag when BEFORE_SHA is unavailable
+            HIGHEST_TAG=$(git tag -l 'v*' | node --input-type=module -e "
+              import { readFileSync } from 'node:fs';
+              import { compareSemver, parseSemver } from './scripts/version-bump-lib.mjs';
+              const tags = readFileSync(0, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+              let best = null;
+              for (const tag of tags) {
+                const ver = tag.slice(1);
+                if (!parseSemver(ver)) continue;
+                if (!best || compareSemver(ver, best) > 0) best = ver;
+              }
+              process.stdout.write(best || '');
+            ")
+            if [ -n "$HIGHEST_TAG" ]; then
+              TAG_CMP=$(node --input-type=module -e "
+                import { compareSemver } from './scripts/version-bump-lib.mjs';
+                process.stdout.write(String(compareSemver(process.argv[1], process.argv[2])));
+              " "$VERSION" "$HIGHEST_TAG")
+              if [ "$TAG_CMP" = "-1" ]; then
+                echo "ERROR: Root package.json version ${VERSION} is below highest existing release tag v${HIGHEST_TAG}; refusing to mint backwards tag."
+                exit 1
+              fi
+            fi
+          fi
+
+          echo "Detected client version increase (${BEFORE_VERSION:-<none>} -> ${VERSION}); proceeding to tag v${VERSION}."
+          echo "should_tag=true" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Create vX.Y.Z Git tag via GitHub API
+        if: steps.resolve-version.outputs.should_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: Refusing invalid VERSION output: ${VERSION}"
+            exit 1
+          fi
+
+          TAG="v${VERSION}"
+          API_ERR_FILE=$(mktemp)
+          trap 'rm -f "$API_ERR_FILE"' EXIT
+
+          lookup_tag_commit_sha() {
+            local resp obj_type obj_sha tag_obj
+            if resp=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>"$API_ERR_FILE"); then
+              obj_type=$(printf '%s' "$resp" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); process.stdout.write(d.object?.type || '');")
+              obj_sha=$(printf '%s' "$resp" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); process.stdout.write(d.object?.sha || '');")
+              if [ "$obj_type" = "tag" ] && [ -n "$obj_sha" ]; then
+                tag_obj=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${obj_sha}")
+                printf '%s' "$tag_obj" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); process.stdout.write(d.object?.sha || '');"
+              else
+                printf '%s' "$obj_sha"
+              fi
+              return 0
+            elif grep -qE 'HTTP 404|404 Not Found' "$API_ERR_FILE"; then
+              return 0
+            else
+              echo "ERROR: Failed to query existing tag ${TAG}:" >&2
+              cat "$API_ERR_FILE" >&2
+              return 1
+            fi
+          }
+
+          EXISTING_SHA=$(lookup_tag_commit_sha)
+          if [ -n "$EXISTING_SHA" ]; then
+            if [ "$EXISTING_SHA" = "$GITHUB_SHA" ]; then
+              echo "Tag ${TAG} already points to ${GITHUB_SHA} — idempotent no-op."
+              exit 0
+            fi
+            echo "ERROR: Tag ${TAG} already exists at ${EXISTING_SHA} (expected ${GITHUB_SHA}). Resolve duplicate release version collision."
+            exit 1
+          fi
+
+          if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${GITHUB_SHA}" > /dev/null 2>"$API_ERR_FILE"; then
+            if grep -qE 'HTTP 422|Reference already exists' "$API_ERR_FILE"; then
+              RACED_SHA=$(lookup_tag_commit_sha)
+              if [ "$RACED_SHA" = "$GITHUB_SHA" ]; then
+                echo "Tag ${TAG} was concurrently created at ${GITHUB_SHA} — idempotent no-op."
+                exit 0
+              fi
+              echo "ERROR: Tag ${TAG} collision (created at ${RACED_SHA:-<unknown>}, expected ${GITHUB_SHA})."
+              exit 1
+            fi
+            echo "ERROR: Failed to create release tag ${TAG}:"
+            cat "$API_ERR_FILE"
+            exit 1
+          fi
+
+          echo "Created release tag ${TAG} -> ${GITHUB_SHA}."

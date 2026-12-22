@@ -1,0 +1,455 @@
+import 'fake-indexeddb/auto';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { I18nProvider } from '../i18n/I18nContext';
+import { wipeAllLocalData } from '../storage';
+import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
+import { SyncProvider } from '../sync/SyncContext';
+import { SyncEngineError, type TripRepository } from '../sync/types';
+import { ThemeProvider } from '../theme/ThemeContext';
+
+function renderApp(repo: TripRepository, locale: 'sk' | 'cs' | 'en' = 'en') {
+  return render(
+    <ThemeProvider initialTheme="light">
+      <I18nProvider initialLocale={locale}>
+        <SyncProvider repository={repo}>
+          <App />
+        </SyncProvider>
+      </I18nProvider>
+    </ThemeProvider>,
+  );
+}
+
+describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Scope-Aware Option 2 Guard', () => {
+  beforeEach(async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
+    vi.restoreAllMocks();
+  });
+
+  it('shows Top-Bar Admin button with pending ! badge for Platform Admin, keeps Profile pure, opens Approvals when pending > 0 and Flags when 0', async () => {
+    const adminRepo = createLocalRepository({
+      uidOverride: 'uid_admin_d1',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_admin_d1'],
+    });
+    await adminRepo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+    await adminRepo.createTrip({
+      name: 'Tatry Admin Base',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Admin',
+    });
+
+    renderApp(adminRepo, 'en');
+
+    // Top-Bar Admin button visible on Home (0 pending -> no ! badge)
+    const adminBtn = await screen.findByTestId('header-admin-btn');
+    expect(adminBtn).toHaveAttribute('aria-label', 'Admin');
+    expect(screen.queryByTestId('header-admin-btn-pending-badge')).not.toBeInTheDocument();
+
+    // Opening Profile shows pure personal settings with ZERO AdminApprovalQueueCard
+    fireEvent.click(screen.getByTestId('header-account-btn'));
+    expect(await screen.findByTestId('account-settings-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('admin-approval-queue-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('admin-console-view')).not.toBeInTheDocument();
+
+    // Symmetrical header switch Profile -> Admin opens 3-tab AdminConsoleView defaulting to Flags (0 pending)
+    fireEvent.click(screen.getByTestId('header-admin-btn'));
+    expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+    expect(screen.getByTestId('admin-tab-flags')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('account-switch-to-profile-btn')).toBeInTheDocument();
+  });
+
+  it('supports Flags diff-aware confirmation, save, CAS conflict focus recovery, dirty tab cue, and Shareable Variant Links generator', async () => {
+    const baseRepo = createLocalRepository({
+      uidOverride: 'uid_admin_d2',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_admin_d2'],
+    });
+    await baseRepo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+    const origSetFlags = baseRepo.setFeatureFlags!.bind(baseRepo);
+    let forceConflictOnce = false;
+    const setFlagsSpy = vi.fn(async (input: Parameters<typeof origSetFlags>[0]) => {
+      if (forceConflictOnce) {
+        forceConflictOnce = false;
+        throw new SyncEngineError('FLAGS_REVISION_CONFLICT', 'feature_flags_revision_conflict');
+      }
+      return origSetFlags(input);
+    });
+    const repo: TripRepository = {
+      ...baseRepo,
+      setFeatureFlags: setFlagsSpy,
+    };
+
+    renderApp(repo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-admin-btn'));
+    expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+    expect(screen.getByTestId('admin-console-live-status-badge')).toHaveTextContent(
+      'Live: Guest mode',
+    );
+
+    // Toggle Guest mode OFF -> marks dirty & shows diff-aware confirm
+    const guestSwitch = screen.getByTestId('admin-flag-guest-mode-switch');
+    fireEvent.click(guestSwitch);
+    expect(screen.getByTestId('admin-feature-flags-panel')).toHaveAttribute(
+      'data-rm-unsaved-draft',
+      'true',
+    );
+    expect(screen.getByTestId('admin-flags-unsaved-badge')).toBeInTheDocument();
+
+    // Browsing Links tab while Flags is dirty shows Daltonism-safe ! dirty cue on Flags tab
+    fireEvent.click(screen.getByTestId('admin-tab-links'));
+    expect(screen.getByTestId('admin-tab-flags-dirty-cue')).toHaveTextContent('!');
+
+    // Links tab: site variant URL & trip invite variant URL with tracking noise stripped
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent('#/?flag_guest=on');
+    fireEvent.click(screen.getByTestId('admin-links-variant-off'));
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent('#/?flag_guest=off');
+
+    fireEvent.click(screen.getByTestId('admin-links-kind-invite'));
+    fireEvent.change(screen.getByTestId('admin-links-invite-input'), {
+      target: { value: 'not-a-link' },
+    });
+    expect(screen.getByTestId('admin-links-invalid-error')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('admin-links-invite-input'), {
+      target: {
+        value: 'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=ab9x7Q2m&fbclid=xyz',
+      },
+    });
+    expect(screen.queryByTestId('admin-links-invalid-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      '#/t/tatry-2026?k=ab9x7Q2m&flag_guest=off',
+    );
+
+    // Back to Flags tab -> Save global change succeeds (rev 0 -> 1)
+    fireEvent.click(screen.getByTestId('admin-tab-flags'));
+    fireEvent.click(screen.getByTestId('admin-flags-save-btn'));
+    fireEvent.click(await screen.findByTestId('admin-flags-confirm-save-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('admin-console-live-status-badge')).toHaveTextContent(
+        'Live: Account-only',
+      );
+      expect(screen.getByTestId('admin-flags-status-meta')).toHaveTextContent('version 1');
+    });
+
+    // Toggle allowUrlOverrides OFF -> trigger CAS conflict -> InlineConfirm closes & focuses Reload latest
+    fireEvent.click(screen.getByTestId('admin-flag-allow-url-switch'));
+    forceConflictOnce = true;
+    fireEvent.click(screen.getByTestId('admin-flags-save-btn'));
+    fireEvent.click(await screen.findByTestId('admin-flags-confirm-save-btn'));
+
+    const reloadConflictBtn = await screen.findByTestId('admin-flags-reload-conflict-btn');
+    expect(screen.getByTestId('admin-flags-cas-conflict-callout')).toBeInTheDocument();
+    expect(screen.queryByTestId('admin-flags-confirm-save-btn')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(reloadConflictBtn);
+    });
+
+    // Reload latest resolves conflict & resets draft cleanly
+    fireEvent.click(reloadConflictBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-flags-cas-conflict-callout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('admin-feature-flags-panel')).not.toHaveAttribute(
+        'data-rm-unsaved-draft',
+      );
+    });
+  });
+
+  it('enforces D10 Scope-Aware Option 2 guard on Back / Profile<->Admin / Bell, allows lossless Bell->Admin jump, and avoids false prompt on hidden ExpenseFormView', async () => {
+    const repo = createLocalRepository({
+      uidOverride: 'uid_admin_d10',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_admin_d10'],
+    });
+    await repo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+    const created = await repo.createTrip({
+      name: 'Dolomites Guard Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Admin',
+      initialMemberNames: ['Eva'],
+    });
+
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const origSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller: { scriptURL: `${window.location.origin}/sw.js` },
+        addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.push(fn),
+        removeEventListener: vi.fn(),
+      },
+    });
+    try {
+      renderApp(repo, 'en');
+
+      // Open Admin Console and dirty a Flag toggle
+      fireEvent.click(await screen.findByTestId('header-admin-btn'));
+      expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('admin-flag-guest-mode-switch'));
+
+      // 1. Clicking <- Back warns with non-blocking banner instead of silently dropping draft
+      fireEvent.click(screen.getByTestId('account-back-btn'));
+      expect(await screen.findByTestId('sw-deeplink-draft-banner')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('sw-deeplink-stay-btn'));
+      expect(screen.queryByTestId('sw-deeplink-draft-banner')).not.toBeInTheDocument();
+      expect(screen.getByTestId('admin-console-view')).toBeInTheDocument();
+
+      // 2. Clicking [Profile] switcher also warns, and Stay keeps the draft intact
+      fireEvent.click(screen.getByTestId('account-switch-to-profile-btn'));
+      expect(await screen.findByTestId('sw-deeplink-draft-banner')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('sw-deeplink-stay-btn'));
+      expect(screen.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+
+      // 3. Discarding via banner switches cleanly to Profile
+      fireEvent.click(screen.getByTestId('account-switch-to-profile-btn'));
+      fireEvent.click(await screen.findByTestId('sw-deeplink-proceed-btn'));
+      expect(await screen.findByTestId('account-settings-view')).toBeInTheDocument();
+
+      // 4. Dirty Profile display name -> clicking [Admin] warns!
+      const nameInput = await screen.findByTestId('global-display-name-input');
+      fireEvent.change(nameInput, { target: { value: 'Unsaved Name' } });
+      fireEvent.click(screen.getByTestId('header-admin-btn'));
+      expect(await screen.findByTestId('sw-deeplink-draft-banner')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('sw-deeplink-proceed-btn'));
+      expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+
+      // 5. Return home, open trip -> Add Expense (dirty draft) -> open Admin -> <- Back MUST NOT falsely prompt!
+      fireEvent.click(screen.getByTestId('account-back-btn'));
+      fireEvent.click(await screen.findByText(created.trip.name));
+      fireEvent.click(await screen.findByTestId('header-add-expense-btn'));
+      const descInput = await screen.findByTestId('expense-description-input');
+      fireEvent.change(descInput, { target: { value: 'Hut lunch' } });
+
+      fireEvent.click(screen.getByTestId('trip-header-admin-btn'));
+      expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+
+      // Returning via <- Back while Admin Console is clean returns directly to ExpenseFormView with ZERO discard banner!
+      fireEvent.click(screen.getByTestId('account-back-btn'));
+      expect(screen.queryByTestId('sw-deeplink-draft-banner')).not.toBeInTheDocument();
+      expect(await screen.findByDisplayValue('Hut lunch')).toBeInTheDocument();
+
+      // 6. Warm SW #/account message while already on AdminConsoleView with dirty Flags switches to Approvals IN PLACE (lossless!)
+      fireEvent.click(screen.getByTestId('trip-header-admin-btn'));
+      expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('admin-flag-guest-mode-switch'));
+      expect(screen.getByTestId('admin-tab-flags')).toHaveAttribute('aria-selected', 'true');
+      expect(listeners.length).toBeGreaterThan(0);
+
+      await act(async () => {
+        for (const fn of listeners) {
+          fn(
+            new MessageEvent('message', {
+              data: { type: 'RM_NAVIGATE_DEEP_LINK', deepLink: '#/account' },
+            }),
+          );
+        }
+      });
+
+      expect(screen.getByTestId('admin-tab-approvals')).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByTestId('admin-tab-flags-dirty-cue')).toBeInTheDocument();
+      expect(screen.queryByTestId('sw-deeplink-draft-banner')).not.toBeInTheDocument();
+
+      // Switching back confirms dirty Flags draft survived 100% intact
+      fireEvent.click(screen.getByTestId('admin-tab-flags'));
+      expect(screen.getByTestId('admin-flag-guest-mode-switch')).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+    } finally {
+      if (origSw) {
+        Object.defineProperty(navigator, 'serviceWorker', origSw);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>)['serviceWorker'];
+      }
+    }
+  });
+
+  it('prevents a silent dead-end when initial getFeatureFlags resolves null without throwing and recovers on Retry (P2-3)', async () => {
+    const baseRepo = createLocalRepository({
+      uidOverride: 'uid_deadend_admin',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_deadend_admin'],
+    });
+    await baseRepo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+    let returnConfig = false;
+    const getFlagsSpy = vi.fn<NonNullable<typeof baseRepo.getFeatureFlags>>(async () =>
+      returnConfig
+        ? {
+            fromCache: false,
+            config: {
+              revision: 2,
+              updatedAtIso: '2026-12-20T12:00:00.000Z',
+              allowUrlOverrides: true,
+              flags: { guestMode: false },
+            },
+          }
+        : null,
+    );
+    const repo = { ...baseRepo, getFeatureFlags: getFlagsSpy };
+
+    renderApp(repo);
+    fireEvent.click(await screen.findByTestId('header-admin-btn'));
+    expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+
+    // Switches MUST stay disabled and Retry callout MUST appear when initial fetch settles as null
+    expect(await screen.findByTestId('admin-flags-load-error')).toBeInTheDocument();
+    expect(screen.getByTestId('admin-flag-guest-mode-switch')).toBeDisabled();
+    expect(screen.getByTestId('admin-flags-save-btn')).toBeDisabled();
+
+    // Clicking Retry recovers cleanly and enables toggles
+    returnConfig = true;
+    fireEvent.click(screen.getByTestId('admin-flags-retry-load-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-flags-load-error')).not.toBeInTheDocument();
+      expect(screen.getByTestId('admin-flag-guest-mode-switch')).not.toBeDisabled();
+    });
+  });
+
+  it('uses dual-brand title, truthful clipboard feedback on desktop Share fallback, and duck-typed AbortError cancel (P2-4)', async () => {
+    window.history.replaceState(null, '', '/financesplit/');
+    const adminRepo = createLocalRepository({
+      uidOverride: 'uid_links_brand_admin',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_links_brand_admin'],
+    });
+    await adminRepo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+
+    const writeTextSpy = vi.fn(async () => undefined);
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const origShare = Object.getOwnPropertyDescriptor(navigator, 'share');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: undefined,
+    });
+
+    try {
+      renderApp(adminRepo, 'en');
+      fireEvent.click(await screen.findByTestId('header-admin-btn'));
+      fireEvent.click(await screen.findByTestId('admin-tab-links'));
+      expect(await screen.findByTestId('admin-share-links-panel')).toBeInTheDocument();
+
+      // 1. Desktop fallback (no navigator.share) copies and shows "Copied!" (NOT "Share sheet opened!")
+      fireEvent.click(screen.getByTestId('admin-links-share-btn'));
+      await waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('admin-links-share-btn')).toHaveTextContent('Copied!');
+      });
+
+      // 2. Native share on /financesplit/ passes title: 'FinanceSplit'; duck-typed AbortError cancels cleanly without clipboard write
+      const abortErr = Object.assign(new Error('User cancelled'), { name: 'AbortError' });
+      const shareSpy = vi
+        .fn()
+        .mockRejectedValueOnce(abortErr)
+        .mockResolvedValueOnce(undefined);
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        value: shareSpy,
+      });
+
+      fireEvent.click(screen.getByTestId('admin-links-share-btn'));
+      await waitFor(() => {
+        expect(shareSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'FinanceSplit' }),
+      );
+      expect(writeTextSpy).toHaveBeenCalledTimes(1); // AbortError must NOT fall back to clipboard
+
+      fireEvent.click(screen.getByTestId('admin-links-share-btn'));
+      await waitFor(() => {
+        expect(shareSpy).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('admin-links-share-btn')).toHaveTextContent(
+          'Share sheet opened!',
+        );
+      });
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>)['clipboard'];
+      }
+      if (origShare) {
+        Object.defineProperty(navigator, 'share', origShare);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>)['share'];
+      }
+    }
+  });
+
+  it('never flashes admin-flags-load-error on a successful cold Flags load (R2 F1) and keeps Retry mounted with busy state on retry (INT-P3-1)', async () => {
+    const baseRepo = createLocalRepository({
+      uidOverride: 'uid_no_flash_admin',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_no_flash_admin'],
+    });
+    await baseRepo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+
+    let callCount = 0;
+    const getFlagsSpy = vi.fn<NonNullable<typeof baseRepo.getFeatureFlags>>(async () => {
+      callCount += 1;
+      // Boot fetch returns null (no cached snapshot when Admin Console opens), then Flags mount fetch succeeds
+      if (callCount === 1) return null;
+      return {
+        fromCache: false,
+        config: {
+          revision: 3,
+          updatedAtIso: '2026-12-20T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: false },
+        },
+      };
+    });
+    const repo = { ...baseRepo, getFeatureFlags: getFlagsSpy };
+
+    let alertInsertions = 0;
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) {
+          if (node instanceof Element) {
+            if (
+              node.getAttribute('data-testid') === 'admin-flags-load-error' ||
+              node.querySelector('[data-testid="admin-flags-load-error"]')
+            ) {
+              alertInsertions += 1;
+            }
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    try {
+      renderApp(repo, 'en');
+      fireEvent.click(await screen.findByTestId('header-admin-btn'));
+      expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByTestId('admin-flag-guest-mode-switch')).not.toBeDisabled();
+      });
+      expect(alertInsertions).toBe(0);
+    } finally {
+      observer.disconnect();
+    }
+  });
+});

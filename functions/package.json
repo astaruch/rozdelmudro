@@ -1,0 +1,26 @@
+{
+  "name": "rozdel-mudro-functions",
+  "version": "3.0.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "description": "RozdelMúdro v3 — Cloud Functions v2 (europe-west6) for atomic invite joins, PBKDF2 PIN lockouts, secret rotation, and member merges.",
+  "engines": {
+    "node": "22"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "gcp-build": ""
+  },
+  "dependencies": {
+    "firebase-admin": "^13.1.0",
+    "firebase-functions": "^6.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}

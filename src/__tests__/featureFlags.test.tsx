@@ -1,0 +1,748 @@
+import React from 'react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  FEATURE_FLAGS_CACHE_TTL_MS,
+  FeatureFlagsProvider,
+  buildSiteVariantUrl,
+  clearSessionFlagOverrides,
+  extractFeatureFlagUrlOverrides,
+  getFeatureFlagsCacheKey,
+  getFlagUrlOverridesKey,
+  getLocalFeatureFlagsKey,
+  isCachedFeatureFlagsStale,
+  normalizeFeatureFlagRevision,
+  normalizeRemoteFeatureFlagsConfig,
+  readCachedFeatureFlags,
+  readSessionFlagOverrides,
+  resolveFeatureFlags,
+  useFeatureFlags,
+  writeCachedFeatureFlags,
+  writeSessionFlagOverrides,
+  type FeatureFlagsRepositoryAdapter,
+  type FeatureFlagsSessionGuard,
+  type RemoteFeatureFlagsConfig,
+} from '../flags';
+import {
+  buildInviteUrl,
+  clearConsumedAccountHashGuard,
+  consumeAccountHashRoute,
+  consumeLocationRoute,
+  parseHashAndSearch,
+  parsePastedInviteInput,
+  readPendingInviteSession,
+  savePendingInviteSession,
+} from '../sync/hashRouter';
+import { buildCleanProbeUrl } from '../pwa/appUpdateManager';
+
+function FlagProbe(): React.ReactElement {
+  const ctx = useFeatureFlags();
+  return (
+    <div>
+      <span data-testid="guest-mode">{String(ctx.flags.guestMode)}</span>
+      <span data-testid="allow-url">{String(ctx.allowUrlOverrides)}</span>
+      <span data-testid="cold-pending">{String(ctx.isColdFlagsPending)}</span>
+      <span data-testid="revision">{ctx.remoteConfig ? String(ctx.remoteConfig.revision) : 'none'}</span>
+      <span data-testid="url-guest">{String(ctx.urlOverrides.guestMode ?? 'unset')}</span>
+      <button
+        type="button"
+        data-testid="force-refresh"
+        onClick={() => {
+          void ctx.refreshFlags({ force: true });
+        }}
+      >
+        refresh
+      </button>
+      <button
+        type="button"
+        data-testid="apply-saved"
+        onClick={() => {
+          ctx.applySavedRemoteConfig({
+            revision: 5,
+            updatedAtIso: '2026-12-20T10:00:00.000Z',
+            allowUrlOverrides: false,
+            flags: { guestMode: true },
+          });
+        }}
+      >
+        apply
+      </button>
+    </div>
+  );
+}
+
+describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    clearConsumedAccountHashGuard();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('enforces BASE_URL-scoped keys, compiled defaults, and strict boolean/revision normalization', () => {
+    expect(DEFAULT_FEATURE_FLAGS.guestMode).toBe(true);
+    expect(getFeatureFlagsCacheKey('/rozdelmudro/')).toBe('rm_feature_flags_cache_v1:/rozdelmudro/');
+    expect(getFlagUrlOverridesKey('/rozdelmudro')).toBe('rm_flag_url_overrides_v1:/rozdelmudro/');
+    expect(getLocalFeatureFlagsKey('/')).toBe('rm_local_feature_flags_v1:/');
+
+    expect(normalizeFeatureFlagRevision(3)).toBe(3);
+    expect(normalizeFeatureFlagRevision(-1)).toBe(0);
+    expect(normalizeFeatureFlagRevision(1.5)).toBe(0);
+    expect(normalizeFeatureFlagRevision('3')).toBe(0);
+
+    expect(
+      normalizeRemoteFeatureFlagsConfig({
+        revision: 4,
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+        allowUrlOverrides: 'true',
+        flags: { guestMode: 'true' },
+      }),
+    ).toEqual({
+      revision: 4,
+      updatedAtIso: '2026-12-20T10:00:00.000Z',
+      allowUrlOverrides: false,
+      flags: { guestMode: false },
+    });
+
+    expect(
+      normalizeRemoteFeatureFlagsConfig({
+        revision: 2,
+        flags: { guestMode: true },
+      }),
+    ).toEqual({
+      revision: 2,
+      updatedAtIso: null,
+      allowUrlOverrides: true,
+      flags: { guestMode: true },
+    });
+  });
+
+  it('extracts flag_* overrides from hash and search (hash wins), ignores invalid values, and flags unknown flag_* for stripping', () => {
+    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=ON', '?flag_guest=off')).toEqual({
+      overrides: { guestMode: true },
+      hadFlagParamsInUrl: true,
+    });
+    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=0', '?flag_guest=1')).toEqual({
+      overrides: { guestMode: false },
+      hadFlagParamsInUrl: true,
+    });
+    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=maybe&flag_unknown=1')).toEqual({
+      overrides: {},
+      hadFlagParamsInUrl: true,
+    });
+    expect(buildSiteVariantUrl(true, { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' })).toBe(
+      'https://astaruch.github.io/rozdelmudro/#/?flag_guest=on',
+    );
+  });
+
+  it('resolves URL overrides strictly when allowUrlOverrides is true and fails closed in isNoSession', () => {
+    const remoteOffAllow: RemoteFeatureFlagsConfig = {
+      revision: 1,
+      updatedAtIso: null,
+      allowUrlOverrides: true,
+      flags: { guestMode: false },
+    };
+    expect(
+      resolveFeatureFlags({
+        remoteConfig: remoteOffAllow,
+        urlOverrides: { guestMode: true },
+      }).flags.guestMode,
+    ).toBe(true);
+
+    const remoteDisallow: RemoteFeatureFlagsConfig = {
+      revision: 2,
+      updatedAtIso: null,
+      allowUrlOverrides: false,
+      flags: { guestMode: false },
+    };
+    expect(
+      resolveFeatureFlags({
+        remoteConfig: remoteDisallow,
+        urlOverrides: { guestMode: true },
+      }).flags.guestMode,
+    ).toBe(false);
+
+    // Fail closed when remoteConfig is null and isNoSession fallback is false (ignores URL override)
+    expect(
+      resolveFeatureFlags({
+        remoteConfig: null,
+        urlOverrides: { guestMode: false },
+        allowUrlOverridesFallback: false,
+      }),
+    ).toMatchObject({
+      allowUrlOverrides: false,
+      flags: { guestMode: true },
+      appliedOverrides: {},
+    });
+  });
+
+  it('enforces monotonic revision guard and TTL expiry on localStorage cache', () => {
+    const rev3: RemoteFeatureFlagsConfig = {
+      revision: 3,
+      updatedAtIso: null,
+      allowUrlOverrides: true,
+      flags: { guestMode: true },
+    };
+    const rev2: RemoteFeatureFlagsConfig = {
+      revision: 2,
+      updatedAtIso: null,
+      allowUrlOverrides: false,
+      flags: { guestMode: false },
+    };
+
+    writeCachedFeatureFlags(rev3, 1_000_000, window.localStorage, '/');
+    writeCachedFeatureFlags(rev2, 1_005_000, window.localStorage, '/');
+    const cached = readCachedFeatureFlags(window.localStorage, '/');
+    expect(cached?.config.revision).toBe(3);
+    expect(cached?.config.flags.guestMode).toBe(true);
+
+    expect(isCachedFeatureFlagsStale(cached, 1_000_000 + FEATURE_FLAGS_CACHE_TTL_MS - 1)).toBe(false);
+    expect(isCachedFeatureFlagsStale(cached, 1_000_000 + FEATURE_FLAGS_CACHE_TTL_MS)).toBe(true);
+    expect(isCachedFeatureFlagsStale(cached, 999_000)).toBe(true);
+  });
+
+  it('parses, persists first, and strips flag_* params in consumeLocationRoute (StrictMode-idempotent) while preserving lang', () => {
+    window.history.replaceState(null, '', '/?lang=sk&flag_unknown=1#/?flag_guest=on');
+    const route1 = consumeLocationRoute(window);
+    expect(route1).toEqual({ kind: 'home' });
+    expect(window.location.search).toBe('?lang=sk');
+    expect(window.location.hash).toBe('');
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: true });
+
+    // Second call (StrictMode double-run) preserves persisted sessionStorage override cleanly
+    const route2 = consumeLocationRoute(window);
+    expect(route2).toEqual({ kind: 'home' });
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: true });
+
+    // Invite link with ?k= + flag_guest=off + lang=cs
+    window.history.replaceState(null, '', '/#/t/tatry-2026?k=secretToken99&flag_guest=off&lang=cs');
+    const inviteRoute = consumeLocationRoute(window);
+    expect(inviteRoute).toEqual({
+      kind: 'invite',
+      tripId: 'tatry-2026',
+      inviteSecret: 'secretToken99',
+      guestOverride: false,
+    });
+    expect(window.location.hash).toBe('#/t/tatry-2026?lang=cs');
+    expect(readPendingInviteSession('tatry-2026', window.sessionStorage)).toEqual({
+      tripId: 'tatry-2026',
+      inviteSecret: 'secretToken99',
+      guestOverride: false,
+    });
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: false });
+  });
+
+  it('tolerates and strips flag_* query params on #/account in consumeAccountHashRoute', () => {
+    window.history.replaceState(null, '', '/?lang=sk&flag_guest=off#/account?flag_guest=on');
+    expect(consumeAccountHashRoute(window)).toBe(true);
+    expect(window.location.hash).toBe('');
+    expect(window.location.search).toBe('?lang=sk');
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: true });
+  });
+
+  it('preserves guestOverride across buildInviteUrl, PendingInviteSession, parsePastedInviteInput, and strips flag_* in buildCleanProbeUrl', () => {
+    const builtOn = buildInviteUrl(
+      'trip_1',
+      'sec_123456',
+      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      { guestOverride: true },
+    );
+    expect(builtOn).toBe('https://astaruch.github.io/rozdelmudro/#/t/trip_1?k=sec_123456&flag_guest=on');
+
+    const builtPlain = buildInviteUrl(
+      'trip_1',
+      'sec_123456',
+      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+    );
+    expect(builtPlain).toBe('https://astaruch.github.io/rozdelmudro/#/t/trip_1?k=sec_123456');
+
+    expect(parsePastedInviteInput(`Ahoj, pridaj sa sem: ${builtOn}.`)).toEqual({
+      tripId: 'trip_1',
+      inviteSecret: 'sec_123456',
+      guestOverride: true,
+    });
+
+    savePendingInviteSession('trip_1', 'sec_123456', window.sessionStorage, true);
+    expect(readPendingInviteSession('trip_1', window.sessionStorage)?.guestOverride).toBe(true);
+
+    // Malformed non-boolean guestOverride in sessionStorage is ignored
+    window.sessionStorage.setItem(
+      'rm_pending_invite_v1',
+      JSON.stringify({ tripId: 'trip_1', inviteSecret: 'sec_123456', guestOverride: 'yes' }),
+    );
+    expect(readPendingInviteSession('trip_1', window.sessionStorage)).toEqual({
+      tripId: 'trip_1',
+      inviteSecret: 'sec_123456',
+    });
+
+    const parsedAccount = parseHashAndSearch('#/account?flag_guest=on&lang=en', '');
+    expect(parsedAccount.hadFlagParamsInUrl).toBe(true);
+    expect(parsedAccount.sanitizedHash).toBe('#/account?lang=en');
+
+    expect(
+      buildCleanProbeUrl({
+        origin: 'https://astaruch.github.io',
+        pathname: '/rozdelmudro/',
+        search: '?k=secret123&flag_guest=on&FLAG_EXTRA=1&lang=sk',
+      }),
+    ).toBe('https://astaruch.github.io/rozdelmudro/?lang=sk');
+  });
+
+  it('holds cold boot up to coldHoldMs and resolves immediately once remote config arrives', async () => {
+    vi.useFakeTimers();
+    let resolveFetch!: (val: { config: RemoteFeatureFlagsConfig; fromCache: boolean } | null) => void;
+    let emitUid!: (uid: string | null) => void;
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getFeatureFlags: vi.fn(
+        () =>
+          new Promise<{ config: RemoteFeatureFlagsConfig; fromCache: boolean } | null>((resolve) => {
+            resolveFetch = resolve;
+          }),
+      ),
+      subscribeAuthUid: vi.fn((cb) => {
+        emitUid = cb;
+        return () => undefined;
+      }),
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo} coldHoldMs={1800}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    expect(screen.getByTestId('cold-pending').textContent).toBe('true');
+
+    act(() => {
+      emitUid('uid-1');
+    });
+
+    // Fail-open after 1800ms if fetch is still pending
+    act(() => {
+      vi.advanceTimersByTime(1800);
+    });
+    expect(screen.getByTestId('cold-pending').textContent).toBe('false');
+
+    // Late authoritative response updates state and cache
+    await act(async () => {
+      resolveFetch({
+        fromCache: false,
+        config: {
+          revision: 2,
+          updatedAtIso: '2026-12-20T10:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      });
+    });
+
+    expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+    expect(screen.getByTestId('revision').textContent).toBe('2');
+    expect(readCachedFeatureFlags(window.localStorage)?.config.revision).toBe(2);
+  });
+
+  it('ignores fromCache snapshots, aborts mid-flight wipe/epoch changes, and only re-subscribes on authSubEpoch', async () => {
+    let guardState: FeatureFlagsSessionGuard = {
+      isNoSessionNow: () => false,
+      wipeSeq: 0,
+      authEpoch: 0,
+      authSubEpoch: 0,
+    };
+    const subscribeSpy = vi.fn((cb: (uid: string | null) => void) => {
+      cb('uid-1');
+      return () => undefined;
+    });
+
+    let resolveSecondFetch!: (val: { config: RemoteFeatureFlagsConfig; fromCache: boolean } | null) => void;
+    const getFeatureFlagsSpy = vi
+      .fn<() => Promise<{ config: RemoteFeatureFlagsConfig; fromCache: boolean } | null>>()
+      .mockResolvedValueOnce({
+        fromCache: true,
+        config: {
+          revision: 9,
+          updatedAtIso: null,
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondFetch = resolve;
+          }),
+      );
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getFeatureFlags: getFeatureFlagsSpy,
+      subscribeAuthUid: subscribeSpy,
+    };
+
+    const { rerender } = render(
+      <FeatureFlagsProvider
+        repository={repo}
+        getSessionGuard={() => guardState}
+        authSubEpoch={0}
+        isNoSession={false}
+      >
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cold-pending').textContent).toBe('false');
+    });
+    // fromCache: true must NOT write localStorage or overwrite state
+    expect(screen.getByTestId('revision').textContent).toBe('none');
+    expect(readCachedFeatureFlags(window.localStorage)).toBeNull();
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    // Trigger manual refresh, then simulate mid-flight wipeSeq bump before response arrives
+    act(() => {
+      screen.getByTestId('force-refresh').click();
+    });
+    guardState = { ...guardState, wipeSeq: 1 };
+    await act(async () => {
+      resolveSecondFetch({
+        fromCache: false,
+        config: {
+          revision: 3,
+          updatedAtIso: null,
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      });
+    });
+
+    // Mid-flight wipeSeq bump aborts state & cache write completely
+    expect(screen.getByTestId('revision').textContent).toBe('none');
+    expect(readCachedFeatureFlags(window.localStorage)).toBeNull();
+
+    // Toggling isNoSession alone MUST NOT re-subscribe subscribeAuthUid
+    rerender(
+      <FeatureFlagsProvider
+        repository={repo}
+        getSessionGuard={() => guardState}
+        authSubEpoch={0}
+        isNoSession={true}
+      >
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+    // Changing authSubEpoch re-subscribes subscribeAuthUid
+    guardState = { ...guardState, authSubEpoch: 1 };
+    await act(async () => {
+      rerender(
+        <FeatureFlagsProvider
+          repository={repo}
+          getSessionGuard={() => guardState}
+          authSubEpoch={1}
+          isNoSession={false}
+        >
+          <FlagProbe />
+        </FeatureFlagsProvider>,
+      );
+    });
+    expect(subscribeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed in isNoSession without confirmed snapshot, preserves confirmed snapshot during D6-A preserveActiveInvite, and syncs live session override changes', async () => {
+    writeSessionFlagOverrides({ guestMode: false }, window.sessionStorage);
+
+    const { rerender } = render(
+      <FeatureFlagsProvider
+        isNoSession={true}
+        hasActivePendingInvite={false}
+        getSessionGuard={() => ({
+          isNoSessionNow: () => true,
+          wipeSeq: 1,
+          authEpoch: 1,
+          authSubEpoch: 0,
+        })}
+      >
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    expect(screen.getByTestId('allow-url').textContent).toBe('false');
+    expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+
+    // Now test confirmed snapshot preserved across D6-A preserveActiveInvite (zero localStorage writes)
+    act(() => {
+      clearSessionFlagOverrides(window.sessionStorage);
+    });
+    const confirmed: RemoteFeatureFlagsConfig = {
+      revision: 4,
+      updatedAtIso: null,
+      allowUrlOverrides: true,
+      flags: { guestMode: false },
+    };
+
+    rerender(
+      <FeatureFlagsProvider
+        initialRemoteConfig={confirmed}
+        isNoSession={false}
+        hasActivePendingInvite={true}
+        getSessionGuard={() => ({
+          isNoSessionNow: () => false,
+          wipeSeq: 1,
+          authEpoch: 1,
+          authSubEpoch: 0,
+        })}
+      >
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    // Apply saved config updates state & cache cleanly when active
+    act(() => {
+      screen.getByTestId('apply-saved').click();
+    });
+    expect(screen.getByTestId('revision').textContent).toBe('5');
+    expect(screen.getByTestId('allow-url').textContent).toBe('false');
+
+    // Live session override write notifies mounted provider synchronously
+    act(() => {
+      writeSessionFlagOverrides({ guestMode: false }, window.sessionStorage);
+    });
+    expect(screen.getByTestId('url-guest').textContent).toBe('false');
+  });
+
+  it('performs a single guarded online recovery when offline boot had empty cache', async () => {
+    const getFeatureFlagsSpy = vi
+      .fn<() => Promise<{ config: RemoteFeatureFlagsConfig; fromCache: boolean } | null>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        fromCache: false,
+        config: {
+          revision: 1,
+          updatedAtIso: null,
+          allowUrlOverrides: true,
+          flags: { guestMode: false },
+        },
+      });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid-offline',
+      getFeatureFlags: getFeatureFlagsSpy,
+      subscribeAuthUid: (cb) => {
+        cb('uid-offline');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(getFeatureFlagsSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => {
+      expect(getFeatureFlagsSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+    });
+
+    // Subsequent online event is a no-op once remote config is confirmed
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(getFeatureFlagsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries once when authEpoch advances mid-fetch during email login instead of dropping remote flags (P1-1)', async () => {
+    let authEpoch = 0;
+    let firstResolve:
+      | ((val: { config: RemoteFeatureFlagsConfig; fromCache: boolean } | null) => void)
+      | null = null;
+    const getFeatureFlagsSpy = vi
+      .fn<() => Promise<{ config: RemoteFeatureFlagsConfig; fromCache: boolean } | null>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            firstResolve = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        fromCache: false,
+        config: {
+          revision: 4,
+          updatedAtIso: '2026-12-20T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid-login',
+      getFeatureFlags: getFeatureFlagsSpy,
+      subscribeAuthUid: (cb) => {
+        cb('uid-login');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider
+        repository={repo}
+        getSessionGuard={() => ({
+          isNoSessionNow: () => false,
+          wipeSeq: 0,
+          authEpoch,
+          authSubEpoch: 0,
+        })}
+      >
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(getFeatureFlagsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate SyncContext advancing authEpoch right as signInEmailAccount resolves
+    await act(async () => {
+      authEpoch = 1;
+      firstResolve?.({
+        fromCache: false,
+        config: {
+          revision: 4,
+          updatedAtIso: '2026-12-20T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(getFeatureFlagsSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+      expect(screen.getByTestId('revision').textContent).toBe('4');
+    });
+  });
+
+  it('accepts an authoritative server revision reset (7 -> 0) and rejects out-of-order stale fetches (P2-1)', async () => {
+    const rev7: RemoteFeatureFlagsConfig = {
+      revision: 7,
+      updatedAtIso: '2026-12-20T10:00:00.000Z',
+      allowUrlOverrides: true,
+      flags: { guestMode: true },
+    };
+    writeCachedFeatureFlags(rev7, Date.now(), window.localStorage, '/');
+
+    const getFeatureFlagsSpy = vi
+      .fn<() => Promise<{ config: RemoteFeatureFlagsConfig; fromCache: boolean } | null>>()
+      .mockResolvedValue({
+        fromCache: false,
+        config: {
+          revision: 0,
+          updatedAtIso: null,
+          allowUrlOverrides: true,
+          flags: { guestMode: false },
+        },
+      });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid-reset',
+      getFeatureFlags: getFeatureFlagsSpy,
+      subscribeAuthUid: (cb) => {
+        cb('uid-reset');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    expect(screen.getByTestId('revision').textContent).toBe('7');
+    expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+
+    // Force refresh (e.g. Admin Console "Reload latest" after server doc deletion) adopts revision 0
+    await act(async () => {
+      screen.getByTestId('force-refresh').click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('revision').textContent).toBe('0');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+    });
+    expect(readCachedFeatureFlags(window.localStorage, '/')?.config.revision).toBe(0);
+    expect(readCachedFeatureFlags(window.localStorage, '/')?.config.flags.guestMode).toBe(false);
+  });
+
+  it('preserves the 1800ms cold hold across initial onAuthStateChanged(null) on fresh boot until anonymous UID resolves (P2-2)', async () => {
+    let emitUid: ((uid: string | null) => void) | null = null;
+    let resolveFlags:
+      | ((val: { config: RemoteFeatureFlagsConfig; fromCache: boolean } | null) => void)
+      | null = null;
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => '',
+      getFeatureFlags: () =>
+        new Promise((resolve) => {
+          resolveFlags = resolve;
+        }),
+      subscribeAuthUid: (cb) => {
+        emitUid = cb;
+        cb(null); // Real Firebase Auth initial emission before signInAnonymously() completes
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo} coldHoldMs={1_800}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    // Cold hold MUST stay active after initial null emission when not in isNoSession
+    expect(screen.getByTestId('cold-pending').textContent).toBe('true');
+
+    await act(async () => {
+      emitUid?.('uid-fresh-anon');
+    });
+    expect(screen.getByTestId('cold-pending').textContent).toBe('true');
+
+    await act(async () => {
+      resolveFlags?.({
+        fromCache: false,
+        config: {
+          revision: 1,
+          updatedAtIso: '2026-12-20T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cold-pending').textContent).toBe('false');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+    });
+  });
+});
