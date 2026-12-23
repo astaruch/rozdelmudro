@@ -275,6 +275,8 @@ export const INVITE_ACCOUNT_TIMEOUT_MS = 12_000;
 export const AUTH_TRANSITION_REFRESH_TIMEOUT_MS = 12_000;
 export const POST_SAVE_DRAIN_TIMEOUT_MS = 12_000;
 export const TRIP_SCOPED_REFRESH_TIMEOUT_MS = 12_000;
+export const POST_MUTATION_REFRESH_TIMEOUT_MS = 12_000;
+export const POST_PIN_REFRESH_TIMEOUT_MS = 5_000;
 export const INBOX_IDB_TIMEOUT_MS = 4_000;
 export const GUEST_HOME_ENTERED_SESSION_KEY = 'rm_guest_home_entered_v1';
 
@@ -2414,7 +2416,10 @@ export function SyncProvider({
   }, [isNoSessionNow, repository]);
 
   const refreshTripScopedAfterSave = useCallback(
-    async (tripId: string, options: { drainedOnline: boolean }): Promise<void> => {
+    async (
+      tripId: string,
+      options: { drainedOnline: boolean; timeoutMs?: number },
+    ): Promise<void> => {
       if (!tripId || isDemoTripId(tripId) || isNoSessionNow()) {
         return;
       }
@@ -2422,7 +2427,11 @@ export function SyncProvider({
       const authEpoch = authEpochRef.current;
 
       if (!options.drainedOnline) {
-        const tripOutbox = await safeGetOutboxMutationsForTrip(tripId);
+        const tripOutbox = await withTimeout(
+          safeGetOutboxMutationsForTrip(tripId),
+          INBOX_IDB_TIMEOUT_MS,
+          'Outbox read timed out',
+        ).catch((): OutboxMutation[] => []);
         if (
           !isMountedRef.current ||
           wipeSeq !== wipeSeqRef.current ||
@@ -2444,7 +2453,7 @@ export function SyncProvider({
       const [workspaceOutcome, tripOutbox] = await Promise.all([
         withTimeout(
           repository.getTripWorkspace(tripId, { includeActivity: true }),
-          TRIP_SCOPED_REFRESH_TIMEOUT_MS,
+          options.timeoutMs ?? TRIP_SCOPED_REFRESH_TIMEOUT_MS,
           'Trip refresh timed out',
         )
           .then((ws) => ({ ok: true as const, ws }))
@@ -2543,6 +2552,37 @@ export function SyncProvider({
       foregroundCoordinatorRef.current?.markFreshSync();
     },
     [isNoSessionNow, repository],
+  );
+
+  // Never turn an already-committed server write into a thrown UI error when the follow-up read stalls.
+  const refreshAfterCommittedMutation = useCallback(
+    async (options: {
+      tripId?: string | null;
+      scope: 'trip' | 'full';
+      timeoutMs?: number;
+    }): Promise<void> => {
+      if (isNoSessionNow()) {
+        return;
+      }
+      const effectiveTimeoutMs = options.timeoutMs ?? POST_MUTATION_REFRESH_TIMEOUT_MS;
+      try {
+        if (options.scope === 'trip' && options.tripId && !isDemoTripId(options.tripId)) {
+          await refreshTripScopedAfterSave(options.tripId, {
+            drainedOnline: true,
+            timeoutMs: effectiveTimeoutMs,
+          });
+          return;
+        }
+        await withTimeout(
+          refreshStateForTripIds(),
+          effectiveTimeoutMs,
+          'Post-mutation refresh timed out',
+        );
+      } catch {
+        // Non-fatal: the authoritative write already succeeded on the server
+      }
+    },
+    [isNoSessionNow, refreshStateForTripIds, refreshTripScopedAfterSave],
   );
 
   const inFlightPassiveTripRefreshRef = useRef<
@@ -4632,10 +4672,12 @@ export function SyncProvider({
         if (!isMountedRef.current || wipeSeq !== wipeSeqRef.current) {
           return 'saved';
         }
-        await refreshStateForTripIds();
+        accountRef.current = { ...accountRef.current, displayName: trimmed };
+        setAccount((prev) => (prev.displayName === trimmed ? prev : { ...prev, displayName: trimmed }));
+        await refreshAfterCommittedMutation({ scope: 'full' });
         return 'saved';
       }),
-    [hasNoFirebaseSession, refreshStateForTripIds, repository, trackAsyncOp],
+    [hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const assertTripWritable = useCallback((tripId: string | null | undefined) => {
@@ -4647,23 +4689,25 @@ export function SyncProvider({
   const updateProfileAndMemberName = useCallback(
     (newName: string) =>
       trackAsyncOp(async () => {
-        assertTripWritable(activeTripIdRef.current);
+        const tripId = activeTripIdRef.current;
+        assertTripWritable(tripId);
         const trimmed = newName.trim();
         if (!trimmed) return;
         await repository.setDisplayName(trimmed);
-        if (activeTripIdRef.current && activeWorkspace?.myMemberId) {
-          await repository.renameMember(
-            activeTripIdRef.current,
-            activeWorkspace.myMemberId,
-            trimmed,
-          );
+        accountRef.current = { ...accountRef.current, displayName: trimmed };
+        setAccount((prev) => (prev.displayName === trimmed ? prev : { ...prev, displayName: trimmed }));
+        if (tripId && activeWorkspace?.myMemberId) {
+          await repository.renameMember(tripId, activeWorkspace.myMemberId, trimmed);
         }
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({
+          tripId,
+          scope: tripId ? 'trip' : 'full',
+        });
       }),
     [
       activeWorkspace?.myMemberId,
       assertTripWritable,
-      refreshStateForTripIds,
+      refreshAfterCommittedMutation,
       repository,
       trackAsyncOp,
     ],
@@ -4674,9 +4718,9 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         await repository.renameMember(tripId, memberId, newNickname);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const addTripMember = useCallback(
@@ -4684,10 +4728,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const added = await repository.addTripMember(tripId, nickname);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return added;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const releaseMemberClaim = useCallback(
@@ -4698,10 +4742,10 @@ export function SyncProvider({
           throw new SyncEngineError('PERMISSION_DENIED', 'Releasing member claims is unavailable.');
         }
         const res = await repository.releaseMemberClaim(tripId, memberId);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ scope: 'full' });
         return res;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const lockMyMemberToAccount = useCallback(
@@ -4731,11 +4775,11 @@ export function SyncProvider({
               r.reason === 'not-claimed',
           )
         ) {
-          await refreshStateForTripIds();
+          await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         }
         return res;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const renameTrip = useCallback(
@@ -4743,10 +4787,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const updated = await repository.renameTrip(tripId, newName);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return updated;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const setMemberAdmin = useCallback(
@@ -4754,10 +4798,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const updated = await repository.setMemberAdmin(tripId, memberId, makeAdmin);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return updated;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const saveSubgroup = useCallback(
@@ -4765,10 +4809,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const saved = await repository.saveSubgroup(tripId, input);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return saved;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const deleteSubgroup = useCallback(
@@ -4776,9 +4820,9 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         await repository.deleteSubgroup(tripId, subgroupId);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const saveSavedPaymentTemplate = useCallback(
@@ -4792,10 +4836,10 @@ export function SyncProvider({
         }
         const saved = await repository.saveSavedPaymentTemplate(input);
         setSavedPaymentTemplate(saved);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ scope: 'full' });
         return saved;
       }),
-    [hasNoFirebaseSession, refreshStateForTripIds, repository, trackAsyncOp],
+    [hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const applySavedPaymentsToActiveTrips = useCallback(
@@ -4815,10 +4859,17 @@ export function SyncProvider({
           });
           updatedCount += 1;
         }
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ scope: 'full' });
         return updatedCount;
       }),
-    [account.uid, rawTrips, refreshStateForTripIds, repository, savedPaymentTemplate, trackAsyncOp],
+    [
+      account.uid,
+      rawTrips,
+      refreshAfterCommittedMutation,
+      repository,
+      savedPaymentTemplate,
+      trackAsyncOp,
+    ],
   );
 
   const syncGlobalPaymentsToActiveTrips = useCallback(
@@ -4891,12 +4942,12 @@ export function SyncProvider({
         }
 
         if (updatedCount > 0) {
-          await refreshStateForTripIds();
+          await refreshAfterCommittedMutation({ scope: 'full' });
         }
 
         return { updatedCount, preservedCustomCount, skippedUnprotectedCount };
       }),
-    [account.uid, rawTrips, refreshStateForTripIds, repository, trackAsyncOp],
+    [account.uid, rawTrips, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const savePaymentProfile = useCallback(
@@ -4909,10 +4960,13 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const saved = await repository.savePaymentProfile(tripId, memberId, input, options);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({
+          tripId,
+          scope: options?.updateGlobalTemplate !== false ? 'full' : 'trip',
+        });
         return saved;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const deletePaymentProfile = useCallback(
@@ -4920,9 +4974,9 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         await repository.deletePaymentProfile(tripId, memberId);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const saveNotificationPreferences = useCallback(
@@ -5063,10 +5117,60 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(input.tripId);
         const res = await repository.setOrVerifyMemberPin(input);
-        await refreshStateForTripIds();
+        // Immediately patch authoritative PIN state into memory so even if the post-RPC refresh
+        // stalls or times out, the UI transitions to the saved state (never rejecting a 200 OK
+        // and never inviting retries that trigger a 15-minute guest PIN lockout).
+        const patchMember = (m: TripMember): TripMember =>
+          m.id === input.memberId
+            ? {
+                ...m,
+                isLocked: res.isLocked,
+                ...(res.protectionMode ? { protectionMode: res.protectionMode } : {}),
+              }
+            : m;
+        const curWs = activeWorkspaceRef.current;
+        if (curWs && curWs.trip.id === input.tripId) {
+          const nextProfiles =
+            res.paymentProfileCleared &&
+            Object.prototype.hasOwnProperty.call(curWs.paymentProfiles, input.memberId)
+              ? Object.fromEntries(
+                  Object.entries(curWs.paymentProfiles).filter(([k]) => k !== input.memberId),
+                )
+              : curWs.paymentProfiles;
+          const patchedWs: TripWorkspace = {
+            ...curWs,
+            members: curWs.members.map(patchMember),
+            ...(curWs.allMembers ? { allMembers: curWs.allMembers.map(patchMember) } : {}),
+            paymentProfiles: nextProfiles,
+          };
+          lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
+          activeWorkspaceRef.current = patchedWs;
+          setActiveWorkspace(patchedWs);
+        }
+        if (rawTripsRef.current.some((t) => t.trip.id === input.tripId)) {
+          const patchedTrips = rawTripsRef.current.map((t) =>
+            t.trip.id === input.tripId
+              ? {
+                  ...t,
+                  members: t.members.map(patchMember),
+                  ...(t.allMembers ? { allMembers: t.allMembers.map(patchMember) } : {}),
+                }
+              : t,
+          );
+          lastCommittedTripsGenRef.current = ++tripsGenRef.current;
+          rawTripsRef.current = patchedTrips;
+          setRawTrips(patchedTrips);
+        }
+        // Refresh in the background without blocking button release so the UI transitions
+        // immediately from the authoritative RPC result even if Firestore stalls on iOS.
+        void refreshAfterCommittedMutation({
+          tripId: input.tripId,
+          scope: 'trip',
+          timeoutMs: POST_PIN_REFRESH_TIMEOUT_MS,
+        });
         return res;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const rotateInviteSecret = useCallback(
@@ -5074,10 +5178,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const res = await repository.rotateInviteSecret(tripId);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return res;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const mergeMembers = useCallback(
@@ -5085,10 +5189,10 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         const res = await repository.mergeMembers(tripId, sourceMemberId, targetMemberId);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
         return res;
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const setTripSettled = useCallback(
@@ -5096,9 +5200,9 @@ export function SyncProvider({
       trackAsyncOp(async () => {
         assertTripWritable(tripId);
         await repository.setTripSettled(tripId, isSettled);
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
       }),
-    [assertTripWritable, refreshStateForTripIds, repository, trackAsyncOp],
+    [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const refreshPendingInvitePreviewIfAny = useCallback(async (): Promise<boolean> => {

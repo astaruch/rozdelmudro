@@ -300,4 +300,65 @@ describe('iOS async resilience (Group A)', () => {
     void saveAPromise.catch(() => undefined);
     void saveBPromise.catch(() => undefined);
   });
+
+  it('patches authoritative PIN state locally and resolves cleanly even when post-RPC refresh hangs', async () => {
+    const { trip, workspace } = makeTripFixture('trip_pin_patch');
+    let getWorkspaceCalls = 0;
+    const pinCalls: Array<{ mode: string }> = [];
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => {
+        getWorkspaceCalls += 1;
+        if (getWorkspaceCalls <= 1) {
+          return workspace;
+        }
+        return new Promise<TripWorkspace>(() => undefined);
+      },
+      setOrVerifyMemberPin: async (input) => {
+        pinCalls.push({ mode: input.mode });
+        return {
+          ok: true,
+          isLocked: true,
+          protectionMode: 'pin',
+          paymentProfileCleared: false,
+        };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    let pinResult: unknown;
+    let pinError: unknown = null;
+    await act(async () => {
+      try {
+        pinResult = await syncCtx.setOrVerifyMemberPin({
+          tripId: trip.id,
+          memberId: 'm_guest',
+          mode: 'set',
+          pin: '4829',
+        });
+      } catch (err: unknown) {
+        pinError = err;
+      }
+    });
+
+    expect(pinError).toBeNull();
+    expect(pinResult).toMatchObject({ ok: true, isLocked: true, protectionMode: 'pin' });
+    expect(pinCalls).toEqual([{ mode: 'set' }]);
+    const patchedMember = syncCtx.activeWorkspace?.members.find((m) => m.id === 'm_guest');
+    expect(patchedMember?.isLocked).toBe(true);
+    expect(patchedMember?.protectionMode).toBe('pin');
+  });
 });
