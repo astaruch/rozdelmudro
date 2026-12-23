@@ -2761,4 +2761,88 @@ describe('iOS async resilience (Group A)', () => {
     recordSyncStage('trips_read', 'timeout', 12000);
     expect(getSyncDiagnosticLines().some((l) => l.startsWith('trips_read:pending('))).toBe(false);
   });
+
+  it('splices newly created trip into trips immediately before bounded refresh and bounds refreshAccountVerification', async () => {
+    const { workspace } = makeTripFixture('trip_bq4_base');
+    const createdTrip: TripSummary = {
+      ...workspace.trip,
+      id: 'trip_bq4_created',
+      name: 'Spliced New Trip',
+      updatedAtIso: '2026-12-10T10:00:00.000Z',
+    };
+    let hangReads = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        if (hangReads) {
+          return new Promise(() => undefined);
+        }
+        return {
+          trips: [
+            {
+              trip: workspace.trip,
+              members: workspace.members,
+              allMembers: workspace.members,
+              expenses: [],
+              myMemberId: 'm_guest',
+              isAdmin: true,
+            },
+          ],
+          source: 'server',
+        };
+      },
+      createTrip: async () => ({
+        trip: createdTrip,
+        myMemberId: 'm_creator',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      }),
+      getTripWorkspace: () => new Promise<TripWorkspace>(() => undefined),
+      refreshAccountVerification: async () => ({
+        uid: 'uid_guest',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Guest',
+        email: 'user@example.com',
+        emailVerified: true,
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    hangReads = true;
+    vi.useFakeTimers();
+    try {
+      const createPromise = syncCtx.createTrip({
+        name: 'Spliced New Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Guest',
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await createPromise;
+      });
+      // Created trip is immediately present in trips list even though post-create refresh timed out
+      expect(syncCtx.trips.some((t) => t.trip.id === 'trip_bq4_created')).toBe(true);
+
+      // refreshAccountVerification must resolve within 12s even when post-verification refresh hangs
+      const verifyPromise = syncCtx.refreshAccountVerification();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        const verified = await verifyPromise;
+        expect(verified.emailVerified).toBe(true);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

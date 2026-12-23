@@ -4625,6 +4625,34 @@ export function SyncProvider({
     setActiveWorkspace(demoWs);
   }, [account.uid, activeTripId, locale]);
 
+  const spliceCreatedTripLocally = useCallback(
+    (created: CreateTripResult, creatorNickname?: string) => {
+      const uid = accountRef.current.uid || repository.getCurrentUid() || '';
+      const syntheticMember: TripMember = {
+        id: created.myMemberId,
+        nickname: creatorNickname?.trim() || accountRef.current.displayName || 'Creator',
+        claimedByUids: uid ? [uid] : [],
+        protectionMode: 'open',
+        accountOwnerUid: null,
+        isLocked: false,
+        isArchived: false,
+        createdAtIso: created.trip.createdAtIso,
+      };
+      const overview: JoinedTripOverview = {
+        trip: created.trip,
+        members: [syntheticMember],
+        allMembers: [syntheticMember],
+        expenses: [],
+        myMemberId: created.myMemberId,
+        isAdmin: true,
+      };
+      const nextTrips = spliceTripOverviewList(rawTripsRef.current, overview);
+      rawTripsRef.current = nextTrips;
+      setRawTrips(nextTrips);
+    },
+    [repository],
+  );
+
   const submitTripCreation = useCallback(
     async (input: CreateTripInput): Promise<SubmitTripCreationOutcome> =>
       trackAsyncOp(async () => {
@@ -4641,6 +4669,7 @@ export function SyncProvider({
           clearPendingInviteSession();
           setPendingInvite(null);
           if (outcome.kind === 'created') {
+            spliceCreatedTripLocally(outcome.result, input.creatorNickname);
             activeTripIdRef.current = outcome.result.trip.id;
             setActiveTripId(outcome.result.trip.id);
             setFocusedExpenseId(null);
@@ -4676,6 +4705,7 @@ export function SyncProvider({
         routeSeqRef.current += 1;
         clearPendingInviteSession();
         setPendingInvite(null);
+        spliceCreatedTripLocally(created, input.creatorNickname);
         activeTripIdRef.current = created.trip.id;
         setActiveTripId(created.trip.id);
         setFocusedExpenseId(null);
@@ -4701,6 +4731,7 @@ export function SyncProvider({
       leaveGuestHome,
       refreshAfterCommittedMutation,
       repository,
+      spliceCreatedTripLocally,
       trackAsyncOp,
       updateAuthRevokedNoSession,
       updateWipedSession,
@@ -4721,6 +4752,7 @@ export function SyncProvider({
         routeSeqRef.current += 1;
         clearPendingInviteSession();
         setPendingInvite(null);
+        spliceCreatedTripLocally(created, input.creatorNickname);
         activeTripIdRef.current = created.trip.id;
         setActiveTripId(created.trip.id);
         setFocusedExpenseId(null);
@@ -4746,6 +4778,7 @@ export function SyncProvider({
       leaveGuestHome,
       refreshAfterCommittedMutation,
       repository,
+      spliceCreatedTripLocally,
       trackAsyncOp,
       updateAuthRevokedNoSession,
       updateWipedSession,
@@ -4839,13 +4872,13 @@ export function SyncProvider({
   const refreshAccountVerification = useCallback(async (): Promise<SyncAccountStatus> => {
     if (typeof repository.refreshAccountVerification === 'function') {
       const updated = await repository.refreshAccountVerification();
-      await refreshStateForTripIds();
+      await refreshAfterCommittedMutation({ scope: 'full' });
       return updated;
     }
     const current = await repository.getAccountStatus();
-    await refreshStateForTripIds();
+    await refreshAfterCommittedMutation({ scope: 'full' });
     return current;
-  }, [refreshStateForTripIds, repository]);
+  }, [refreshAfterCommittedMutation, repository]);
 
   // Auto-check email verification when user returns from their Mail app to the browser/PWA tab.
   // Calls `checkEmailVerifiedFast()` (`reload(user)` -> 0 Firestore reads while still unverified)
@@ -6436,11 +6469,15 @@ export function SyncProvider({
             isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
           if (onlineNow) {
             for (const tripId of transferredTripIds) {
-              await drainTripOutbox(tripId, repository).catch(() => undefined);
+              await withTimeout(
+                drainTripOutbox(tripId, repository),
+                POST_SAVE_DRAIN_TIMEOUT_MS,
+                'Post-merge outbox drain timed out',
+              ).catch(() => undefined);
             }
           }
           const pendingDeniedBeforeMergeRefresh = deniedDeepLinkRef.current;
-          await refreshStateForTripIds();
+          await refreshAfterCommittedMutation({ scope: 'full' });
           await refreshPendingInvitePreviewIfAny();
           if (
             !pendingInviteRef.current &&
@@ -6578,7 +6615,7 @@ export function SyncProvider({
         setPendingAnonymousTransfer(null);
         setAuthTransitionActive(false);
         const pendingDeniedBeforeDiscardRefresh = deniedDeepLinkRef.current;
-        await refreshStateForTripIds();
+        await refreshAfterCommittedMutation({ scope: 'full' });
         await refreshPendingInvitePreviewIfAny();
         if (
           !pendingInviteRef.current &&
@@ -6596,8 +6633,8 @@ export function SyncProvider({
       dismissDeniedDeepLink,
       pushEnabled,
       readJoinedTripsWithMeta,
+      refreshAfterCommittedMutation,
       refreshPendingInvitePreviewIfAny,
-      refreshStateForTripIds,
       repository,
       selectTrip,
       setAuthTransitionActive,
