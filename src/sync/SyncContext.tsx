@@ -489,7 +489,7 @@ export interface SyncContextValue {
   /** True briefly (2.5s) after a passive refresh commits actual remote changes, for the calm D5-A sr-only cue. */
   passiveUpdateAnnouncementActive: boolean;
   isAsyncBusy: boolean;
-  trackAsyncOp: <T>(task: () => Promise<T>) => Promise<T>;
+  trackAsyncOp: <T>(task: () => Promise<T>, options?: { kind?: 'read' | 'write' }) => Promise<T>;
   lastSyncLabel: string;
   manualSyncFeedback: ManualSyncFeedback;
   manualSyncNow: () => Promise<void>;
@@ -1463,7 +1463,13 @@ export function SyncProvider({
   const authRevokedNoSessionRef = useRef<boolean>(false);
   const [authRevokedNoSession, setAuthRevokedNoSession] = useState<boolean>(false);
   const [wipeEventCount, setWipeEventCount] = useState<number>(0);
-  const inFlightRefreshRef = useRef<Promise<void> | null>(null);
+  const inFlightRefreshRef = useRef<Promise<{
+    committed: boolean;
+    tripsSource: 'server' | 'cache' | 'error' | 'skipped';
+    bootPhase: BootPhase;
+    workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
+    workspaceErrorCode?: string;
+  }> | null>(null);
   const syncAccountClaimInFlightRef = useRef(false);
   const syncAccountClaimAttemptedAuthEpochRef = useRef(-1);
   const inFlightRetryBootRef = useRef<Promise<void> | null>(null);
@@ -1567,67 +1573,89 @@ export function SyncProvider({
   const lastManualSyncMsRef = useRef<number>(0);
   const manualSyncFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const asyncOpCountRef = useRef<number>(0);
+  const activeWriteTokensRef = useRef<Set<{ startedAtMs: number }>>(new Set());
   const busyVisibleRef = useRef<boolean>(false);
   const busyShownAtMsRef = useRef<number>(0);
   const busyShowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const busyHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const trackAsyncOp = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
-    asyncOpCountRef.current += 1;
-    if (busyHideTimerRef.current !== null) {
-      clearTimeout(busyHideTimerRef.current);
-      busyHideTimerRef.current = null;
+  const hasFreshActiveWrite = useCallback((): boolean => {
+    const now = Date.now();
+    for (const token of activeWriteTokensRef.current) {
+      if (now - token.startedAtMs < POST_SAVE_DRAIN_TIMEOUT_MS) {
+        return true;
+      }
     }
-    if (asyncOpCountRef.current === 1 && !busyVisibleRef.current && busyShowTimerRef.current === null) {
-      busyShowTimerRef.current = setTimeout(() => {
-        busyShowTimerRef.current = null;
-        if (!isMountedRef.current || asyncOpCountRef.current <= 0) return;
-        busyVisibleRef.current = true;
-        busyShownAtMsRef.current = Date.now();
-        setIsAsyncBusy(true);
-      }, ASYNC_BUSY_SHOW_DELAY_MS);
-    }
+    return false;
+  }, []);
 
-    const finalize = () => {
-      asyncOpCountRef.current = Math.max(0, asyncOpCountRef.current - 1);
-      if (asyncOpCountRef.current > 0) {
-        return;
+  const trackAsyncOp = useCallback(
+    <T,>(task: () => Promise<T>, options?: { kind?: 'read' | 'write' }): Promise<T> => {
+      const isWrite = options?.kind !== 'read';
+      const writeToken = isWrite ? { startedAtMs: Date.now() } : null;
+      if (writeToken) {
+        activeWriteTokensRef.current.add(writeToken);
       }
-      if (busyShowTimerRef.current !== null) {
-        clearTimeout(busyShowTimerRef.current);
-        busyShowTimerRef.current = null;
+      asyncOpCountRef.current += 1;
+      if (busyHideTimerRef.current !== null) {
+        clearTimeout(busyHideTimerRef.current);
+        busyHideTimerRef.current = null;
       }
-      if (!busyVisibleRef.current) {
-        return;
+      if (asyncOpCountRef.current === 1 && !busyVisibleRef.current && busyShowTimerRef.current === null) {
+        busyShowTimerRef.current = setTimeout(() => {
+          busyShowTimerRef.current = null;
+          if (!isMountedRef.current || asyncOpCountRef.current <= 0) return;
+          busyVisibleRef.current = true;
+          busyShownAtMsRef.current = Date.now();
+          setIsAsyncBusy(true);
+        }, ASYNC_BUSY_SHOW_DELAY_MS);
       }
-      const elapsed = Date.now() - busyShownAtMsRef.current;
-      const remaining = Math.max(0, ASYNC_BUSY_MIN_VISIBLE_MS - elapsed);
-      if (remaining === 0) {
-        busyVisibleRef.current = false;
-        if (isMountedRef.current) {
-          setIsAsyncBusy(false);
+
+      const finalize = () => {
+        if (writeToken) {
+          activeWriteTokensRef.current.delete(writeToken);
         }
-      } else {
-        busyHideTimerRef.current = setTimeout(() => {
-          busyHideTimerRef.current = null;
-          if (asyncOpCountRef.current > 0) return;
+        asyncOpCountRef.current = Math.max(0, asyncOpCountRef.current - 1);
+        if (asyncOpCountRef.current > 0) {
+          return;
+        }
+        if (busyShowTimerRef.current !== null) {
+          clearTimeout(busyShowTimerRef.current);
+          busyShowTimerRef.current = null;
+        }
+        if (!busyVisibleRef.current) {
+          return;
+        }
+        const elapsed = Date.now() - busyShownAtMsRef.current;
+        const remaining = Math.max(0, ASYNC_BUSY_MIN_VISIBLE_MS - elapsed);
+        if (remaining === 0) {
           busyVisibleRef.current = false;
           if (isMountedRef.current) {
             setIsAsyncBusy(false);
           }
-        }, remaining);
-      }
-    };
+        } else {
+          busyHideTimerRef.current = setTimeout(() => {
+            busyHideTimerRef.current = null;
+            if (asyncOpCountRef.current > 0) return;
+            busyVisibleRef.current = false;
+            if (isMountedRef.current) {
+              setIsAsyncBusy(false);
+            }
+          }, remaining);
+        }
+      };
 
-    let promise: Promise<T>;
-    try {
-      promise = task();
-    } catch (err) {
-      finalize();
-      throw err;
-    }
-    return promise.finally(finalize);
-  }, []);
+      let promise: Promise<T>;
+      try {
+        promise = task();
+      } catch (err) {
+        finalize();
+        throw err;
+      }
+      return promise.finally(finalize);
+    },
+    [],
+  );
 
   const canReloadSafelyNow = useCallback((): boolean => {
     if (isWipingRef.current) return false;
@@ -1857,7 +1885,19 @@ export function SyncProvider({
     async (
       explicitActiveTripId?: string | null,
       refreshOptions?: { bypassLedgerCache?: boolean; forceAdminCheck?: boolean },
-    ) => {
+    ): Promise<{
+      committed: boolean;
+      tripsSource: 'server' | 'cache' | 'error' | 'skipped';
+      bootPhase: BootPhase;
+      workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
+      workspaceErrorCode?: string;
+    }> => {
+      const skippedOutcome = () => ({
+        committed: false,
+        tripsSource: 'skipped' as const,
+        bootPhase: bootPhaseRef.current,
+        workspaceStatus: 'not_requested' as const,
+      });
       const seq = ++refreshSeqRef.current;
       const tripsGen = ++tripsGenRef.current;
       const workspaceGen = ++workspaceGenRef.current;
@@ -1881,10 +1921,16 @@ export function SyncProvider({
           setActiveWorkspace(null);
           setWorkspaceError(null);
         }
-        return;
+        return skippedOutcome();
       }
 
-      const run = (async () => {
+      const run = (async (): Promise<{
+        committed: boolean;
+        tripsSource: 'server' | 'cache' | 'error' | 'skipped';
+        bootPhase: BootPhase;
+        workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
+        workspaceErrorCode?: string;
+      }> => {
         const hadPriorSessionAtStart =
           hadPriorSessionRef.current ||
           Boolean(
@@ -1963,13 +2009,13 @@ export function SyncProvider({
           isNoSessionNow() ||
           authEpoch !== authEpochRef.current
         ) {
-          return;
+          return skippedOutcome();
         }
 
         // Handle revoked prior session: clear stale trips/workspace and route to Row 4 (W1 notice)
         if (!accountOutcome.ok && accountOutcome.authRevoked) {
           if (seq !== refreshSeqRef.current) {
-            return;
+            return skippedOutcome();
           }
           authEpochRef.current += 1;
           updateAuthRevokedNoSession(true);
@@ -2043,7 +2089,12 @@ export function SyncProvider({
               phase: 'session-revoked',
             };
           });
-          return;
+          return {
+            committed: true,
+            tripsSource: 'error' as const,
+            bootPhase: bootPhaseRef.current,
+            workspaceStatus: 'not_requested' as const,
+          };
         }
 
         // First-visit or transient account resolution failure -> Degraded Home (Row 8)
@@ -2056,7 +2107,12 @@ export function SyncProvider({
             tripsReadRef.current = { uid: accountRef.current.uid, source: 'error' };
             setTripsReadState({ uid: accountRef.current.uid, source: 'error' });
           }
-          return;
+          return {
+            committed: seq === refreshSeqRef.current && authEpoch === authEpochRef.current,
+            tripsSource: 'error' as const,
+            bootPhase: bootPhaseRef.current,
+            workspaceStatus: 'not_requested' as const,
+          };
         }
 
         const nextAccount = accountOutcome.status;
@@ -2069,7 +2125,7 @@ export function SyncProvider({
         if (uidChanged && seq !== refreshSeqRef.current) {
           // A newer refresh is already in flight; avoid bumping authEpochRef or committing
           // another UID's trips when this stale refresh is not allowed to commit account state.
-          return;
+          return skippedOutcome();
         }
         const tripsBelongToOtherUid =
           Boolean(tripsReadRef.current.uid) && tripsReadRef.current.uid !== nextAccount.uid;
@@ -2242,8 +2298,11 @@ export function SyncProvider({
 
         let nextWorkspace: TripWorkspace | null = null;
         let nextWorkspaceError: unknown = null;
+        let workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error' = 'not_requested';
+        let workspaceErrorCode: string | undefined;
         if (isDemoTripId(effectiveTargetTripId)) {
           nextWorkspace = buildDemoTripWorkspace(localeRef.current, resolvedAccount.uid);
+          workspaceStatus = 'server';
         } else if (effectiveTargetTripId) {
           try {
             const refreshedTargetInTripsPass =
@@ -2252,8 +2311,11 @@ export function SyncProvider({
               bypassLedgerCache:
                 Boolean(refreshOptions?.bypassLedgerCache) && !refreshedTargetInTripsPass,
             });
+            workspaceStatus = fetchedWs.fromCache ? 'cache' : 'server';
             nextWorkspace = preserveActivityIfSkipped(fetchedWs, activeWorkspaceRef.current);
           } catch (err: unknown) {
+            workspaceStatus = 'error';
+            workspaceErrorCode = extractSafeDiagnosticErrorCode(err);
             const terminalAccess = isTerminalAccessError(err);
             if (!terminalAccess && activeWorkspaceRef.current?.trip.id === effectiveTargetTripId) {
               // Stale-while-error: preserve the already-loaded workspace on transient fetch failures
@@ -2272,7 +2334,7 @@ export function SyncProvider({
           wipeSeq !== wipeSeqRef.current ||
           effectiveAuthEpoch !== authEpochRef.current
         ) {
-          return;
+          return skippedOutcome();
         }
 
         if (
@@ -2370,7 +2432,7 @@ export function SyncProvider({
           wipeSeq !== wipeSeqRef.current ||
           effectiveAuthEpoch !== authEpochRef.current
         ) {
-          return;
+          return skippedOutcome();
         }
 
         myTripRequestsRef.current = nextMyRequests;
@@ -2410,15 +2472,26 @@ export function SyncProvider({
             setWorkspaceError(null);
           }
         }
-        if (tripsOutcome.ok && tripsOutcome.source === 'server') {
+        if (
+          tripsOutcome.ok &&
+          tripsOutcome.source === 'server' &&
+          (workspaceStatus === 'not_requested' || workspaceStatus === 'server')
+        ) {
           updateLastSyncTimestamp();
         }
         foregroundCoordinatorRef.current?.markFreshSync();
+        return {
+          committed: true,
+          tripsSource: tripsOutcome.ok ? tripsOutcome.source : ('error' as const),
+          bootPhase: nextBootPhase,
+          workspaceStatus,
+          ...(workspaceErrorCode ? { workspaceErrorCode } : {}),
+        };
       })();
 
       inFlightRefreshRef.current = run;
       try {
-        await run;
+        return await run;
       } finally {
         if (inFlightRefreshRef.current === run) {
           inFlightRefreshRef.current = null;
@@ -2717,26 +2790,38 @@ export function SyncProvider({
             drainedOnline: true,
             timeoutMs: effectiveTimeoutMs,
           });
-          recordSyncStage(
-            'mutation_refresh',
-            tripRefreshOutcome.status === 'skipped' ? 'ok' : tripRefreshOutcome.status,
-            Date.now() - refreshStart,
-            tripRefreshOutcome.errorCode,
-          );
+          if (tripRefreshOutcome.status !== 'skipped') {
+            recordSyncStage(
+              'mutation_refresh',
+              tripRefreshOutcome.status,
+              Date.now() - refreshStart,
+              tripRefreshOutcome.errorCode,
+            );
+          }
           return;
         }
-        await withTimeout(
+        const fullRefreshOutcome = await withTimeout(
           refreshStateForTripIds(options.targetTripId),
           effectiveTimeoutMs,
           'Post-mutation refresh timed out',
         );
+        if (!fullRefreshOutcome.committed) {
+          return;
+        }
         const fullOutcome =
-          tripsReadRef.current.source === 'error'
+          fullRefreshOutcome.tripsSource === 'error' ||
+          fullRefreshOutcome.workspaceStatus === 'error'
             ? 'error'
-            : tripsReadRef.current.source === 'cache'
+            : fullRefreshOutcome.tripsSource === 'cache' ||
+                fullRefreshOutcome.workspaceStatus === 'cache'
               ? 'cache'
               : 'ok';
-        recordSyncStage('mutation_refresh', fullOutcome, Date.now() - refreshStart);
+        recordSyncStage(
+          'mutation_refresh',
+          fullOutcome,
+          Date.now() - refreshStart,
+          fullRefreshOutcome.workspaceErrorCode,
+        );
       } catch (err: unknown) {
         recordSyncStage(
           'mutation_refresh',
@@ -3102,7 +3187,7 @@ export function SyncProvider({
         bootPhaseRef.current = 'booting';
         setBootPhase('booting');
       }
-      if (asyncOpCountRef.current === 0 && !isSyncingRef.current) {
+      if (!hasFreshActiveWrite() && !isSyncingRef.current) {
         await repository.recoverConnection?.().catch(() => false);
         if (!isMountedRef.current || isNoSessionNow()) {
           return;
@@ -3152,7 +3237,7 @@ export function SyncProvider({
         inFlightRetryBootRef.current = null;
       }
     }
-  }, [isNoSessionNow, refreshStateForTripIds, repository]);
+  }, [hasFreshActiveWrite, isNoSessionNow, refreshStateForTripIds, repository]);
 
   // Bound cold boot by BOOT_TIMEOUT_MS (~12s) so hung cloud/network boot transitions to Degraded Home
   useEffect(() => {
@@ -3689,96 +3774,144 @@ export function SyncProvider({
   }, [handleParsedLocation]);
 
   const runSyncNowInternal = useCallback(
-    async (syncOptions?: { bypassLedgerCache?: boolean }): Promise<boolean> => {
+    async (
+      syncOptions?: { bypassLedgerCache?: boolean },
+    ): Promise<'ok' | 'failed' | 'busy' | 'skipped'> => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        return false;
+        return 'skipped';
       }
       if (isNoSessionNow()) {
-        return false;
+        return 'skipped';
       }
       if (
         repository.mode === 'firebase' &&
         accountRef.current.uid === '' &&
         !repository.getCurrentUid()
       ) {
-        return false;
+        return 'skipped';
       }
       if (authTransitionInFlightRef.current) {
-        return false;
+        return 'skipped';
       }
       if (isSyncingRef.current) {
-        return false;
+        return 'busy';
       }
       let confirmedServerSync = false;
       isSyncingRef.current = true;
       setIsSyncing(true);
       try {
-        await trackAsyncOp(async () => {
-          const signedInTripIdSet = new Set(rawTripsRef.current.map((t) => t.trip.id));
-          const activePendingSource =
-            pendingAnonymousTransferRef.current ??
-            readPendingGuestTripsMarker(accountRef.current.uid || repository.getCurrentUid());
-          const unmergedGuestOnlyIds = new Set<string>(
-            activePendingSource
-              ? activePendingSource.guestTrips
-                  .map((g) => g.tripId)
-                  .filter((tId) => !signedInTripIdSet.has(tId))
-              : [],
-          );
-          const allOutbox = await getAllOutboxMutations().catch(
-            (): OutboxMutation[] | null => null,
-          );
-          const idsToDrain = new Set<string>();
-          if (allOutbox !== null) {
-            for (const mut of allOutbox) {
-              if (!isDemoTripId(mut.tripId) && !unmergedGuestOnlyIds.has(mut.tripId)) {
-                idsToDrain.add(mut.tripId);
+        await trackAsyncOp(
+          async () => {
+            const signedInTripIdSet = new Set(rawTripsRef.current.map((t) => t.trip.id));
+            const activePendingSource =
+              pendingAnonymousTransferRef.current ??
+              readPendingGuestTripsMarker(accountRef.current.uid || repository.getCurrentUid());
+            const unmergedGuestOnlyIds = new Set<string>(
+              activePendingSource
+                ? activePendingSource.guestTrips
+                    .map((g) => g.tripId)
+                    .filter((tId) => !signedInTripIdSet.has(tId))
+                : [],
+            );
+            const allOutbox = await getAllOutboxMutations().catch(
+              (): OutboxMutation[] | null => null,
+            );
+            const idsToDrain = new Set<string>();
+            if (allOutbox !== null) {
+              for (const mut of allOutbox) {
+                if (!isDemoTripId(mut.tripId) && !unmergedGuestOnlyIds.has(mut.tripId)) {
+                  idsToDrain.add(mut.tripId);
+                }
+              }
+            } else {
+              for (const j of rawTripsRef.current) {
+                if (!isDemoTripId(j.trip.id) && !unmergedGuestOnlyIds.has(j.trip.id)) {
+                  idsToDrain.add(j.trip.id);
+                }
+              }
+              if (
+                activeTripIdRef.current &&
+                !isDemoTripId(activeTripIdRef.current) &&
+                !unmergedGuestOnlyIds.has(activeTripIdRef.current)
+              ) {
+                idsToDrain.add(activeTripIdRef.current);
               }
             }
-          } else {
-            for (const j of rawTripsRef.current) {
-              if (!isDemoTripId(j.trip.id) && !unmergedGuestOnlyIds.has(j.trip.id)) {
-                idsToDrain.add(j.trip.id);
-              }
-            }
-            if (
-              activeTripIdRef.current &&
-              !isDemoTripId(activeTripIdRef.current) &&
-              !unmergedGuestOnlyIds.has(activeTripIdRef.current)
-            ) {
-              idsToDrain.add(activeTripIdRef.current);
-            }
-          }
 
-          for (const tId of idsToDrain) {
-            await drainTripOutbox(tId, repository);
-          }
-          await refreshStateForTripIds(undefined, syncOptions);
-          if (tripsReadRef.current.source === 'server' && bootPhaseRef.current !== 'degraded') {
-            updateLastSyncTimestamp();
-            confirmedServerSync = true;
-          }
-        });
+            let drainHadFailure = false;
+            if (idsToDrain.size > 0) {
+              const drainToken = { startedAtMs: Date.now() };
+              activeWriteTokensRef.current.add(drainToken);
+              try {
+                for (const tId of idsToDrain) {
+                  try {
+                    const drainReport = await withTimeout(
+                      drainTripOutbox(tId, repository),
+                      POST_SAVE_DRAIN_TIMEOUT_MS,
+                      'Sync drain timed out',
+                    );
+                    if (drainReport.errors.length > 0) {
+                      drainHadFailure = true;
+                    }
+                  } catch {
+                    drainHadFailure = true;
+                    break;
+                  }
+                }
+              } finally {
+                activeWriteTokensRef.current.delete(drainToken);
+              }
+            }
+            if (drainHadFailure) {
+              return;
+            }
+            const refreshOutcome = await withTimeout(
+              refreshStateForTripIds(undefined, syncOptions),
+              BOOT_TIMEOUT_MS,
+              'Sync refresh timed out',
+            );
+            const activeWorkspaceConfirmed =
+              refreshOutcome.workspaceStatus === 'not_requested' ||
+              refreshOutcome.workspaceStatus === 'server';
+            if (
+              refreshOutcome.committed &&
+              refreshOutcome.tripsSource === 'server' &&
+              refreshOutcome.bootPhase !== 'degraded' &&
+              activeWorkspaceConfirmed
+            ) {
+              updateLastSyncTimestamp();
+              confirmedServerSync = true;
+            }
+          },
+          { kind: 'read' },
+        );
       } catch {
-        return false;
+        return 'failed';
       } finally {
         isSyncingRef.current = false;
         if (isMountedRef.current) {
           setIsSyncing(false);
         }
       }
-      return confirmedServerSync;
+      return confirmedServerSync ? 'ok' : 'failed';
     },
     [isNoSessionNow, refreshStateForTripIds, repository, trackAsyncOp, updateLastSyncTimestamp],
   );
 
   const syncNow = useCallback(
     async (syncOptions?: { bypassLedgerCache?: boolean }): Promise<void> => {
-      await runSyncNowInternal(syncOptions);
+      const outcome = await runSyncNowInternal(syncOptions);
+      if (outcome === 'failed') {
+        showManualSyncFeedback('failed');
+      } else if (outcome === 'ok' && isMountedRef.current) {
+        setManualSyncFeedback((prev) => (prev === 'failed' ? null : prev));
+      }
     },
-    [runSyncNowInternal],
+    [runSyncNowInternal, showManualSyncFeedback],
   );
-  syncNowRef.current = syncNow;
+  syncNowRef.current = useCallback(async () => {
+    await runSyncNowInternal();
+  }, [runSyncNowInternal]);
 
   // Keep the BASE_URL-scoped own-commit BroadcastChannel active for the lifetime of SyncProvider
   // so sibling-tab outbox drains register immediately for safe re-anchoring and Trigger 3 echo suppression.
@@ -3871,8 +4004,11 @@ export function SyncProvider({
       return;
     }
 
-    const syncedFromServer = await runSyncNowInternal({ bypassLedgerCache: true });
-    if (!syncedFromServer) {
+    const syncOutcome = await runSyncNowInternal({ bypassLedgerCache: true });
+    if (syncOutcome === 'skipped' || syncOutcome === 'busy') {
+      return;
+    }
+    if (syncOutcome !== 'ok') {
       showManualSyncFeedback('failed');
       return;
     }
@@ -4171,7 +4307,7 @@ export function SyncProvider({
         activeWorkspaceRef.current = null;
         setActiveWorkspace(null);
       }
-      await trackAsyncOp(() => refreshStateForTripIds(tripId));
+      await trackAsyncOp(() => refreshStateForTripIds(tripId), { kind: 'read' });
     },
     [account.uid, dismissDeniedDeepLink, isNoSessionNow, refreshStateForTripIds, trackAsyncOp],
   );
@@ -4202,10 +4338,34 @@ export function SyncProvider({
     const wipeSeq = wipeSeqRef.current;
     setWorkspaceError(null);
     try {
-      const [ws, tripOutbox] = await Promise.all([
-        repository.getTripWorkspace(targetTripId),
-        safeGetOutboxMutationsForTrip(targetTripId),
-      ]);
+      if (!hasFreshActiveWrite() && !isSyncingRef.current) {
+        await repository.recoverConnection?.().catch(() => false);
+        if (
+          !isMountedRef.current ||
+          seq !== routeSeqRef.current ||
+          wipeSeq !== wipeSeqRef.current ||
+          activeTripIdRef.current !== targetTripId
+        ) {
+          return false;
+        }
+      }
+      const ws = await withTimeout(
+        repository.getTripWorkspace(targetTripId, { bypassLedgerCache: true }),
+        POST_MUTATION_REFRESH_TIMEOUT_MS,
+        'Trip workspace load timed out',
+      );
+      if (
+        !isMountedRef.current ||
+        seq !== routeSeqRef.current ||
+        wipeSeq !== wipeSeqRef.current ||
+        activeTripIdRef.current !== targetTripId
+      ) {
+        return false;
+      }
+      if (ws.fromCache && ws.members.length === 0) {
+        throw new SyncEngineError('NETWORK_ERROR', 'Cached trip workspace is incomplete');
+      }
+      const tripOutbox = await safeGetOutboxMutationsForTrip(targetTripId).catch(() => null);
       if (
         !isMountedRef.current ||
         seq !== routeSeqRef.current ||
@@ -4215,7 +4375,10 @@ export function SyncProvider({
         return false;
       }
       const resumedExpense = consumePendingExpenseDeepLink(targetTripId);
-      setOutboxByTrip((prev) => ({ ...prev, [targetTripId]: tripOutbox }));
+      if (tripOutbox !== null) {
+        setOutboxByTrip((prev) => ({ ...prev, [targetTripId]: tripOutbox }));
+      }
+      lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
       activeWorkspaceRef.current = ws;
       setActiveWorkspace(ws);
       setWorkspaceError(null);
@@ -4237,7 +4400,7 @@ export function SyncProvider({
       setWorkspaceError(err);
       return false;
     }
-  }, [isNoSessionNow, refreshStateForTripIds, repository]);
+  }, [hasFreshActiveWrite, isNoSessionNow, refreshStateForTripIds, repository]);
 
   // Keep in-memory Demo Trip workspace localized when user switches SK / CS / EN
   useEffect(() => {

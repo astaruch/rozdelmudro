@@ -1970,4 +1970,247 @@ describe('iOS async resilience (Group A)', () => {
       'V2 Corrected',
     );
   });
+
+  it('bounds hung manualSyncNow at 12s, clears isSyncing, shows failed, and still allows retryBoot recovery', async () => {
+    const { workspace } = makeTripFixture('trip_sync_bound');
+    let listCalls = 0;
+    let recoverCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return {
+            trips: [
+              {
+                trip: workspace.trip,
+                members: workspace.members,
+                allMembers: workspace.members,
+                expenses: [],
+                myMemberId: 'm_guest',
+                isAdmin: true,
+              },
+            ],
+            source: 'server',
+          };
+        }
+        return new Promise(() => undefined);
+      },
+      recoverConnection: async () => {
+        recoverCalls += 1;
+        return true;
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    vi.useFakeTimers();
+    try {
+      const manualPromise = syncCtx.manualSyncNow();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await manualPromise;
+      });
+      expect(syncCtx.isSyncing).toBe(false);
+      expect(syncCtx.manualSyncFeedback).toBe('failed');
+
+      const retryPromise = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retryPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(recoverCalls).toBe(1);
+  });
+
+  it('allows retryBoot recoverConnection when only a read-only selectTrip is hung', async () => {
+    const { trip, workspace } = makeTripFixture('trip_select_hung_recover');
+    let recoverCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: () => new Promise<TripWorkspace>(() => undefined),
+      recoverConnection: async () => {
+        recoverCalls += 1;
+        return true;
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    // Start hung read-only selectTrip (do not await)
+    void syncCtx.selectTrip(trip.id);
+
+    vi.useFakeTimers();
+    try {
+      const retryPromise = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retryPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(recoverCalls).toBe(1);
+  });
+
+  it('does not report manualSyncFeedback updated when active trip workspace read returns cache or fails', async () => {
+    const { trip, workspace } = makeTripFixture('trip_ws_unconfirmed');
+    let wsCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => {
+        wsCalls += 1;
+        if (wsCalls === 1) {
+          return workspace;
+        }
+        return { ...workspace, fromCache: true };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+
+    expect(syncCtx.manualSyncFeedback).toBe('failed');
+  });
+
+  it('surfaces failed feedback when user-triggered syncNow fails with queued edits', async () => {
+    const { trip, workspace } = makeTripFixture('trip_sync_now_fail');
+    const exp = makeExpense(trip.id, 'exp_q_fail', 'Queued Lunch');
+
+    const repo = createBaseMockRepo(workspace, {
+      commitOutboxMutationTransaction: async () => {
+        throw new Error('Network offline');
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: exp.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: exp,
+    });
+
+    await act(async () => {
+      await syncCtx.syncNow();
+    });
+
+    expect(syncCtx.manualSyncFeedback).toBe('failed');
+  });
+
+  it('bounds retryTripHydration with recoverConnection and restores workspaceError on hang', async () => {
+    const { workspace } = makeTripFixture('trip_retry_hyd_bound');
+    const createdTrip: TripSummary = {
+      ...workspace.trip,
+      id: 'trip_retry_hyd_new',
+      name: 'Retry Bounded Trip',
+    };
+    let recoverCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      createTrip: async () => ({
+        trip: createdTrip,
+        myMemberId: 'm_guest',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      }),
+      getTripWorkspace: () => new Promise<TripWorkspace>(() => undefined),
+      recoverConnection: async () => {
+        recoverCalls += 1;
+        return true;
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    vi.useFakeTimers();
+    try {
+      const createPromise = syncCtx.createTrip({
+        name: 'Retry Bounded Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Guest',
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await createPromise;
+      });
+      expect(syncCtx.workspaceError).not.toBeNull();
+
+      let retryResult = true;
+      const retryPromise = syncCtx.retryTripHydration().then((ok) => {
+        retryResult = ok;
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retryPromise;
+      });
+      expect(retryResult).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(recoverCalls).toBe(1);
+    expect(syncCtx.workspaceError).not.toBeNull();
+    expect((syncCtx.workspaceError as { code?: string } | null)?.code).toBe('NETWORK_ERROR');
+  });
 });
