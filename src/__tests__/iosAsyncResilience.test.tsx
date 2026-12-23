@@ -361,4 +361,157 @@ describe('iOS async resilience (Group A)', () => {
     expect(patchedMember?.isLocked).toBe(true);
     expect(patchedMember?.protectionMode).toBe('pin');
   });
+
+  it('does not block guest join hydration when optional setDisplayName auto-seed hangs', async () => {
+    const { trip, workspace } = makeTripFixture('trip_seed_hang');
+    const setDisplayNameSpy = vi.fn(() => new Promise<void>(() => undefined));
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listJoinedTrips: async () => [],
+      setDisplayName: setDisplayNameSpy,
+      previewInvite: async () => ({
+        tripId: trip.id,
+        tripName: trip.name,
+        baseCurrency: trip.baseCurrency,
+        isSettled: false,
+        members: [],
+      }),
+      joinTrip: async () => ({
+        tripId: trip.id,
+        memberId: 'm_guest',
+        tripName: trip.name,
+      }),
+      getTripWorkspace: async () => workspace,
+    });
+
+    let syncCtx!: SyncContextValue;
+    window.history.replaceState(null, '', `/#/t/${trip.id}?k=secret123`);
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.pendingInvite?.preview?.tripId).toBe(trip.id));
+
+    let joined: Awaited<ReturnType<SyncContextValue['acceptInvite']>> | undefined;
+    await act(async () => {
+      joined = await syncCtx.acceptInvite({ newNickname: 'Lukáš' });
+    });
+
+    expect(setDisplayNameSpy).toHaveBeenCalledWith('Lukáš', { onlyIfBlank: true });
+    expect(joined?.hydrated).toBe(true);
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(trip.id);
+    expect(syncCtx.pendingInvite).toBeNull();
+  });
+
+  it('times out hung invite hydration into hydrate-failed and drops late resolutions', async () => {
+    const { trip, workspace } = makeTripFixture('trip_hydrate_timeout');
+    let resolveLateWs!: (ws: TripWorkspace) => void;
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listJoinedTrips: async () => [],
+      previewInvite: async () => ({
+        tripId: trip.id,
+        tripName: trip.name,
+        baseCurrency: trip.baseCurrency,
+        isSettled: false,
+        members: [],
+      }),
+      joinTrip: async () => ({
+        tripId: trip.id,
+        memberId: 'm_guest',
+        tripName: trip.name,
+      }),
+      getTripWorkspace: () =>
+        new Promise<TripWorkspace>((resolve) => {
+          resolveLateWs = resolve;
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    window.history.replaceState(null, '', `/#/t/${trip.id}?k=secret123`);
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.pendingInvite?.preview?.tripId).toBe(trip.id));
+
+    vi.useFakeTimers();
+    let joined: Awaited<ReturnType<SyncContextValue['acceptInvite']>> | undefined;
+    const acceptPromise = syncCtx.acceptInvite({ newNickname: 'Jana' }).then((res) => {
+      joined = res;
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await acceptPromise;
+    });
+    vi.useRealTimers();
+
+    expect(joined?.hydrated).toBe(false);
+    expect(syncCtx.pendingInvite?.phase).toBe('hydrate-failed');
+
+    // Late resolution must NOT hijack UI out of hydrate-failed
+    await act(async () => {
+      resolveLateWs(workspace);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(syncCtx.pendingInvite?.phase).toBe('hydrate-failed');
+    expect(syncCtx.activeWorkspace).toBeNull();
+  });
+
+  it('rejects empty fromCache workspace during invite hydration into hydrate-failed', async () => {
+    const { trip, workspace } = makeTripFixture('trip_empty_cache');
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listJoinedTrips: async () => [],
+      previewInvite: async () => ({
+        tripId: trip.id,
+        tripName: trip.name,
+        baseCurrency: trip.baseCurrency,
+        isSettled: false,
+        members: [],
+      }),
+      joinTrip: async () => ({
+        tripId: trip.id,
+        memberId: 'm_guest',
+        tripName: trip.name,
+      }),
+      getTripWorkspace: async () => ({
+        ...workspace,
+        members: [],
+        allMembers: [],
+        fromCache: true,
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    window.history.replaceState(null, '', `/#/t/${trip.id}?k=secret123`);
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.pendingInvite?.preview?.tripId).toBe(trip.id));
+
+    let joined: Awaited<ReturnType<SyncContextValue['acceptInvite']>> | undefined;
+    await act(async () => {
+      joined = await syncCtx.acceptInvite({ newNickname: 'Peter' });
+    });
+
+    expect(joined?.hydrated).toBe(false);
+    expect(syncCtx.pendingInvite?.phase).toBe('hydrate-failed');
+    expect(syncCtx.activeWorkspace).toBeNull();
+  });
 });

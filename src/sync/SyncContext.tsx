@@ -277,6 +277,7 @@ export const POST_SAVE_DRAIN_TIMEOUT_MS = 12_000;
 export const TRIP_SCOPED_REFRESH_TIMEOUT_MS = 12_000;
 export const POST_MUTATION_REFRESH_TIMEOUT_MS = 12_000;
 export const POST_PIN_REFRESH_TIMEOUT_MS = 5_000;
+export const INVITE_HYDRATE_TIMEOUT_MS = 12_000;
 export const INBOX_IDB_TIMEOUT_MS = 4_000;
 export const GUEST_HOME_ENTERED_SESSION_KEY = 'rm_guest_home_entered_v1';
 
@@ -1403,6 +1404,7 @@ export function SyncProvider({
   const tripsGenRef = useRef<number>(0);
   const lastCommittedTripsGenRef = useRef<number>(0);
   const routeSeqRef = useRef<number>(0);
+  const hydrateAttemptSeqRef = useRef<number>(0);
   const previewRefreshSeqRef = useRef<number>(0);
   const wipeSeqRef = useRef<number>(0);
   const authEpochRef = useRef<number>(0);
@@ -4284,16 +4286,41 @@ export function SyncProvider({
 
   const hydrateJoinedTrip = useCallback(
     async (tripId: string, wipeSeq: number, routeSeq: number): Promise<boolean> => {
-      const [ws, tripOutbox] = await Promise.all([
-        repository.getTripWorkspace(tripId),
-        safeGetOutboxMutationsForTrip(tripId),
-      ]);
+      const hydrateAttemptSeq = ++hydrateAttemptSeqRef.current;
+      let ws: TripWorkspace;
+      let tripOutbox: OutboxMutation[];
+      try {
+        [ws, tripOutbox] = await withTimeout(
+          Promise.all([
+            repository.getTripWorkspace(tripId),
+            withTimeout(
+              safeGetOutboxMutationsForTrip(tripId),
+              INBOX_IDB_TIMEOUT_MS,
+              'Outbox read timed out',
+            ).catch((): OutboxMutation[] => []),
+          ]),
+          INVITE_HYDRATE_TIMEOUT_MS,
+          'Trip workspace hydration timed out',
+        );
+      } catch (err: unknown) {
+        if (hydrateAttemptSeq === hydrateAttemptSeqRef.current) {
+          hydrateAttemptSeqRef.current += 1;
+        }
+        throw err;
+      }
       if (
         !isMountedRef.current ||
         wipeSeq !== wipeSeqRef.current ||
-        routeSeq !== routeSeqRef.current
+        routeSeq !== routeSeqRef.current ||
+        hydrateAttemptSeq !== hydrateAttemptSeqRef.current
       ) {
         return false;
+      }
+      // Reject incomplete empty cached snapshots after network recovery so a joined trip
+      // never renders with zero members.
+      if (ws.fromCache && ws.members.length === 0) {
+        hydrateAttemptSeqRef.current += 1;
+        throw new SyncEngineError('NETWORK_ERROR', 'Cached trip workspace is incomplete');
       }
       // Consume pendingExpenseDeepLink ONLY after workspace hydration succeeds
       const resumedExpense = consumePendingExpenseDeepLink(tripId);
@@ -4306,15 +4333,19 @@ export function SyncProvider({
       setOutboxByTrip((prev) => ({ ...prev, [tripId]: tripOutbox }));
       activeTripIdRef.current = tripId;
       setActiveTripId(tripId);
+      lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
       activeWorkspaceRef.current = ws;
       setActiveWorkspace(ws);
       setFocusedExpenseId(resumedExpense);
       setBrowserTripHash(tripId, resumedExpense);
+      if (!ws.fromCache) {
+        updateLastSyncTimestamp();
+      }
       // Background overview/account refresh never fails or blocks a completed join
       void refreshStateForTripIds(tripId).catch(() => undefined);
       return true;
     },
-    [dismissDeniedDeepLink, refreshStateForTripIds, repository],
+    [dismissDeniedDeepLink, refreshStateForTripIds, repository, updateLastSyncTimestamp],
   );
 
   const retryInviteHydration = useCallback(async (): Promise<boolean> => {
@@ -4413,19 +4444,48 @@ export function SyncProvider({
           );
 
           // Auto-seed global displayName ONLY from self-typed newNickname when current displayName is blank
-          // (enforced transactionally on the server via `{ onlyIfBlank: true }` so cold links cannot overwrite an existing name)
+          // (enforced transactionally on the server via `{ onlyIfBlank: true }`). Run non-blocking so a
+          // stalled Firestore transaction never keeps InviteJoinView spinning after joinTrip succeeds.
           const selfTypedNickname = input.newNickname?.trim() ?? '';
           if (selfTypedNickname && !accountRef.current.displayName.trim()) {
-            try {
-              await repository.setDisplayName(selfTypedNickname, { onlyIfBlank: true });
-              if (isMountedRef.current && wipeSeq === wipeSeqRef.current) {
+            const authEpochAtSeed = authEpochRef.current;
+            const joinedUid = repository.getCurrentUid() || accountRef.current.uid;
+            void (async () => {
+              if (
+                !isMountedRef.current ||
+                wipeSeq !== wipeSeqRef.current ||
+                authEpochAtSeed !== authEpochRef.current ||
+                isNoSessionNow() ||
+                (joinedUid &&
+                  (repository.getCurrentUid() || accountRef.current.uid) !== joinedUid)
+              ) {
+                return;
+              }
+              try {
+                await repository.setDisplayName(selfTypedNickname, { onlyIfBlank: true });
+                if (
+                  !isMountedRef.current ||
+                  wipeSeq !== wipeSeqRef.current ||
+                  authEpochAtSeed !== authEpochRef.current ||
+                  isNoSessionNow() ||
+                  (joinedUid &&
+                    (repository.getCurrentUid() || accountRef.current.uid) !== joinedUid)
+                ) {
+                  return;
+                }
+                if (!accountRef.current.displayName.trim()) {
+                  accountRef.current = {
+                    ...accountRef.current,
+                    displayName: selfTypedNickname,
+                  };
+                }
                 setAccount((prev) =>
                   prev.displayName.trim() ? prev : { ...prev, displayName: selfTypedNickname },
                 );
+              } catch {
+                // Optional displayName auto-seed must never block or fail trip entry
               }
-            } catch {
-              // Optional displayName auto-seed must never block or fail trip entry
-            }
+            })();
           }
 
           if (
@@ -4468,6 +4528,7 @@ export function SyncProvider({
     },
     [
       hydrateJoinedTrip,
+      isNoSessionNow,
       leaveGuestHome,
       pendingInvite,
       repository,
