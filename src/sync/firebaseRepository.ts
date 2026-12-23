@@ -30,8 +30,10 @@ import {
   collection,
   connectFirestoreEmulator,
   deleteDoc,
+  disableNetwork,
   doc,
   documentId,
+  enableNetwork,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -848,16 +850,49 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     }
   }
 
+  const DISPLAY_NAME_LOOKUP_TIMEOUT_MS = 3_500;
+  const NETWORK_RECOVERY_TIMEOUT_MS = 5_000;
+
+  function withLocalTimeout<T>(
+    promise: Promise<T>,
+    timeoutMs: number,
+    timeoutMessage: string,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new SyncEngineError('NETWORK_ERROR', timeoutMessage));
+      }, timeoutMs);
+      promise.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err: unknown) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
   async function readDisplayNameBestEffort(uid: string, fallbackName = ''): Promise<string> {
     const cached =
       userProfileCache && userProfileCache.uid === uid
         ? userProfileCache.profile.displayName
         : '';
     try {
-      const profile = await getOrCreateUserProfileDoc(uid, fallbackName);
+      const profile = await withLocalTimeout(
+        getOrCreateUserProfileDoc(uid, fallbackName),
+        DISPLAY_NAME_LOOKUP_TIMEOUT_MS,
+        'User profile displayName lookup timed out',
+      );
       return profile.displayName;
     } catch {
-      // Preserve authoritative Firebase Auth identity even if Firestore users/{uid} read fails
+      // Clear any stalled in-flight profile promise so future retries do not rejoin a hung read
+      if (inFlightUserProfile?.uid === uid) {
+        inFlightUserProfile = null;
+      }
+      // Preserve authoritative Firebase Auth identity even if Firestore users/{uid} read fails or hangs
       return cached || fallbackName;
     }
   }
@@ -3667,6 +3702,26 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       await ensureAuthenticatedUser();
       await setDoc(doc(rt.db, 'trips', expense.tripId, 'expenses', expense.id), expense);
       tripLedgerCache.delete(expense.tripId);
+    },
+
+    async recoverConnection(): Promise<boolean> {
+      userProfileCache = null;
+      inFlightUserProfile = null;
+      tripLedgerCache.clear();
+      const rt = activeRuntime;
+      if (!rt) {
+        return true;
+      }
+      try {
+        await withLocalTimeout(
+          disableNetwork(rt.db).then(() => enableNetwork(rt.db)),
+          NETWORK_RECOVERY_TIMEOUT_MS,
+          'Firestore network recovery timed out',
+        );
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {

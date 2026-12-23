@@ -514,4 +514,62 @@ describe('iOS async resilience (Group A)', () => {
     expect(syncCtx.pendingInvite?.phase).toBe('hydrate-failed');
     expect(syncCtx.activeWorkspace).toBeNull();
   });
+
+  it('invokes repository.recoverConnection before retryBoot and retryInviteHydration', async () => {
+    const { trip, workspace } = makeTripFixture('trip_recover_retry');
+    const recoverSpy = vi.fn(async () => true);
+    let hydrateCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      recoverConnection: recoverSpy,
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listJoinedTrips: async () => [],
+      previewInvite: async () => ({
+        tripId: trip.id,
+        tripName: trip.name,
+        baseCurrency: trip.baseCurrency,
+        isSettled: false,
+        members: [],
+      }),
+      joinTrip: async () => ({
+        tripId: trip.id,
+        memberId: 'm_guest',
+        tripName: trip.name,
+      }),
+      getTripWorkspace: async () => {
+        hydrateCalls += 1;
+        if (hydrateCalls === 1) {
+          throw new Error('temporary stall');
+        }
+        return workspace;
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    window.history.replaceState(null, '', `/#/t/${trip.id}?k=secret123`);
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.pendingInvite?.preview?.tripId).toBe(trip.id));
+    await act(async () => {
+      await syncCtx.acceptInvite({ newNickname: 'Marek' });
+    });
+    expect(syncCtx.pendingInvite?.phase).toBe('hydrate-failed');
+
+    await act(async () => {
+      await syncCtx.retryInviteHydration();
+    });
+    expect(recoverSpy).toHaveBeenCalledTimes(1);
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(trip.id);
+
+    await act(async () => {
+      await syncCtx.retryBoot();
+    });
+    expect(recoverSpy).toHaveBeenCalledTimes(2);
+  });
 });

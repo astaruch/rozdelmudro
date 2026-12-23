@@ -2937,6 +2937,10 @@ export function SyncProvider({
         bootPhaseRef.current = 'booting';
         setBootPhase('booting');
       }
+      await repository.recoverConnection?.().catch(() => false);
+      if (!isMountedRef.current || isNoSessionNow()) {
+        return;
+      }
       await refreshStateForTripIds(undefined, {
         bypassLedgerCache: true,
         forceAdminCheck: true,
@@ -2965,7 +2969,7 @@ export function SyncProvider({
         inFlightRetryBootRef.current = null;
       }
     }
-  }, [isNoSessionNow, refreshStateForTripIds, updateLastSyncTimestamp]);
+  }, [isNoSessionNow, refreshStateForTripIds, repository, updateLastSyncTimestamp]);
 
   // Bound cold boot by BOOT_TIMEOUT_MS (~12s) so hung cloud/network boot transitions to Degraded Home
   useEffect(() => {
@@ -4361,6 +4365,14 @@ export function SyncProvider({
       prev ? { ...prev, phase: 'hydrating', hydrateError: null } : null,
     );
     try {
+      await repository.recoverConnection?.().catch(() => false);
+      if (
+        !isMountedRef.current ||
+        wipeSeq !== wipeSeqRef.current ||
+        routeSeq !== routeSeqRef.current
+      ) {
+        return false;
+      }
       return await hydrateJoinedTrip(joinedTripId, wipeSeq, routeSeq);
     } catch (hydrateErr: unknown) {
       if (
@@ -4375,7 +4387,7 @@ export function SyncProvider({
       );
       return false;
     }
-  }, [hydrateJoinedTrip, updateWipedSession]);
+  }, [hydrateJoinedTrip, repository, updateWipedSession]);
 
   const acceptInvite = useCallback(
     async (
