@@ -17,7 +17,7 @@ jobs:
   unit-and-security:
     name: Security, Typecheck, Lint & Unit Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Checkout repository with full history for commit PII scan
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,7 +94,7 @@ jobs:
   e2e-tier-a:
     name: Playwright 6-Viewport Subpath & WCAG 2.2 AA Gate
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       VITE_BASE_PATH: /rozdelmudro/
       VITE_ENABLE_E2E_BRIDGE: 'true'
@@ -113,7 +113,19 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Install cached Chromium for fast 6-viewport sweep
+      - name: Restore cached Playwright Chromium binary
+        id: playwright-cache-chromium
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium system dependencies (cache hit)
+        if: steps.playwright-cache-chromium.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Install Chromium and system dependencies (cache miss)
+        if: steps.playwright-cache-chromium.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
 
       - name: Build production PWA bundle under /rozdelmudro/ subpath
@@ -126,7 +138,7 @@ jobs:
     name: Full Cross-Engine Matrix (Firefox FullHD/4K + WebKit)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       VITE_BASE_PATH: /rozdelmudro/
       VITE_ENABLE_E2E_BRIDGE: 'true'
@@ -145,7 +157,19 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Install Firefox and WebKit (Chromium already runs in e2e-tier-a)
+      - name: Restore cached Playwright Firefox and WebKit binaries
+        id: playwright-cache-ff-wk
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-ff-wk-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Firefox and WebKit system dependencies (cache hit)
+        if: steps.playwright-cache-ff-wk.outputs.cache-hit == 'true'
+        run: npx playwright install-deps firefox webkit
+
+      - name: Install Firefox and WebKit and system dependencies (cache miss)
+        if: steps.playwright-cache-ff-wk.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps firefox webkit
 
       - name: Build production PWA bundle under /rozdelmudro/ subpath
