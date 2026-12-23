@@ -33,10 +33,34 @@ const MAX_STAGE_ENTRIES = 12;
 const SAFE_ERROR_CODE_REGEX = /^[A-Z0-9_/-]{1,40}$/i;
 
 const stageBuffer: SyncStageRecord[] = [];
-const pendingStages = new Map<SyncDiagnosticStage, number>();
+const pendingStages = new Map<
+  SyncDiagnosticStage,
+  { count: number; earliestStartedAtMs: number }
+>();
 
 export function markSyncStagePending(stage: SyncDiagnosticStage): void {
-  pendingStages.set(stage, Date.now());
+  const existing = pendingStages.get(stage);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  pendingStages.set(stage, { count: 1, earliestStartedAtMs: Date.now() });
+}
+
+/**
+ * Decrements the pending ref-count for `stage` without appending a completed record
+ * (used when routine fast cache-hit calls should not crowd out diagnostic history).
+ */
+export function clearSyncStagePending(stage: SyncDiagnosticStage): void {
+  const existing = pendingStages.get(stage);
+  if (!existing) {
+    return;
+  }
+  if (existing.count <= 1) {
+    pendingStages.delete(stage);
+  } else {
+    existing.count -= 1;
+  }
 }
 
 export function sanitizeDiagnosticErrorCode(rawCode: unknown): string | undefined {
@@ -74,7 +98,7 @@ export function recordSyncStage(
   durationMs: number,
   rawErrorCode?: unknown,
 ): void {
-  pendingStages.delete(stage);
+  clearSyncStagePending(stage);
   const safeDuration = Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 0;
   const errorCode = sanitizeDiagnosticErrorCode(rawErrorCode);
   const entry: SyncStageRecord = {
@@ -101,8 +125,8 @@ export function getSyncDiagnosticLines(): string[] {
   );
   const now = Date.now();
   const inFlight: string[] = [];
-  for (const [stage, startedAtMs] of pendingStages.entries()) {
-    const elapsed = Math.max(0, Math.round(now - startedAtMs));
+  for (const [stage, entry] of pendingStages.entries()) {
+    const elapsed = Math.max(0, Math.round(now - entry.earliestStartedAtMs));
     inFlight.push(`${stage}:pending(${elapsed}ms)`);
   }
   return [...completed, ...inFlight];

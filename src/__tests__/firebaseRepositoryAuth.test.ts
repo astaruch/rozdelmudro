@@ -983,10 +983,24 @@ describe('firebaseRepository auth resilience', () => {
       );
       const c1 = repo.recoverConnection?.();
       const c2 = repo.recoverConnection?.();
+      await Promise.resolve();
+      await Promise.resolve();
       releaseDisable();
       expect(await Promise.all([c1, c2])).toEqual([true, true]);
       expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
       expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // synchronous throw in disableNetwork never wedges inFlightRecoverPromise for later retries
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(() => {
+        throw new Error('sync disable throw');
+      });
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+      // Subsequent call starts fresh rather than reusing a stuck settled promise
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(2);
 
       // recoverConnection returns false if disableNetwork itself hangs past 5s
       firebaseMocks.disableNetwork.mockClear();

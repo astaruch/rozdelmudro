@@ -127,6 +127,7 @@ import {
 import {
   classifyDiagnosticOutcome,
   clearSyncStageDiagnostics,
+  clearSyncStagePending,
   extractSafeDiagnosticErrorCode,
   markSyncStagePending,
   recordSyncStage,
@@ -803,7 +804,12 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     uid: string;
     promise: Promise<UserProfile>;
   } | null = null;
-  let inFlightRecoverPromise: Promise<boolean> | null = null;
+  let inFlightRecoverPromise: {
+    rt: FirebaseRuntime;
+    wipeEpoch: number;
+    promise: Promise<boolean>;
+  } | null = null;
+  let authReadyRecordedRuntime: FirebaseRuntime | null = null;
 
   const MAX_TRIP_LEDGER_CACHE_ENTRIES = 100;
   const TRIP_LEDGER_CACHE_TTL_MS = 5 * 60_000;
@@ -1029,7 +1035,15 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       markSyncStagePending('auth_ready');
       try {
         await rt.auth.authStateReady();
-        recordSyncStage('auth_ready', 'ok', Date.now() - authReadyStart);
+        const elapsedMs = Date.now() - authReadyStart;
+        // Record auth_ready on first resolution per runtime or when unusually slow (>= 500ms)
+        // so routine call sites never crowd useful boot/sync diagnostics out of the 12-entry buffer.
+        if (authReadyRecordedRuntime !== rt || elapsedMs >= 500) {
+          authReadyRecordedRuntime = rt;
+          recordSyncStage('auth_ready', 'ok', elapsedMs);
+        } else {
+          clearSyncStagePending('auth_ready');
+        }
       } catch (err: unknown) {
         recordSyncStage(
           'auth_ready',
@@ -1773,6 +1787,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       userProfileCache = null;
       inFlightUserProfile = null;
       inFlightRecoverPromise = null;
+      authReadyRecordedRuntime = null;
       tripLedgerCache.clear();
       clearSyncStageDiagnostics();
 
@@ -3737,27 +3752,54 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       tripLedgerCache.clear();
       const rt = activeRuntime;
       if (!rt) {
+        inFlightRecoverPromise = null;
         return true;
       }
-      if (inFlightRecoverPromise) {
-        return inFlightRecoverPromise;
+      const wipeEpochAtStart = externalWipeEpoch;
+      if (
+        inFlightRecoverPromise &&
+        inFlightRecoverPromise.rt === rt &&
+        inFlightRecoverPromise.wipeEpoch === wipeEpochAtStart
+      ) {
+        return inFlightRecoverPromise.promise;
       }
       const recoverStart = Date.now();
-      let recoverPromise: Promise<boolean> | null = null;
-      recoverPromise = (async (): Promise<boolean> => {
+      const entry: {
+        rt: FirebaseRuntime;
+        wipeEpoch: number;
+        promise: Promise<boolean>;
+      } = {
+        rt,
+        wipeEpoch: wipeEpochAtStart,
+        promise: Promise.resolve(false),
+      };
+      entry.promise = (async (): Promise<boolean> => {
+        // Yield a microtask so `inFlightRecoverPromise` is always assigned before `finally` can run,
+        // even if `disableNetwork(rt.db)` throws synchronously.
+        await Promise.resolve();
+        if (activeRuntime !== rt || externalWipeEpoch !== wipeEpochAtStart) {
+          return false;
+        }
         try {
           await withLocalTimeout(
-            disableNetwork(rt.db)
+            Promise.resolve()
+              .then(() => disableNetwork(rt.db))
               .catch(() => undefined)
-              .then(() => (activeRuntime === rt ? enableNetwork(rt.db) : undefined)),
+              .then(() =>
+                activeRuntime === rt && externalWipeEpoch === wipeEpochAtStart
+                  ? enableNetwork(rt.db)
+                  : undefined,
+              ),
             NETWORK_RECOVERY_TIMEOUT_MS,
             'Firestore network recovery timed out',
           );
           recordSyncStage('network_recover', 'ok', Date.now() - recoverStart);
           return true;
         } catch (err: unknown) {
-          if (activeRuntime === rt) {
-            void enableNetwork(rt.db).catch(() => undefined);
+          if (activeRuntime === rt && externalWipeEpoch === wipeEpochAtStart) {
+            void Promise.resolve()
+              .then(() => enableNetwork(rt.db))
+              .catch(() => undefined);
           }
           recordSyncStage(
             'network_recover',
@@ -3767,13 +3809,13 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
           );
           return false;
         } finally {
-          if (inFlightRecoverPromise === recoverPromise) {
+          if (inFlightRecoverPromise === entry) {
             inFlightRecoverPromise = null;
           }
         }
       })();
-      inFlightRecoverPromise = recoverPromise;
-      return recoverPromise;
+      inFlightRecoverPromise = entry;
+      return entry.promise;
     },
 
     async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {
@@ -3882,6 +3924,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       userProfileCache = null;
       inFlightUserProfile = null;
       inFlightRecoverPromise = null;
+      authReadyRecordedRuntime = null;
       tripLedgerCache.clear();
       clearSyncStageDiagnostics();
       await closeLocalRepositoryDb();

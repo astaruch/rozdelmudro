@@ -13,7 +13,9 @@ import { SyncProvider, useSync, type SyncContextValue } from '../sync/SyncContex
 import {
   clearSyncStageDiagnostics,
   formatSyncDiagnosticsSummary,
+  getSyncDiagnosticLines,
   getSyncStageDiagnostics,
+  markSyncStagePending,
   recordSyncStage,
 } from '../sync/syncDiagnostics';
 import { SyncEngineError, type TripRepository, type TripWorkspace } from '../sync/types';
@@ -2747,5 +2749,16 @@ describe('iOS async resilience (Group A)', () => {
       vi.useRealTimers();
     }
     expect(getSyncStageDiagnostics().some((s) => s.stage === 'boot_timeout')).toBe(true);
+  });
+
+  it('ref-counts overlapping pending diagnostic stages so a fast finish never hides a hung sibling', () => {
+    clearSyncStageDiagnostics();
+    markSyncStagePending('trips_read');
+    markSyncStagePending('trips_read');
+    recordSyncStage('trips_read', 'ok', 25);
+    // One overlapping trips_read is still pending
+    expect(getSyncDiagnosticLines().some((l) => l.startsWith('trips_read:pending('))).toBe(true);
+    recordSyncStage('trips_read', 'timeout', 12000);
+    expect(getSyncDiagnosticLines().some((l) => l.startsWith('trips_read:pending('))).toBe(false);
   });
 });
