@@ -3199,4 +3199,174 @@ describe('iOS async resilience (Group A)', () => {
     expect(syncCtx.activeWorkspace?.trip.id).toBe(trip.id);
     expect(syncCtx.manualSyncFeedback).not.toBe('failed');
   });
+
+  it('bounds first-open selectTrip at 12s to surface retryable workspaceError, and handles createTrip account-failure without endless loading', async () => {
+    const { trip, workspace } = makeTripFixture('trip_b1_first_open');
+    const createdTrip: TripSummary = {
+      ...workspace.trip,
+      id: 'trip_p2_acct_fail',
+      name: 'Account Fail Trip',
+    };
+    let failAccount = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      getAccountStatus: async () => {
+        if (failAccount) {
+          throw new Error('Transient account lookup error');
+        }
+        return {
+          uid: 'uid_guest',
+          isAnonymous: true,
+          linkedProvider: null,
+          displayName: 'Guest',
+          email: null,
+        };
+      },
+      getTripWorkspace: () => new Promise<TripWorkspace>(() => undefined),
+      createTrip: async () => ({
+        trip: createdTrip,
+        myMemberId: 'm_guest',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    // 1. First-open selectTrip with hung getTripWorkspace must time out at 12s into failed hydration
+    vi.useFakeTimers();
+    try {
+      const openPromise = syncCtx.selectTrip(trip.id);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await openPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(syncCtx.tripHydration).toBe('failed');
+    expect(syncCtx.workspaceError).not.toBeNull();
+
+    // 2. createTrip when post-create account lookup fails must NOT leave endless loading
+    failAccount = true;
+    await act(async () => {
+      await syncCtx.createTrip({
+        name: 'Account Fail Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Guest',
+      });
+    });
+    expect(syncCtx.activeTripId).toBe('trip_p2_acct_fail');
+    expect(syncCtx.tripHydration).toBe('failed');
+    expect(syncCtx.workspaceError).not.toBeNull();
+  });
+
+  it('resets lastSyncLabel and rm_last_sync_hhmm on explicit signInEmailAccount UID switch and resolves offline conflicts without waiting on network', async () => {
+    const { trip, workspace } = makeTripFixture('trip_p2_signin_reset');
+    let currentUid = 'uid_anon_old';
+    let cacheAfterSignIn = false;
+    let wsCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      getCurrentUid: () => currentUid,
+      getAccountStatus: async () => ({
+        uid: currentUid,
+        isAnonymous: currentUid === 'uid_anon_old',
+        linkedProvider: currentUid === 'uid_anon_old' ? null : 'email',
+        displayName: 'User',
+        email: currentUid === 'uid_anon_old' ? null : 'user@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: workspace.trip,
+            members: workspace.members,
+            allMembers: workspace.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: cacheAfterSignIn ? 'cache' : 'server',
+      }),
+      getTripWorkspace: async () => {
+        wsCalls += 1;
+        return workspace;
+      },
+      signInEmailAccount: async () => {
+        currentUid = 'uid_email_new';
+        cacheAfterSignIn = true;
+        return {
+          uid: currentUid,
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: 'Signed In',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.lastSyncLabel).not.toBe('—'));
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).not.toBeNull();
+
+    // Explicit sign-in switching UID when post-signin trips read is cached must NOT keep old account's timestamp
+    await act(async () => {
+      await syncCtx.signInEmailAccount('user@example.com', 'SecurePass123456!');
+    });
+    expect(syncCtx.account.uid).toBe('uid_email_new');
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+
+    // Offline conflict resolution must update outbox immediately without calling getTripWorkspace
+    const serverV2: Expense = {
+      ...makeExpense(trip.id, 'exp_conf_off', 'Server Rev2'),
+      revision: 2,
+    };
+    const mineV1: Expense = {
+      ...makeExpense(trip.id, 'exp_conf_off', 'Mine Offline'),
+      revision: 1,
+    };
+    await storage.enqueueOutboxMutation({
+      opId: 'op_conf_offline',
+      tripId: trip.id,
+      expenseId: 'exp_conf_off',
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: mineV1,
+      proposedExpense: mineV1,
+    });
+    await storage.markOutboxConflict('op_conf_offline', serverV2);
+
+    const onLineSpy = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+    const wsBeforeOfflineResolve = wsCalls;
+    try {
+      await act(async () => {
+        await syncCtx.resolveConflict('op_conf_offline', 'keep-mine');
+      });
+    } finally {
+      onLineSpy.mockRestore();
+    }
+    expect(wsCalls).toBe(wsBeforeOfflineResolve);
+    expect(syncCtx.conflicts.length).toBe(0);
+  });
 });

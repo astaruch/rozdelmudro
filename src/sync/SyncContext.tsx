@@ -2369,7 +2369,10 @@ export function SyncProvider({
         if (authEpoch === effectiveAuthEpoch || uidChanged) {
           markAccountStatusResolved();
           if (tripsOutcome.ok && !preserveServerTripsOverCache) {
-            if (tripsGen > lastCommittedTripsGenRef.current) {
+            if (
+              tripsGen > lastCommittedTripsGenRef.current &&
+              (seq === refreshSeqRef.current || rawTripsRef.current.length === 0)
+            ) {
               lastCommittedTripsGenRef.current = tripsGen;
               const nextRead = { uid: nextAccount.uid, source: tripsOutcome.source };
               rawTripsRef.current = nextTrips;
@@ -2506,10 +2509,14 @@ export function SyncProvider({
           try {
             const refreshedTargetInTripsPass =
               tripsOutcome.ok && nextTrips.some((t) => t.trip.id === effectiveTargetTripId);
-            const fetchedWs = await repository.getTripWorkspace(effectiveTargetTripId, {
-              bypassLedgerCache:
-                Boolean(refreshOptions?.bypassLedgerCache) && !refreshedTargetInTripsPass,
-            });
+            const fetchedWs = await withTimeout(
+              repository.getTripWorkspace(effectiveTargetTripId, {
+                bypassLedgerCache:
+                  Boolean(refreshOptions?.bypassLedgerCache) && !refreshedTargetInTripsPass,
+              }),
+              POST_MUTATION_REFRESH_TIMEOUT_MS,
+              'Trip workspace load timed out',
+            );
             workspaceStatus = fetchedWs.fromCache ? 'cache' : 'server';
             if (
               fetchedWs.fromCache &&
@@ -2648,11 +2655,6 @@ export function SyncProvider({
         setMyTripRequests((prev) =>
           prev.length === 0 && nextMyRequests.length === 0 ? prev : nextMyRequests,
         );
-        if (!preserveServerTripsOverCache && tripsGen >= lastCommittedTripsGenRef.current) {
-          lastCommittedTripsGenRef.current = tripsGen;
-          rawTripsRef.current = nextTrips;
-          setRawTrips((prev) => (prev.length === 0 && nextTrips.length === 0 ? prev : nextTrips));
-        }
         if (
           pendingAnonymousTransferRef.current === null &&
           !authTransitionInFlightRef.current &&
@@ -2965,16 +2967,17 @@ export function SyncProvider({
       targetTripId?: string | null;
       scope: 'trip' | 'full';
       timeoutMs?: number;
-    }): Promise<{ timedOut: boolean }> => {
+      drainedOnline?: boolean;
+    }): Promise<{ timedOut: boolean; superseded: boolean }> => {
       if (isNoSessionNow()) {
-        return { timedOut: false };
+        return { timedOut: false, superseded: false };
       }
       const effectiveTimeoutMs = options.timeoutMs ?? POST_MUTATION_REFRESH_TIMEOUT_MS;
       const refreshStart = Date.now();
       try {
         if (options.scope === 'trip' && options.tripId && !isDemoTripId(options.tripId)) {
           const tripRefreshOutcome = await refreshTripScopedAfterSave(options.tripId, {
-            drainedOnline: true,
+            drainedOnline: options.drainedOnline ?? true,
             timeoutMs: effectiveTimeoutMs,
           });
           if (tripRefreshOutcome.status !== 'skipped') {
@@ -2985,7 +2988,10 @@ export function SyncProvider({
               tripRefreshOutcome.errorCode,
             );
           }
-          return { timedOut: tripRefreshOutcome.status === 'timeout' };
+          return {
+            timedOut: tripRefreshOutcome.status === 'timeout',
+            superseded: tripRefreshOutcome.status === 'skipped',
+          };
         }
         const fullRefreshOutcome = await withTimeout(
           refreshStateForTripIds(options.targetTripId),
@@ -2993,7 +2999,7 @@ export function SyncProvider({
           'Post-mutation refresh timed out',
         );
         if (!fullRefreshOutcome.committed) {
-          return { timedOut: false };
+          return { timedOut: false, superseded: true };
         }
         const fullOutcome =
           fullRefreshOutcome.tripsSource === 'error' ||
@@ -3009,7 +3015,7 @@ export function SyncProvider({
           Date.now() - refreshStart,
           fullRefreshOutcome.workspaceErrorCode,
         );
-        return { timedOut: false };
+        return { timedOut: false, superseded: false };
       } catch (err: unknown) {
         const outcome = classifyDiagnosticOutcome(err);
         recordSyncStage(
@@ -3019,7 +3025,7 @@ export function SyncProvider({
           extractSafeDiagnosticErrorCode(err),
         );
         // Non-fatal: the authoritative write already succeeded on the server
-        return { timedOut: outcome === 'timeout' };
+        return { timedOut: outcome === 'timeout', superseded: false };
       }
     },
     [isNoSessionNow, refreshStateForTripIds, refreshTripScopedAfterSave],
@@ -3801,12 +3807,16 @@ export function SyncProvider({
       setWorkspaceError(null);
       const routeWipeSeq = wipeSeqRef.current;
       try {
-        const ws = await repository.getTripWorkspace(effectiveRoute.tripId);
+        const ws = await withTimeout(
+          repository.getTripWorkspace(effectiveRoute.tripId),
+          POST_MUTATION_REFRESH_TIMEOUT_MS,
+          'Trip workspace load timed out',
+        );
+        if (!isMountedRef.current || seq !== routeSeqRef.current || routeWipeSeq !== wipeSeqRef.current) return;
+        await commitTripOutboxRead(effectiveRoute.tripId, routeWipeSeq, authEpochRef.current);
         if (!isMountedRef.current || seq !== routeSeqRef.current || routeWipeSeq !== wipeSeqRef.current) return;
         const pendingId =
           consumePendingExpenseDeepLink(effectiveRoute.tripId) ?? effectiveRoute.expenseId;
-        await commitTripOutboxRead(effectiveRoute.tripId, routeWipeSeq, authEpochRef.current);
-        if (!isMountedRef.current || seq !== routeSeqRef.current || routeWipeSeq !== wipeSeqRef.current) return;
         activeTripIdRef.current = effectiveRoute.tripId;
         setActiveTripId(effectiveRoute.tripId);
         activeWorkspaceRef.current = ws;
@@ -3881,11 +3891,15 @@ export function SyncProvider({
       setWorkspaceError(null);
       const routeWipeSeq = wipeSeqRef.current;
       try {
-        const ws = await repository.getTripWorkspace(effectiveRoute.tripId);
+        const ws = await withTimeout(
+          repository.getTripWorkspace(effectiveRoute.tripId),
+          POST_MUTATION_REFRESH_TIMEOUT_MS,
+          'Trip workspace load timed out',
+        );
         if (!isMountedRef.current || seq !== routeSeqRef.current || routeWipeSeq !== wipeSeqRef.current) return;
-        const resumedExpenseId = consumePendingExpenseDeepLink(effectiveRoute.tripId);
         await commitTripOutboxRead(effectiveRoute.tripId, routeWipeSeq, authEpochRef.current);
         if (!isMountedRef.current || seq !== routeSeqRef.current || routeWipeSeq !== wipeSeqRef.current) return;
+        const resumedExpenseId = consumePendingExpenseDeepLink(effectiveRoute.tripId);
         activeTripIdRef.current = effectiveRoute.tripId;
         setActiveTripId(effectiveRoute.tripId);
         activeWorkspaceRef.current = ws;
@@ -4601,7 +4615,45 @@ export function SyncProvider({
         activeWorkspaceRef.current = null;
         setActiveWorkspace(null);
       }
-      await trackAsyncOp(() => refreshStateForTripIds(tripId), { kind: 'read' });
+      const selectRouteSeq = routeSeqRef.current;
+      const selectWipeSeq = wipeSeqRef.current;
+      await trackAsyncOp(
+        async () => {
+          try {
+            const outcome = await withTimeout(
+              refreshStateForTripIds(tripId),
+              POST_MUTATION_REFRESH_TIMEOUT_MS,
+              'Trip workspace load timed out',
+            );
+            if (
+              tripId &&
+              outcome.committed &&
+              isMountedRef.current &&
+              selectRouteSeq === routeSeqRef.current &&
+              selectWipeSeq === wipeSeqRef.current &&
+              activeTripIdRef.current === tripId &&
+              activeWorkspaceRef.current?.trip.id !== tripId
+            ) {
+              setWorkspaceError(
+                (prev: unknown) =>
+                  prev ?? new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'),
+              );
+            }
+          } catch (err: unknown) {
+            if (
+              tripId &&
+              isMountedRef.current &&
+              selectRouteSeq === routeSeqRef.current &&
+              selectWipeSeq === wipeSeqRef.current &&
+              activeTripIdRef.current === tripId &&
+              activeWorkspaceRef.current?.trip.id !== tripId
+            ) {
+              setWorkspaceError((prev: unknown) => prev ?? err);
+            }
+          }
+        },
+        { kind: 'read' },
+      );
     },
     [account.uid, dismissDeniedDeepLink, isNoSessionNow, refreshStateForTripIds, trackAsyncOp],
   );
@@ -4755,7 +4807,7 @@ export function SyncProvider({
               targetTripId: outcome.result.trip.id,
             });
             if (
-              refreshRes.timedOut &&
+              !refreshRes.superseded &&
               isMountedRef.current &&
               activeTripIdRef.current === outcome.result.trip.id &&
               activeWorkspaceRef.current?.trip.id !== outcome.result.trip.id
@@ -4791,7 +4843,7 @@ export function SyncProvider({
           targetTripId: created.trip.id,
         });
         if (
-          refreshRes.timedOut &&
+          !refreshRes.superseded &&
           isMountedRef.current &&
           activeTripIdRef.current === created.trip.id &&
           activeWorkspaceRef.current?.trip.id !== created.trip.id
@@ -4838,7 +4890,7 @@ export function SyncProvider({
           targetTripId: created.trip.id,
         });
         if (
-          refreshRes.timedOut &&
+          !refreshRes.superseded &&
           isMountedRef.current &&
           activeTripIdRef.current === created.trip.id &&
           activeWorkspaceRef.current?.trip.id !== created.trip.id
@@ -6150,41 +6202,55 @@ export function SyncProvider({
     );
   }, []);
 
-  const resetAccountScopedStateForUidSwitch = useCallback((nextUid: string) => {
-    rawTripsRef.current = [];
-    setRawTrips([]);
-    myTripRequestsRef.current = [];
-    setMyTripRequests([]);
-    setAdminPendingRequests([]);
-    adminCheckUidRef.current = '';
-    setAdminCheckStatus('pending');
-    setSavedPaymentTemplate({});
-    const resetPrefs: NotificationPreferences = {
-      ...DEFAULT_NOTIFICATION_PREFERENCES,
-      mutedTripIds: [],
-    };
-    notificationPrefsRef.current = resetPrefs;
-    setNotificationPrefs(resetPrefs);
-    setPushEnabled(false);
-    const errRead = { uid: nextUid, source: 'error' as const };
-    tripsReadRef.current = errRead;
-    setTripsReadState(errRead);
-    if (!isDemoTripId(activeTripIdRef.current)) {
-      activeTripIdRef.current = null;
-      setActiveTripId(null);
-      activeWorkspaceRef.current = null;
-      setActiveWorkspace(null);
-      setWorkspaceError(null);
-      setFocusedExpenseId(null);
-      if (
-        !pendingInviteRef.current &&
-        typeof window !== 'undefined' &&
-        window.location.hash.startsWith('#/t/')
-      ) {
-        setBrowserTripHash(null);
+  const resetAccountScopedStateForUidSwitch = useCallback(
+    (nextUid: string) => {
+      clearLastSyncTimestamp();
+      lastManualSyncMsRef.current = 0;
+      try {
+        window.sessionStorage.removeItem(getManualSyncStorageKey());
+      } catch {
+        // Ignore sessionStorage access errors
       }
-    }
-  }, []);
+      clearOwnCommittedRecords();
+      inFlightPassiveTripRefreshRef.current.clear();
+      foregroundCoordinatorRef.current?.reset();
+      setStoredInboxPointers([]);
+      rawTripsRef.current = [];
+      setRawTrips([]);
+      myTripRequestsRef.current = [];
+      setMyTripRequests([]);
+      setAdminPendingRequests([]);
+      adminCheckUidRef.current = '';
+      setAdminCheckStatus('pending');
+      setSavedPaymentTemplate({});
+      const resetPrefs: NotificationPreferences = {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        mutedTripIds: [],
+      };
+      notificationPrefsRef.current = resetPrefs;
+      setNotificationPrefs(resetPrefs);
+      setPushEnabled(false);
+      const errRead = { uid: nextUid, source: 'error' as const };
+      tripsReadRef.current = errRead;
+      setTripsReadState(errRead);
+      if (!isDemoTripId(activeTripIdRef.current)) {
+        activeTripIdRef.current = null;
+        setActiveTripId(null);
+        activeWorkspaceRef.current = null;
+        setActiveWorkspace(null);
+        setWorkspaceError(null);
+        setFocusedExpenseId(null);
+        if (
+          !pendingInviteRef.current &&
+          typeof window !== 'undefined' &&
+          window.location.hash.startsWith('#/t/')
+        ) {
+          setBrowserTripHash(null);
+        }
+      }
+    },
+    [clearLastSyncTimestamp],
+  );
 
   const linkEmailAccount = useCallback(
     async (
@@ -6936,6 +7002,7 @@ export function SyncProvider({
         }
         const onlineNow =
           isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
+        let conflictDrainedOnline = onlineNow && !rebased;
         if (rebased && onlineNow) {
           const drainWipeSeq = wipeSeqRef.current;
           const drainAuthEpoch = authEpochRef.current;
@@ -6949,6 +7016,10 @@ export function SyncProvider({
               POST_SAVE_DRAIN_TIMEOUT_MS,
               'Conflict resolution drain timed out',
             );
+            conflictDrainedOnline =
+              drainReport.committedCount > 0 ||
+              drainReport.conflictCount > 0 ||
+              drainReport.errors.length === 0;
             if (
               isMountedRef.current &&
               drainWipeSeq === wipeSeqRef.current &&
@@ -6963,6 +7034,7 @@ export function SyncProvider({
               }
             }
           } catch (err: unknown) {
+            conflictDrainedOnline = false;
             if (classifyDiagnosticOutcome(err) === 'timeout') {
               void drainPromise
                 .then((lateReport) => {
@@ -6991,7 +7063,11 @@ export function SyncProvider({
         }
         const conflictTripId = rebased?.tripId ?? existingMut?.tripId;
         if (conflictTripId) {
-          await refreshAfterCommittedMutation({ scope: 'trip', tripId: conflictTripId });
+          await refreshAfterCommittedMutation({
+            scope: 'trip',
+            tripId: conflictTripId,
+            drainedOnline: conflictDrainedOnline,
+          });
         } else {
           await refreshAfterCommittedMutation({ scope: 'full' });
         }
@@ -7088,7 +7164,8 @@ export function SyncProvider({
         pendingAnonymousTransferRef.current = null;
         setPendingAnonymousTransfer(null);
         setManualSyncFeedback(null);
-        setLastSyncLabel('—');
+        lastManualSyncMsRef.current = 0;
+        clearLastSyncTimestamp();
         rawTripsRef.current = [];
         setRawTrips([]);
         myTripRequestsRef.current = [];
@@ -7319,7 +7396,8 @@ export function SyncProvider({
         pendingAnonymousTransferRef.current = null;
         setPendingAnonymousTransfer(null);
         setManualSyncFeedback(null);
-        setLastSyncLabel('—');
+        lastManualSyncMsRef.current = 0;
+        clearLastSyncTimestamp();
         rawTripsRef.current = [];
         setRawTrips([]);
         myTripRequestsRef.current = [];
