@@ -1533,6 +1533,7 @@ function AppShellContent() {
   const isTunneledChrome =
     activeScreenKind === 'landing' ||
     activeScreenKind === 'booting' ||
+    activeScreenKind === 'degraded' ||
     (activeScreenKind === 'invite' && !isInviteErrorOrHydrateFailed);
   const showSyncStatusBar =
     !isTunneledChrome || !isOnline || totalConflicts.length > 0 || totalQueuedCount > 0;

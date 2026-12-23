@@ -336,6 +336,7 @@ export interface UxLayerDictionary {
   manualSyncBtnLabel: string;
   manualSyncBtnAriaLabel: string;
   statusOnlineCompact: (hhmm: string) => string;
+  statusNotSyncedYet: string;
   manualSyncUpdatedAt: (hhmm: string) => string;
   manualSyncJustUpdated: string;
   passiveSyncUpdatedCue: string;
@@ -874,6 +875,7 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnoviť',
   manualSyncBtnAriaLabel: 'Obnoviť · skontrolovať nové zmeny',
   statusOnlineCompact: (hhmm) => `Synchronizované · ${hhmm}`,
+  statusNotSyncedYet: 'Zatiaľ nesynchronizované',
   manualSyncUpdatedAt: (hhmm) => `Aktualizované · ${hhmm}`,
   manualSyncJustUpdated: 'Práve aktualizované',
   passiveSyncUpdatedCue: 'Výlet bol aktualizovaný',
@@ -1457,6 +1459,7 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnovit',
   manualSyncBtnAriaLabel: 'Obnovit · zkontrolovat nové změny',
   statusOnlineCompact: (hhmm) => `Synchronizováno · ${hhmm}`,
+  statusNotSyncedYet: 'Zatím nesynchronizováno',
   manualSyncUpdatedAt: (hhmm) => `Aktualizováno · ${hhmm}`,
   manualSyncJustUpdated: 'Právě aktualizováno',
   passiveSyncUpdatedCue: 'Výlet byl aktualizován',
@@ -2025,6 +2028,7 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Refresh',
   manualSyncBtnAriaLabel: 'Refresh · check for updates',
   statusOnlineCompact: (hhmm) => `Synced · ${hhmm}`,
+  statusNotSyncedYet: 'Not synced yet',
   manualSyncUpdatedAt: (hhmm) => `Updated · ${hhmm}`,
   manualSyncJustUpdated: 'Just updated',
   passiveSyncUpdatedCue: 'Trip updated',

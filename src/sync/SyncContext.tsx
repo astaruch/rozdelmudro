@@ -651,17 +651,11 @@ function formatCurrentTimeHHMM(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
-function readInitialLastSync(onlineNow: boolean): string {
+function readInitialLastSync(): string {
   try {
-    const saved = window.localStorage.getItem(LAST_SYNC_STORAGE_KEY);
-    if (onlineNow) {
-      const current = formatCurrentTimeHHMM();
-      window.localStorage.setItem(LAST_SYNC_STORAGE_KEY, current);
-      return current;
-    }
-    return saved || '—';
+    return window.localStorage.getItem(LAST_SYNC_STORAGE_KEY) || '—';
   } catch {
-    return onlineNow ? formatCurrentTimeHHMM() : '—';
+    return '—';
   }
 }
 
@@ -1286,9 +1280,7 @@ export function SyncProvider({
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isAsyncBusy, setIsAsyncBusy] = useState<boolean>(false);
-  const [lastSyncLabel, setLastSyncLabel] = useState<string>(() =>
-    readInitialLastSync(typeof navigator !== 'undefined' ? navigator.onLine : true),
-  );
+  const [lastSyncLabel, setLastSyncLabel] = useState<string>(() => readInitialLastSync());
   const [manualSyncFeedback, setManualSyncFeedback] = useState<ManualSyncFeedback>(null);
 
   const [account, setAccount] = useState<SyncAccountStatus>(() => ({
@@ -2341,6 +2333,9 @@ export function SyncProvider({
             setWorkspaceError(null);
           }
         }
+        if (tripsOutcome.ok && tripsOutcome.source === 'server') {
+          updateLastSyncTimestamp();
+        }
         foregroundCoordinatorRef.current?.markFreshSync();
       })();
 
@@ -2362,6 +2357,7 @@ export function SyncProvider({
       runBackgroundSecondaryReads,
       supportsAccountLinking,
       updateAuthRevokedNoSession,
+      updateLastSyncTimestamp,
     ],
   );
 
@@ -2956,7 +2952,6 @@ export function SyncProvider({
           return;
         }
         if (pending.some((m) => m.status === 'queued' || m.status === 'syncing')) {
-          updateLastSyncTimestamp();
           void syncNowRef.current?.();
         }
       }
@@ -2969,7 +2964,7 @@ export function SyncProvider({
         inFlightRetryBootRef.current = null;
       }
     }
-  }, [isNoSessionNow, refreshStateForTripIds, repository, updateLastSyncTimestamp]);
+  }, [isNoSessionNow, refreshStateForTripIds, repository]);
 
   // Bound cold boot by BOOT_TIMEOUT_MS (~12s) so hung cloud/network boot transitions to Degraded Home
   useEffect(() => {
@@ -3568,7 +3563,9 @@ export function SyncProvider({
             await drainTripOutbox(tId, repository);
           }
           await refreshStateForTripIds(undefined, syncOptions);
-          updateLastSyncTimestamp();
+          if (tripsReadRef.current.source === 'server') {
+            updateLastSyncTimestamp();
+          }
         });
       } finally {
         isSyncingRef.current = false;
@@ -4848,7 +4845,7 @@ export function SyncProvider({
               r.reason === 'not-claimed',
           )
         ) {
-          await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
+          await refreshAfterCommittedMutation({ scope: 'full' });
         }
         return res;
       }),

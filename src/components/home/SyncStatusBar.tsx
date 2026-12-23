@@ -150,20 +150,35 @@ export function SyncStatusBar({
             </>
           ) : (
             <>
-              {!isSyncing && (
-                <svg
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 shrink-0 text-[var(--rm-pos)]"
-                >
-                  <path d="m4.5 10.5 3.5 3.5 7.5-8" />
-                </svg>
-              )}
+              {!isSyncing &&
+                (lastSyncLabel === '—' && !manualSyncFeedback ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 shrink-0 text-[var(--rm-muted)]"
+                  >
+                    <path d="M12 6v6l4 2" />
+                    <circle cx="12" cy="12" r="9" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 shrink-0 text-[var(--rm-pos)]"
+                  >
+                    <path d="m4.5 10.5 3.5 3.5 7.5-8" />
+                  </svg>
+                ))}
               <span data-testid="status-bar-online-label" className="min-w-0 truncate">
                 {isSyncing ? (
                   t.statusSyncingLabel
@@ -171,6 +186,8 @@ export function SyncStatusBar({
                   uxs.manualSyncJustUpdated
                 ) : manualSyncFeedback === 'updated' ? (
                   uxs.manualSyncUpdatedAt(lastSyncLabel)
+                ) : lastSyncLabel === '—' ? (
+                  uxs.statusNotSyncedYet
                 ) : (
                   <>
                     <span className="sm:hidden">{uxs.statusOnlineCompact(lastSyncLabel)}</span>

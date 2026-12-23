@@ -572,4 +572,29 @@ describe('iOS async resilience (Group A)', () => {
     });
     expect(recoverSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('does not fabricate lastSyncLabel or write rm_last_sync_hhmm when initial online boot fails', async () => {
+    const { workspace } = makeTripFixture('trip_no_fake_sync_label');
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        throw new Error('offline or stalled');
+      },
+      listJoinedTrips: async () => {
+        throw new Error('offline or stalled');
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.bootPhase).toBe('degraded'));
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+  });
 });
