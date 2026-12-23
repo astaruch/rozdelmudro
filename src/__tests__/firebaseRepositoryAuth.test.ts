@@ -25,6 +25,10 @@ const firebaseMocks = vi.hoisted(() => {
     getApps: vi.fn(() => []),
     deleteApp: vi.fn(async () => undefined),
     getAuth: vi.fn(() => authMock),
+    initializeAuth: vi.fn(() => authMock),
+    indexedDBLocalPersistence: { type: 'LOCAL_IDB' },
+    browserLocalPersistence: { type: 'LOCAL' },
+    browserSessionPersistence: { type: 'SESSION' },
     onAuthStateChanged: vi.fn(() => vi.fn()),
     signInAnonymously: vi.fn(),
     signInWithEmailAndPassword: vi.fn(),
@@ -69,10 +73,14 @@ vi.mock('firebase/app-check', () => ({
 }));
 
 vi.mock('firebase/auth', () => ({
+  browserLocalPersistence: firebaseMocks.browserLocalPersistence,
+  browserSessionPersistence: firebaseMocks.browserSessionPersistence,
   connectAuthEmulator: vi.fn(),
   createUserWithEmailAndPassword: firebaseMocks.createUserWithEmailAndPassword,
   EmailAuthProvider: firebaseMocks.EmailAuthProvider,
   getAuth: firebaseMocks.getAuth,
+  indexedDBLocalPersistence: firebaseMocks.indexedDBLocalPersistence,
+  initializeAuth: firebaseMocks.initializeAuth,
   linkWithCredential: firebaseMocks.linkWithCredential,
   onAuthStateChanged: firebaseMocks.onAuthStateChanged,
   reload: vi.fn(async () => undefined),
@@ -861,5 +869,52 @@ describe('firebaseRepository auth resilience', () => {
         nextSavedPayments: legacyIban,
       }),
     ).toEqual(legacyIban);
+  });
+
+  it('initializes Auth via initializeAuth without popupRedirectResolver and falls back to getAuth on duplicate init', async () => {
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ uid: 'uid_init_auth', displayName: 'Guest' }),
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.getAccountStatus();
+
+    expect(firebaseMocks.initializeAuth).toHaveBeenCalledTimes(1);
+    const [appArg, optionsArg] = firebaseMocks.initializeAuth.mock.calls[0] as unknown as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(appArg).toBe(firebaseMocks.appMock);
+    expect(optionsArg).toEqual({
+      persistence: [
+        firebaseMocks.indexedDBLocalPersistence,
+        firebaseMocks.browserLocalPersistence,
+        firebaseMocks.browserSessionPersistence,
+      ],
+    });
+    expect('popupRedirectResolver' in optionsArg).toBe(false);
+
+    // Wipe runtime to force re-init and verify duplicate-init error falls back to getAuth
+    await repo.wipeAndSignOut();
+    firebaseMocks.getApps.mockReturnValueOnce([]);
+    firebaseMocks.initializeAuth.mockImplementationOnce(() => {
+      throw new Error('auth/already-initialized');
+    });
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth_2',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    const repo2 = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo2.getAccountStatus();
+    expect(firebaseMocks.getAuth).toHaveBeenCalled();
   });
 });

@@ -7,10 +7,14 @@
 import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import {
+  browserLocalPersistence,
+  browserSessionPersistence,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
   linkWithCredential,
   onAuthStateChanged,
   reload,
@@ -644,7 +648,19 @@ function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
     }
   }
 
-  const auth = getAuth(app);
+  let auth: Auth;
+  try {
+    // Omit popupRedirectResolver so mobile/Safari never attempts CSP-blocked apis.google.com/js/api.js
+    auth = initializeAuth(app, {
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence,
+      ],
+    });
+  } catch {
+    auth = getAuth(app);
+  }
   let db: Firestore;
   if (typeof indexedDB !== 'undefined') {
     try {
