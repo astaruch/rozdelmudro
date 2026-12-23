@@ -2,10 +2,12 @@ import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { decode as bysquareDecode } from 'bysquare';
+import QRCode from 'qrcode';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { scanTextForPiiOrSecrets } from '../../scripts/check-no-pii.mjs';
 import type { Expense } from '../domain/types';
 import {
+  buildPaymentNote,
   buildRevolutPayUrl,
   buildTwintPayHelper,
   encodeCzechSpayd,
@@ -13,7 +15,9 @@ import {
   encodeSlovakPayBySquare,
   renderQrSvg,
   renderQrSvgDataUrl,
+  sliceUtf8ByteSafe,
   transliterateToAscii,
+  utf8ByteLength,
   validateAndNormalizeBic,
   validateAndNormalizeIban,
   validateRevtag,
@@ -398,6 +402,300 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
         amountMinor: 1000,
       }).ok,
     ).toBe(false);
+  });
+
+  it('12b. builds smart-budgeted brand-first payer-before-trip payment notes across standard, PAY by square, SPAYD (60), and Revolut (40)', () => {
+    // 1. Standard / SEPA (140 chars, preserves UTF-8 diacritics, strips bidi/control)
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'Ján\u202E Kováč',
+        tripName: 'Lyžovačka\tJasná\n2026',
+        mode: 'standard',
+      }),
+    ).toBe('RozdelMudro: Ján Kováč - Lyžovačka Jasná 2026');
+
+    // 2. Slovak PAY by square (140 chars, ASCII transliterated, round-trips cleanly)
+    const skNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Ján Kováč',
+      tripName: 'Lyžovačka Jasná 2026',
+      mode: 'payBySquare',
+    });
+    expect(skNote).toBe('RozdelMudro: Jan Kovac - Lyzovacka Jasna 2026');
+    const skEncoded = encodeSlovakPayBySquare({
+      iban: ALLOW_SK_VALID_1,
+      amountMinor: 4250,
+      currency: 'EUR',
+      holderName: 'Petra Novakova',
+      note: skNote,
+    });
+    expect(skEncoded.ok).toBe(true);
+    if (skEncoded.ok) {
+      const decoded = bysquareDecode(skEncoded.payload);
+      expect(decoded.payments[0]?.paymentNote).toBe(skNote);
+    }
+
+    // 3. Czech SPAYD (60 chars): preserves brand + payer first, trims only long trip at word boundary, strips * and %
+    const spaydNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Martin*K.%',
+      tripName: 'Silvestrovská lyžovačka vo Vysokých Tatrách s celou partiou 2026',
+      mode: 'spayd',
+    });
+    expect(spaydNote.length).toBeLessThanOrEqual(60);
+    expect(spaydNote).toBe('RozdelMudro: MartinK. - Silvestrovska lyzovacka vo Vysokych');
+    const spaydEncoded = encodeCzechSpayd({
+      iban: ALLOW_CZ_IBAN,
+      amountMinor: 12000,
+      currency: 'CZK',
+      holderName: 'Petra Novakova',
+      note: spaydNote,
+    });
+    expect(spaydEncoded.ok).toBe(true);
+    if (spaydEncoded.ok) {
+      expect(spaydEncoded.payload).toContain(`*MSG:${spaydNote}*`);
+    }
+
+    // 4. Revolut (40 chars): compact <Brand>:<Payer>-<Trip>, preserves payer, trims trip cleanly at '_' boundary
+    const revolutNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Ján Kováč',
+      tripName: 'Lyžovačka Jasná 2026',
+      mode: 'revolut',
+    });
+    expect(revolutNote).toBe('RozdelMudro:Jan_Kovac-Lyzovacka_Jasna');
+    expect(revolutNote.length).toBeLessThanOrEqual(40);
+    const revolutUrl = buildRevolutPayUrl({
+      revtag: '@petra_sk',
+      currency: 'EUR',
+      amountMinor: 3500,
+      note: revolutNote,
+    });
+    expect(revolutUrl.ok).toBe(true);
+    if (revolutUrl.ok) {
+      expect(revolutUrl.sanitizedNote).toBe(revolutNote);
+      expect(revolutUrl.url).toBe(
+        `https://revolut.me/petra_sk/eur35.00/${revolutNote}`,
+      );
+    }
+
+    // 5. Exact word-boundary fit preserves the final fitting word instead of over-trimming
+    const exactFitRevolut = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Jan Kovac',
+      tripName: 'Lyzovacka Jasna 2026',
+      mode: 'revolut',
+      maxLength: 37, // "RozdelMudro:Jan_Kovac-Lyzovacka_Jasna" is exactly 37 chars (next char is '_')
+    });
+    expect(exactFitRevolut).toBe('RozdelMudro:Jan_Kovac-Lyzovacka_Jasna');
+
+    // 6. Emoji-only / missing payer in ASCII mode cleanly omits payer without dangling separator
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: '\u{1F680}',
+        tripName: 'Tatry 2026',
+        mode: 'spayd',
+      }),
+    ).toBe('RozdelMudro: Tatry 2026');
+
+    // 7. Ultra-long payer exceeding tight Revolut budget drops trip and trims payer cleanly
+    const longPayerRevolut = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Maximilian Alexander Ferdinand Horvat',
+      tripName: 'Tatry 2026',
+      mode: 'revolut',
+    });
+    expect(longPayerRevolut.length).toBeLessThanOrEqual(40);
+    expect(longPayerRevolut.startsWith('RozdelMudro:Maximilian_')).toBe(true);
+    expect(longPayerRevolut.endsWith('_')).toBe(false);
+
+    // 8. Custom brand prefix supported cleanly
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'FinanceSplit',
+        payerName: 'Adam',
+        tripName: 'Alps 2026',
+        mode: 'standard',
+      }),
+    ).toBe('FinanceSplit: Adam - Alps 2026');
+  });
+
+  it('12c. hardens payment notes & SEPA EPC QR against surrogate splits, Cyrillic, 331-byte cap, leading punctuation, tiny stubs, and Revolut traversal', async () => {
+    // 1. UTF-16 surrogate-pair slicing & lone surrogates never crash renderQrSvgDataUrl (`URIError`)
+    const splitEmojiNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Adam',
+      tripName: `${'A'.repeat(119)}\u{1F3D4}`,
+      mode: 'standard',
+    });
+    expect(splitEmojiNote.length).toBeLessThanOrEqual(140);
+    expect(() => encodeURIComponent(splitEmojiNote)).not.toThrow();
+
+    const loneSurrogateNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Adam\uD83C',
+      tripName: 'Tatry\uDFD4 2026',
+      mode: 'standard',
+    });
+    expect(loneSurrogateNote).toBe('RozdelMudro: Adam - Tatry 2026');
+
+    const sepaEmojiRes = encodeSepaEpcQr({
+      iban: ALLOW_DE_IBAN,
+      amountMinor: 2500,
+      currency: 'EUR',
+      holderName: `${'A'.repeat(69)}\u{1F3D4}`,
+      note: `${'B'.repeat(139)}\u{1F3D4}`,
+    });
+    expect(sepaEmojiRes.ok).toBe(true);
+    if (sepaEmojiRes.ok) {
+      const dataUrl = await renderQrSvgDataUrl(sepaEmojiRes.payload);
+      expect(dataUrl.startsWith('data:image/svg+xml')).toBe(true);
+    }
+
+    // 2. SEPA EPC069-12 strict 331-byte UTF-8 cap (QR Version <= 13-M) genuinely triggers clamping & strips trailing " -"
+    const rawDenseNote =
+      'RozdelMudro: Олена Коваленко Олександрівна - Святкова лижна подорож у Високі Татри 2026 з великою компанією друзів на тиждень у горах';
+    const denseSepaRes = encodeSepaEpcQr({
+      iban: ALLOW_CH_IBAN,
+      bic: 'POFICHBEXXX',
+      amountMinor: 99999,
+      currency: 'EUR',
+      holderName: 'Олександр Константинович Рождественський-Коваленко Високогірний 123456',
+      note: rawDenseNote,
+    });
+    expect(denseSepaRes.ok).toBe(true);
+    if (denseSepaRes.ok) {
+      expect(utf8ByteLength(denseSepaRes.payload)).toBeLessThanOrEqual(331);
+      expect(denseSepaRes.encodedNote.length).toBeLessThan(rawDenseNote.length);
+      expect(denseSepaRes.encodedNote.endsWith('-')).toBe(false);
+      expect(QRCode.create(denseSepaRes.payload, { errorCorrectionLevel: 'M' }).version).toBeLessThanOrEqual(13);
+      const lines = denseSepaRes.payload.split('\n');
+      expect(lines[10]).toBe(denseSepaRes.encodedNote);
+      const dataUrl = await renderQrSvgDataUrl(denseSepaRes.payload);
+      expect(dataUrl.startsWith('data:image/svg+xml')).toBe(true);
+    }
+
+    // Direct sliceUtf8ByteSafe coverage across 1/2/3/4-byte UTF-8 & surrogate pairs
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 0)).toBe('');
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 1)).toBe('A'); // 1 byte
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 2)).toBe('A'); // 'č' needs 2 bytes (total 3)
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 3)).toBe('Ač'); // 1 + 2 = 3 bytes
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 5)).toBe('Ač'); // '€' needs 3 bytes (total 6)
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 6)).toBe('Ač€'); // 6 bytes
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 9)).toBe('Ač€'); // emoji needs 4 bytes (total 10)
+    expect(sliceUtf8ByteSafe('Ač€\u{1F3D4}Z', 10)).toBe('Ač€\u{1F3D4}'); // 10 bytes
+
+    // 3. Cyrillic (NFC + NFD + Belarusian/Macedonian/Bulgarian) transliterates cleanly across modes
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'Олена Коваленко',
+        tripName: 'Лижі Татри 2026',
+        mode: 'payBySquare',
+      }),
+    ).toBe('RozdelMudro: Olena Kovalenko - Lyzhi Tatry 2026');
+    expect(transliterateToAscii('Їжак'.normalize('NFD'))).toBe('Yizhak');
+    expect(transliterateToAscii('Ёлка'.normalize('NFD'))).toBe('Yolka');
+    expect(transliterateToAscii('Ўладзімір Ѓорѓи Ќосев Ѕвезда Ѝ Ѐ')).toBe(
+      'Uladzimir Gjorgjy Kjosev Dzvezda Y E',
+    );
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'Олена',
+        tripName: 'Tatry 2026',
+        mode: 'revolut',
+      }),
+    ).toBe('RozdelMudro:Olena-Tatry_2026');
+
+    // 4. Leading-punctuation trips (both tripBudget < 4 AND tripBudget >= 4 reaching trimSegmentToBudget) & sub-4-char stubs cleanly omit trip
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'A'.repeat(25),
+        tripName: '-.Tatry',
+        mode: 'revolut',
+      }),
+    ).toBe(`RozdelMudro:${'A'.repeat(25)}`);
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'A'.repeat(21), // tripBudget = 40 - 12 - 21 - 1 = 6 >= 4 -> reaches trimSegmentToBudget
+        tripName: '-.-.-.-.Tatry',
+        mode: 'revolut',
+      }),
+    ).toBe(`RozdelMudro:${'A'.repeat(21)}`);
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'Alexandra Kovacova Novotna',
+        tripName: 'Tatry',
+        mode: 'revolut',
+      }),
+    ).toBe('RozdelMudro:Alexandra_Kovacova_Novotna');
+    // Verbatim short trips that fit completely (e.g. "UK") are preserved
+    expect(
+      buildPaymentNote({
+        brandPrefix: 'RozdelMudro',
+        payerName: 'A'.repeat(24),
+        tripName: 'UK',
+        mode: 'revolut',
+      }),
+    ).toBe(`RozdelMudro:${'A'.repeat(24)}-UK`);
+
+    // 5. Boundary maxLength values & multi-char ASCII expansions (ß -> ss, æ -> ae)
+    expect(buildPaymentNote({ brandPrefix: 'RozdelMudro', payerName: 'Adam', tripName: 'Tatry', maxLength: 0 })).toBe('');
+    expect(buildPaymentNote({ brandPrefix: 'RozdelMudro', payerName: 'Adam', tripName: 'Tatry', maxLength: -5 })).toBe('');
+    expect(buildPaymentNote({ brandPrefix: 'RozdelMudro', payerName: 'Adam', tripName: 'Tatry', maxLength: Number.NaN })).toBe('');
+    expect(buildPaymentNote({ brandPrefix: 'RozdelMudro', payerName: 'Adam', tripName: 'Tatry', maxLength: 6 })).toBe('Rozdel');
+
+    const sharpSRevolut = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: 'Weiß Ægir',
+      tripName: 'Großglockner Straße 2026',
+      mode: 'revolut',
+    });
+    expect(sharpSRevolut.length).toBeLessThanOrEqual(40);
+    expect(sharpSRevolut).toBe('RozdelMudro:Weiss_AEgir-Grossglockner');
+    const sharpSUrl = buildRevolutPayUrl({
+      revtag: '@adam_sk',
+      currency: 'EUR',
+      amountMinor: 1200,
+      note: sharpSRevolut,
+    });
+    expect(sharpSUrl.ok).toBe(true);
+    if (sharpSUrl.ok) {
+      expect(sharpSUrl.sanitizedNote).toBe(sharpSRevolut);
+    }
+
+    // 6. Revolut dot-segment / traversal resistance through buildPaymentNote -> buildRevolutPayUrl
+    const dotTraversalNote = buildPaymentNote({
+      brandPrefix: '',
+      payerName: '..',
+      tripName: '.',
+      mode: 'revolut',
+    });
+    expect(dotTraversalNote).toBe('');
+    const hostileRevolutNote = buildPaymentNote({
+      brandPrefix: 'RozdelMudro',
+      payerName: '../admin?x=1#y&z=2',
+      tripName: 'Tatry\\2026',
+      mode: 'revolut',
+    });
+    const hostileRevolutUrl = buildRevolutPayUrl({
+      revtag: '@adam_sk',
+      currency: 'EUR',
+      amountMinor: 1000,
+      note: hostileRevolutNote,
+    });
+    expect(hostileRevolutUrl.ok).toBe(true);
+    if (hostileRevolutUrl.ok) {
+      expect(hostileRevolutUrl.sanitizedNote).toBe(hostileRevolutNote);
+      expect(hostileRevolutUrl.url).not.toContain('?');
+      expect(hostileRevolutUrl.url).not.toContain('#');
+    }
   });
 
   it('13. builds TWINT helper for exact CHF, converted EUR/HUF -> CHF, offline no-rate, and rejects insane rates', () => {

@@ -32,8 +32,8 @@ export interface TwintPhoneValidationResult {
 }
 
 /**
- * Explicit multi-char and non-NFD Latin transliteration table covering
- * Slovak, Czech, German, Polish, Hungarian, Nordic, and Balkan characters.
+ * Explicit multi-char, non-NFD Latin, and Cyrillic-to-Latin transliteration table covering
+ * Slovak, Czech, German, Polish, Hungarian, Nordic, Balkan, Ukrainian, Russian, and Serbian scripts.
  */
 const EXPLICIT_ASCII_MAP: Readonly<Record<string, string>> = {
   ß: 'ss',
@@ -52,6 +52,56 @@ const EXPLICIT_ASCII_MAP: Readonly<Record<string, string>> = {
   Ð: 'D',
   þ: 'th',
   Þ: 'TH',
+  // Cyrillic -> Latin (Ukrainian-style transliteration covering East & South Slavic Cyrillic)
+  А: 'A', а: 'a',
+  Б: 'B', б: 'b',
+  В: 'V', в: 'v',
+  Г: 'H', г: 'h',
+  Ґ: 'G', ґ: 'g',
+  Ѓ: 'Gj', ѓ: 'gj',
+  Д: 'D', д: 'd',
+  Ђ: 'Dj', ђ: 'dj',
+  Е: 'E', е: 'e',
+  Ѐ: 'E', ѐ: 'e',
+  Ё: 'Yo', ё: 'yo',
+  Є: 'Ye', є: 'ye',
+  Ж: 'Zh', ж: 'zh',
+  З: 'Z', з: 'z',
+  Ѕ: 'Dz', ѕ: 'dz',
+  И: 'Y', и: 'y',
+  Ѝ: 'Y', ѝ: 'y',
+  І: 'I', і: 'i',
+  Ї: 'Yi', ї: 'yi',
+  Й: 'Y', й: 'y',
+  Ј: 'J', ј: 'j',
+  К: 'K', к: 'k',
+  Ќ: 'Kj', ќ: 'kj',
+  Л: 'L', л: 'l',
+  Љ: 'Lj', љ: 'lj',
+  М: 'M', м: 'm',
+  Н: 'N', н: 'n',
+  Њ: 'Nj', њ: 'nj',
+  О: 'O', о: 'o',
+  П: 'P', п: 'p',
+  Р: 'R', р: 'r',
+  С: 'S', с: 's',
+  Т: 'T', т: 't',
+  Ћ: 'C', ћ: 'c',
+  У: 'U', у: 'u',
+  Ў: 'U', ў: 'u',
+  Ф: 'F', ф: 'f',
+  Х: 'Kh', х: 'kh',
+  Ц: 'Ts', ц: 'ts',
+  Ч: 'Ch', ч: 'ch',
+  Џ: 'Dz', џ: 'dz',
+  Ш: 'Sh', ш: 'sh',
+  Щ: 'Shch', щ: 'shch',
+  Ъ: '', ъ: '',
+  Ы: 'Y', ы: 'y',
+  Ь: '', ь: '',
+  Э: 'E', э: 'e',
+  Ю: 'Yu', ю: 'yu',
+  Я: 'Ya', я: 'ya',
   '\u00A0': ' ',
   '–': '-',
   '—': '-',
@@ -147,15 +197,91 @@ const TWINT_PHONE_REGEX = /^\+41[0-9]{9}$/;
 const BIC_REGEX = /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/;
 
 /**
- * Transliterates Slovak, Czech, German, and European diacritics to printable ASCII
- * (`č -> c`, `ľ -> l`, `ô -> o`, `ä -> a`, `ß -> ss`, etc.) and strips all control
+ * Strips unpaired UTF-16 surrogates (`\uD800–\uDFFF`) while keeping valid surrogate pairs intact.
+ * Prevents `URIError: URI malformed` inside UTF-8/QR encoders (`encodeURIComponent`).
+ */
+export function stripLoneSurrogates(input: string): string {
+  if (!input) return '';
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i]! + input[i + 1]!;
+        i++;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      // Drop unpaired low surrogate
+    } else {
+      out += input[i]!;
+    }
+  }
+  return out;
+}
+
+/**
+ * Slices a string to at most `maxLength` UTF-16 code units without splitting surrogate pairs
+ * and strips any pre-existing unpaired surrogates.
+ */
+export function sliceUtf16Safe(input: string, maxLength: number): string {
+  const clean = stripLoneSurrogates(input);
+  if (!clean || !Number.isFinite(maxLength) || maxLength <= 0) return '';
+  const limit = Math.floor(maxLength);
+  if (clean.length <= limit) return clean;
+  let end = limit;
+  const lastCode = clean.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return clean.slice(0, end);
+}
+
+/**
+ * Returns the UTF-8 byte length of a surrogate-safe string.
+ */
+export function utf8ByteLength(input: string): number {
+  const clean = stripLoneSurrogates(input);
+  let bytes = 0;
+  for (const ch of clean) {
+    const cp = ch.codePointAt(0)!;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * Slices a string so its UTF-8 encoding fits strictly within `maxBytes` bytes,
+ * breaking only on whole Unicode code points (never splitting surrogate pairs).
+ */
+export function sliceUtf8ByteSafe(input: string, maxBytes: number): string {
+  const clean = stripLoneSurrogates(input);
+  if (!clean || !Number.isFinite(maxBytes) || maxBytes <= 0) return '';
+  const limit = Math.floor(maxBytes);
+  let bytes = 0;
+  let end = 0;
+  for (const ch of clean) {
+    const cp = ch.codePointAt(0)!;
+    const charBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + charBytes > limit) break;
+    bytes += charBytes;
+    end += ch.length;
+  }
+  return clean.slice(0, end);
+}
+
+/**
+ * Transliterates Slovak, Czech, German, European diacritics, and Cyrillic to printable ASCII
+ * (`č -> c`, `ľ -> l`, `ô -> o`, `ä -> a`, `ß -> ss`, `Олена -> Olena`, etc.) and strips all control
  * characters and non-printable/non-ASCII symbols.
  */
 export function transliterateToAscii(input: string): string {
   if (!input) return '';
 
+  // Compose NFC first so macOS/iOS NFD Cyrillic (e.g., Ї/Ё/Й) hits EXPLICIT_ASCII_MAP cleanly
+  const composed = input.normalize('NFC');
   let mapped = '';
-  for (const ch of input) {
+  for (const ch of composed) {
     const replacement = EXPLICIT_ASCII_MAP[ch];
     mapped += replacement !== undefined ? replacement : ch;
   }

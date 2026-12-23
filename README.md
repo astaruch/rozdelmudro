@@ -86,7 +86,7 @@ RozdelMúdro is an installable **Progressive Web App (PWA)** — no App Store or
 RozdelMúdro runs as a free, ad-free personal project with clear privacy boundaries and fair-use limits to keep hosting safe and predictable:
 
 - **Privacy & 3-level protection (Guest → PIN → Account):**
-  Other trip members never see your email address, and push notifications never include IBANs, phone numbers, or invite secrets. Adding a **4-digit PIN** or linking an **Email/Password account** protects your expenses from edits by others, unlocks IBAN payment profiles, and activates push notifications (with a per-trip readiness checklist right inside **Profile**).
+  Other trip members never see your email address, and push notifications never include IBANs, phone numbers, or invite secrets (when you tap a recipient's optional `revolut.me` settlement link, only your trip nickname and trip name are included in the payment note path so the recipient knows who paid). Adding a **4-digit PIN** or linking an **Email/Password account** protects your expenses from edits by others, unlocks IBAN payment profiles, and activates push notifications (with a per-trip readiness checklist right inside **Profile**).
 - **Instant invite joining vs. approved new trips:**
   Anyone with a friend's invite link can join a trip immediately without an account. Creating a *brand-new* trip requires being a member of at least one existing trip, linking & verifying your email (`14+` character password), and quick manual approval by the maintainer (up to `2` open requests at a time) to prevent spam.
 - **Group, device & text-only caps:**
