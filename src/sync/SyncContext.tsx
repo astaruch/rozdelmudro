@@ -2567,7 +2567,8 @@ export function SyncProvider({
         return { status: 'ok' };
       }
 
-      const seq = ++refreshSeqRef.current;
+      const startedForActiveTrip = activeTripIdRef.current === tripId;
+      const seq = startedForActiveTrip ? ++refreshSeqRef.current : refreshSeqRef.current;
       const tripsGen = ++tripsGenRef.current;
       const workspaceGen = ++workspaceGenRef.current;
       const workspaceOutcome = await withTimeout(
@@ -2601,7 +2602,7 @@ export function SyncProvider({
       }
 
       if (!workspaceOutcome.ok) {
-        if (seq === refreshSeqRef.current && activeTripIdRef.current === tripId) {
+        if (startedForActiveTrip && seq === refreshSeqRef.current && activeTripIdRef.current === tripId) {
           if (isTerminalAccessError(workspaceOutcome.err)) {
             activeWorkspaceRef.current = null;
             setActiveWorkspace(null);
@@ -2620,7 +2621,7 @@ export function SyncProvider({
         return { status: 'cache' };
       }
 
-      if (seq !== refreshSeqRef.current) {
+      if (startedForActiveTrip && seq !== refreshSeqRef.current) {
         return { status: 'ok' };
       }
 
@@ -2653,7 +2654,7 @@ export function SyncProvider({
 
       if (
         !isMountedRef.current ||
-        seq !== refreshSeqRef.current ||
+        (startedForActiveTrip && seq !== refreshSeqRef.current) ||
         wipeSeq !== wipeSeqRef.current ||
         authEpoch !== authEpochRef.current ||
         isNoSessionNow()
@@ -2672,13 +2673,18 @@ export function SyncProvider({
           prev.length === 0 && resolvedPointers.length === 0 ? prev : resolvedPointers,
         );
       }
-      if (activeTripIdRef.current === tripId && workspaceGen > lastCommittedWorkspaceGenRef.current) {
+      if (
+        startedForActiveTrip &&
+        seq === refreshSeqRef.current &&
+        activeTripIdRef.current === tripId &&
+        workspaceGen > lastCommittedWorkspaceGenRef.current
+      ) {
         lastCommittedWorkspaceGenRef.current = workspaceGen;
         activeWorkspaceRef.current = nextWs;
         setActiveWorkspace(nextWs);
         setWorkspaceError(null);
+        foregroundCoordinatorRef.current?.markFreshSync();
       }
-      foregroundCoordinatorRef.current?.markFreshSync();
       return { status: 'ok' };
     },
     [commitTripOutboxRead, isNoSessionNow, repository],
@@ -7002,7 +7008,11 @@ export function SyncProvider({
         if (!isOutboxSyncingRaceError(enqueueErr)) {
           throw enqueueErr;
         }
-        const hadLocalDrain = await waitForInFlightTripDrain(normalizedInput.tripId);
+        const hadLocalDrain = await withTimeout(
+          waitForInFlightTripDrain(normalizedInput.tripId),
+          POST_SAVE_DRAIN_TIMEOUT_MS,
+          'In-flight drain wait timed out',
+        ).catch(() => true);
         if (!hadLocalDrain) {
           await new Promise<void>((resolve) => {
             setTimeout(resolve, 150);
@@ -7029,11 +7039,15 @@ export function SyncProvider({
       let drainedOnline = false;
       if (queued !== null && onlineNow) {
         const drainStart = Date.now();
+        const drainWipeSeq = wipeSeqRef.current;
+        const drainAuthEpoch = authEpochRef.current;
+        const drainTripId = normalizedInput.tripId;
+        const drainPromise = drainTripOutbox(drainTripId, repository, {
+          expectedOpId: queued.opId,
+        });
         try {
           const drainReport = await withTimeout(
-            drainTripOutbox(normalizedInput.tripId, repository, {
-              expectedOpId: queued.opId,
-            }),
+            drainPromise,
             POST_SAVE_DRAIN_TIMEOUT_MS,
             'Outbox drain timed out',
           );
@@ -7043,7 +7057,7 @@ export function SyncProvider({
             Date.now() - drainStart,
           );
           if (drainReport.committedExpenses.length > 0) {
-            patchCommittedExpensesLocally(normalizedInput.tripId, drainReport.committedExpenses);
+            patchCommittedExpensesLocally(drainTripId, drainReport.committedExpenses);
           }
           drainedOnline =
             drainReport.committedCount > 0 ||
@@ -7053,12 +7067,39 @@ export function SyncProvider({
             updateLastSyncTimestamp();
           }
         } catch (err: unknown) {
+          const outcome = classifyDiagnosticOutcome(err);
           recordSyncStage(
             'outbox_drain',
-            classifyDiagnosticOutcome(err),
+            outcome,
             Date.now() - drainStart,
             extractSafeDiagnosticErrorCode(err),
           );
+          if (outcome === 'timeout') {
+            // If the timed-out drain finishes later on the server, splice committed expenses and
+            // refresh the trip outbox so the UI does not stay stuck on "queued" after IDB clears.
+            void drainPromise
+              .then((lateReport) => {
+                if (
+                  !isMountedRef.current ||
+                  drainWipeSeq !== wipeSeqRef.current ||
+                  drainAuthEpoch !== authEpochRef.current ||
+                  isNoSessionNow()
+                ) {
+                  return;
+                }
+                if (lateReport.committedExpenses.length > 0) {
+                  patchCommittedExpensesLocally(drainTripId, lateReport.committedExpenses);
+                }
+                if (lateReport.errors.length === 0) {
+                  updateLastSyncTimestamp();
+                }
+                void refreshTripScopedAfterSave(drainTripId, {
+                  drainedOnline:
+                    lateReport.committedCount > 0 || lateReport.conflictCount > 0,
+                }).catch(() => undefined);
+              })
+              .catch(() => undefined);
+          }
           // Outbox mutation is already durably queued; keep drainedOnline = false so
           // mutationChainRef releases promptly and refresh surfaces the queued edit.
           drainedOnline = false;
@@ -7066,7 +7107,15 @@ export function SyncProvider({
       }
       return { mutation: queued, tripId: normalizedInput.tripId, drainedOnline };
     },
-    [account.uid, assertTripWritable, patchCommittedExpensesLocally, repository, updateLastSyncTimestamp],
+    [
+      account.uid,
+      assertTripWritable,
+      isNoSessionNow,
+      patchCommittedExpensesLocally,
+      refreshTripScopedAfterSave,
+      repository,
+      updateLastSyncTimestamp,
+    ],
   );
 
   const submitExpenseMutation = useCallback(

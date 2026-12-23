@@ -940,4 +940,239 @@ describe('iOS async resilience (Group A)', () => {
     expect(syncCtx.queuedCount).toBe(1);
     expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_keep')).toBe(true);
   });
+
+  it('does not strand trip Y loading when a mutation on trip X finishes after switching trips', async () => {
+    const tripX = makeTripFixture('trip_x_switch');
+    const tripY = makeTripFixture('trip_y_switch');
+    let resolveTripY!: (ws: TripWorkspace) => void;
+    let resolveRenameX!: (trip: TripSummary) => void;
+
+    const repo = createBaseMockRepo(tripX.workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: tripX.trip,
+            members: tripX.members,
+            allMembers: tripX.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+          {
+            trip: tripY.trip,
+            members: tripY.members,
+            allMembers: tripY.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: 'server',
+      }),
+      getTripWorkspace: (tripId) => {
+        if (tripId === tripY.trip.id) {
+          return new Promise<TripWorkspace>((resolve) => {
+            resolveTripY = resolve;
+          });
+        }
+        return Promise.resolve({ ...tripX.workspace, trip: { ...tripX.trip, name: 'Trip X Renamed' } });
+      },
+      renameTrip: () =>
+        new Promise<TripSummary>((resolve) => {
+          resolveRenameX = resolve;
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(2));
+    await act(async () => {
+      await syncCtx.selectTrip(tripX.trip.id);
+    });
+
+    let renamePromise!: Promise<unknown>;
+    await act(async () => {
+      renamePromise = syncCtx.renameTrip(tripX.trip.id, 'Trip X Renamed');
+    });
+    await waitFor(() => expect(typeof resolveRenameX).toBe('function'));
+
+    let selectYPromise!: Promise<void>;
+    await act(async () => {
+      selectYPromise = syncCtx.selectTrip(tripY.trip.id);
+    });
+    await waitFor(() => expect(typeof resolveTripY).toBe('function'));
+
+    // Finish trip X rename while trip Y is still loading
+    await act(async () => {
+      resolveRenameX({ ...tripX.trip, name: 'Trip X Renamed' });
+      await renamePromise;
+    });
+
+    // Finish trip Y load -> must commit trip Y cleanly instead of being superseded by trip X
+    await act(async () => {
+      resolveTripY(tripY.workspace);
+      await selectYPromise;
+    });
+
+    expect(syncCtx.activeTripId).toBe(tripY.trip.id);
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(tripY.trip.id);
+  });
+
+  it('refreshes UI and clears queued count when a timed-out drain finishes after 12s', async () => {
+    const { trip, workspace } = makeTripFixture('trip_late_drain');
+    let resolveDrain!: (res: { status: 'committed'; expense: Expense }) => void;
+    let committedOnServer = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () =>
+        committedOnServer
+          ? { ...workspace, expenses: [makeExpense(trip.id, 'exp_late', 'Late Drain Coffee')] }
+          : workspace,
+      commitOutboxMutationTransaction: () =>
+        new Promise((resolve) => {
+          resolveDrain = (res) => {
+            committedOnServer = true;
+            resolve(res);
+          };
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    vi.useFakeTimers();
+    const expLate = makeExpense(trip.id, 'exp_late', 'Late Drain Coffee');
+    const savePromise = syncCtx.submitExpenseMutation({
+      tripId: trip.id,
+      expenseId: 'exp_late',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: expLate,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await savePromise;
+    });
+    vi.useRealTimers();
+
+    expect(syncCtx.queuedCount).toBe(1);
+
+    // Late drain completes at ~13s
+    await act(async () => {
+      resolveDrain({ status: 'committed', expense: expLate });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(syncCtx.queuedCount).toBe(0));
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_late')).toBe(true);
+  });
+
+  it('bounds waitForInFlightTripDrain so re-editing during a hung drain throws OUTBOX_SYNCING without deadlocking', async () => {
+    const { trip, workspace } = makeTripFixture('trip_drain_wait_bound');
+    let commitCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      commitOutboxMutationTransaction: async (mut) => {
+        commitCalls += 1;
+        if (mut.expenseId === 'exp_hung') {
+          return new Promise(() => undefined);
+        }
+        return { status: 'committed', expense: mut.proposedExpense };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    vi.useFakeTimers();
+    const exp1 = makeExpense(trip.id, 'exp_hung', 'Hung 1');
+    const save1 = syncCtx.submitExpenseMutation({
+      tripId: trip.id,
+      expenseId: 'exp_hung',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: exp1,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await save1;
+    });
+    expect(commitCalls).toBe(1);
+
+    let reeditErr: unknown = null;
+    const reedit = syncCtx
+      .submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_hung',
+        opType: 'update',
+        baseRevision: 1,
+        baseSnapshot: exp1,
+        proposedExpense: { ...exp1, description: 'Hung 2' },
+      })
+      .catch((err: unknown) => {
+        reeditErr = err;
+      });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await reedit;
+    });
+
+    // Next save for a different expense must NOT be deadlocked behind the hung drain wait
+    let saveOtherErr: unknown = null;
+    const saveOther = syncCtx
+      .submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_other',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_other', 'Other Expense'),
+      })
+      .catch((err: unknown) => {
+        saveOtherErr = err;
+      });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await saveOther;
+    });
+    vi.useRealTimers();
+
+    expect((reeditErr as { code?: string } | null)?.code).toBe('OUTBOX_SYNCING');
+    expect(saveOtherErr).toBeNull();
+    const queued = await getOutboxMutationsForTrip(trip.id);
+    expect(queued.some((m) => m.expenseId === 'exp_other')).toBe(true);
+  });
 });
