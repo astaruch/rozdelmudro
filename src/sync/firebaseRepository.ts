@@ -3793,14 +3793,18 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
             NETWORK_RECOVERY_TIMEOUT_MS,
             'Firestore network recovery timed out',
           );
+          if (activeRuntime !== rt || externalWipeEpoch !== wipeEpochAtStart) {
+            return false;
+          }
           recordSyncStage('network_recover', 'ok', Date.now() - recoverStart);
           return true;
         } catch (err: unknown) {
-          if (activeRuntime === rt && externalWipeEpoch === wipeEpochAtStart) {
-            void Promise.resolve()
-              .then(() => enableNetwork(rt.db))
-              .catch(() => undefined);
+          if (activeRuntime !== rt || externalWipeEpoch !== wipeEpochAtStart) {
+            return false;
           }
+          void Promise.resolve()
+            .then(() => enableNetwork(rt.db))
+            .catch(() => undefined);
           recordSyncStage(
             'network_recover',
             classifyDiagnosticOutcome(err),

@@ -1675,8 +1675,10 @@ function AppShellContent() {
           isDegraded={
             bootPhase === 'degraded' ||
             isTripsDegradedOrCached ||
+            Boolean(activeWorkspace?.fromCache) ||
             tripHydration === 'failed' ||
-            pendingInvite?.phase === 'hydrate-failed'
+            pendingInvite?.phase === 'hydrate-failed' ||
+            Boolean(pendingInvite?.accountResolveError || pendingInvite?.previewRefreshError)
           }
           queuedCount={isTunneledChrome ? totalQueuedCount : queuedCount}
           lastSyncLabel={lastSyncLabel}

@@ -3369,4 +3369,93 @@ describe('iOS async resilience (Group A)', () => {
     expect(wsCalls).toBe(wsBeforeOfflineResolve);
     expect(syncCtx.conflicts.length).toBe(0);
   });
+
+  it('bypasses manualSyncNow cooldown when degraded, suppresses green cooldown on degraded SyncStatusBar, and clears cached-boot degraded state on unchanged server passive refresh', async () => {
+    const { workspace } = makeTripFixture('trip_p2_cooldown_cache_clear');
+    let sourceMode: 'cache' | 'server' | 'error' = 'cache';
+    let listCalls = 0;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        listCalls += 1;
+        if (sourceMode === 'error') {
+          throw new Error('Network error');
+        }
+        return {
+          trips: [
+            {
+              trip: workspace.trip,
+              members: workspace.members,
+              allMembers: workspace.members,
+              expenses: [],
+              myMemberId: 'm_guest',
+              isAdmin: true,
+            },
+          ],
+          source: sourceMode,
+        };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    expect(syncCtx.isTripsDegradedOrCached).toBe(true);
+
+    // Unchanged server passive refresh must clear cached-boot degraded state
+    sourceMode = 'server';
+    await act(async () => {
+      await syncCtx.passiveRefreshHomeTrips();
+    });
+    expect(syncCtx.isTripsDegradedOrCached).toBe(false);
+    expect(syncCtx.lastSyncLabel).not.toBe('—');
+
+    // Run a successful manualSyncNow to arm the 10s cooldown
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+    expect(syncCtx.manualSyncFeedback).toBe('updated');
+
+    // Force an error trips read so state becomes degraded, then tap manualSyncNow within 10s -> must bypass cooldown and retry!
+    sourceMode = 'error';
+    await act(async () => {
+      await syncCtx.refreshAll();
+    });
+    expect(syncCtx.isTripsDegradedOrCached).toBe(true);
+    const callsBeforeRetry = listCalls;
+    sourceMode = 'server';
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+    expect(listCalls).toBeGreaterThan(callsBeforeRetry);
+    expect(syncCtx.manualSyncFeedback).toBe('updated');
+
+    // SyncStatusBar must NOT show green checkmark or "Just updated" when isDegraded && cooldown
+    const { container: barContainer } = render(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          conflictsCount={0}
+          isOnline={true}
+          isSyncing={false}
+          isDegraded={true}
+          queuedCount={0}
+          lastSyncLabel="09:41"
+          manualSyncFeedback="cooldown"
+          hasAccountUid={true}
+          onOpenConflictModal={() => undefined}
+          onSyncNow={async () => undefined}
+          onManualSyncNow={async () => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Last synced 09:41');
+    expect(barContainer.querySelector('.text-\\[var\\(--rm-pos\\)\\]')).toBeNull();
+  });
 });

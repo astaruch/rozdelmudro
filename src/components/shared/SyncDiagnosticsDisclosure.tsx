@@ -53,14 +53,14 @@ export function SyncDiagnosticsDisclosure({
           <ul
             role="list"
             data-testid={stagesTestId}
-            className="space-y-1.5 font-mono text-xs text-[var(--rm-text)] break-words"
+            className="space-y-1.5 font-mono text-xs text-[var(--rm-text)]"
           >
             {diagnosticLines.map((line, idx) => (
-              <li key={`${idx}-${line}`} className="pl-3 -indent-3">
-                <span aria-hidden="true" className="text-[var(--rm-muted)]">
-                  •{' '}
+              <li key={`${idx}-${line}`} className="flex items-start gap-1.5">
+                <span aria-hidden="true" className="shrink-0 text-[var(--rm-muted)]">
+                  •
                 </span>
-                {line}
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{line}</span>
               </li>
             ))}
           </ul>

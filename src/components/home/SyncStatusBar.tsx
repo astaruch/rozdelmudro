@@ -78,7 +78,7 @@ export function SyncStatusBar({
           ? queuedStatusText
           : manualSyncFeedback === 'failed'
             ? uxs.manualSyncFailed
-            : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp
+            : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp && !isDegraded
               ? uxs.manualSyncJustUpdated
               : manualSyncFeedback === 'updated' && hasSyncedTimestamp
                 ? uxs.manualSyncUpdatedAt(lastSyncLabel)
@@ -210,7 +210,7 @@ export function SyncStatusBar({
                   >
                     <path d="m4.5 10.5 3.5 3.5 7.5-8" />
                   </svg>
-                ) : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp ? (
+                ) : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp && !isDegraded ? (
                   <svg
                     viewBox="0 0 20 20"
                     fill="none"
@@ -256,7 +256,7 @@ export function SyncStatusBar({
                   t.statusSyncingLabel
                 ) : manualSyncFeedback === 'failed' ? (
                   uxs.manualSyncFailed
-                ) : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp ? (
+                ) : manualSyncFeedback === 'cooldown' && hasSyncedTimestamp && !isDegraded ? (
                   uxs.manualSyncJustUpdated
                 ) : manualSyncFeedback === 'updated' && hasSyncedTimestamp ? (
                   uxs.manualSyncUpdatedAt(lastSyncLabel)

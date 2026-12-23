@@ -358,6 +358,14 @@ function writeGuestHomeEnteredSession(entered: boolean): void {
 
 export type ManualSyncFeedback = 'updated' | 'cooldown' | 'failed' | null;
 
+export interface RefreshStateOutcome {
+  committed: boolean;
+  tripsSource: 'server' | 'cache' | 'error' | 'skipped';
+  bootPhase: BootPhase;
+  workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
+  workspaceErrorCode?: string;
+}
+
 export interface ResolvedInboxItem {
   id: string;
   kind: 'expense' | 'trip_approved';
@@ -1478,13 +1486,7 @@ export function SyncProvider({
   const authRevokedNoSessionRef = useRef<boolean>(false);
   const [authRevokedNoSession, setAuthRevokedNoSession] = useState<boolean>(false);
   const [wipeEventCount, setWipeEventCount] = useState<number>(0);
-  const inFlightRefreshRef = useRef<Promise<{
-    committed: boolean;
-    tripsSource: 'server' | 'cache' | 'error' | 'skipped';
-    bootPhase: BootPhase;
-    workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
-    workspaceErrorCode?: string;
-  }> | null>(null);
+  const inFlightRefreshRef = useRef<Promise<RefreshStateOutcome> | null>(null);
   const syncAccountClaimInFlightRef = useRef(false);
   const syncAccountClaimAttemptedAuthEpochRef = useRef(-1);
   const inFlightRetryBootRef = useRef<Promise<void> | null>(null);
@@ -2085,18 +2087,12 @@ export function SyncProvider({
     async (
       explicitActiveTripId?: string | null,
       refreshOptions?: { bypassLedgerCache?: boolean; forceAdminCheck?: boolean },
-    ): Promise<{
-      committed: boolean;
-      tripsSource: 'server' | 'cache' | 'error' | 'skipped';
-      bootPhase: BootPhase;
-      workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
-      workspaceErrorCode?: string;
-    }> => {
-      const skippedOutcome = () => ({
+    ): Promise<RefreshStateOutcome> => {
+      const skippedOutcome = (): RefreshStateOutcome => ({
         committed: false,
-        tripsSource: 'skipped' as const,
+        tripsSource: 'skipped',
         bootPhase: bootPhaseRef.current,
-        workspaceStatus: 'not_requested' as const,
+        workspaceStatus: 'not_requested',
       });
       const seq = ++refreshSeqRef.current;
       const tripsGen = ++tripsGenRef.current;
@@ -2124,13 +2120,7 @@ export function SyncProvider({
         return skippedOutcome();
       }
 
-      const run = (async (): Promise<{
-        committed: boolean;
-        tripsSource: 'server' | 'cache' | 'error' | 'skipped';
-        bootPhase: BootPhase;
-        workspaceStatus: 'not_requested' | 'server' | 'cache' | 'error';
-        workspaceErrorCode?: string;
-      }> => {
+      const run = (async (): Promise<RefreshStateOutcome> => {
         const hadPriorSessionAtStart =
           hadPriorSessionRef.current ||
           Boolean(
@@ -3279,6 +3269,21 @@ export function SyncProvider({
           ));
 
       if (!tripsChanged && !requestsChanged) {
+        // Even when trip contents are unchanged, a confirmed server read clears a prior
+        // cached/error tripsReadState so SyncStatusBar exits the degraded state cleanly.
+        if (
+          tripsRead.source === 'server' &&
+          (tripsReadRef.current.uid !== uidNow || tripsReadRef.current.source !== 'server')
+        ) {
+          const confirmedRead = { uid: uidNow, source: 'server' as const };
+          tripsReadRef.current = confirmedRead;
+          setTripsReadState((prev) =>
+            prev.uid === confirmedRead.uid && prev.source === confirmedRead.source
+              ? prev
+              : confirmedRead,
+          );
+          updateLastSyncTimestamp();
+        }
         return false;
       }
 
@@ -4301,7 +4306,17 @@ export function SyncProvider({
     }
 
     const nowMs = Date.now();
-    if (lastAtMs > 0 && nowMs - lastAtMs < MANUAL_SYNC_COOLDOWN_MS) {
+    const isDegradedOrHydrationUnconfirmed =
+      bootPhaseRef.current === 'degraded' ||
+      tripsReadRef.current.source !== 'server' ||
+      (activeTripIdRef.current !== null &&
+        activeWorkspaceRef.current?.trip.id !== activeTripIdRef.current) ||
+      Boolean(activeWorkspaceRef.current?.fromCache);
+    if (
+      !isDegradedOrHydrationUnconfirmed &&
+      lastAtMs > 0 &&
+      nowMs - lastAtMs < MANUAL_SYNC_COOLDOWN_MS
+    ) {
       showManualSyncFeedback('cooldown');
       return;
     }
