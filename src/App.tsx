@@ -1671,6 +1671,7 @@ function AppShellContent() {
           conflictsCount={isTunneledChrome ? totalConflicts.length : conflicts.length}
           isOnline={isOnline}
           isSyncing={isSyncing}
+          isDegraded={bootPhase === 'degraded' || isInviteErrorOrHydrateFailed}
           queuedCount={isTunneledChrome ? totalQueuedCount : queuedCount}
           lastSyncLabel={lastSyncLabel}
           manualSyncFeedback={manualSyncFeedback}

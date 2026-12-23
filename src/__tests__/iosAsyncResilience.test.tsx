@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DegradedHomeView } from '../components/home/WelcomeLandingView';
+import { SyncStatusBar } from '../components/home/SyncStatusBar';
 import type { Expense, TripMember, TripSummary } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import { getOutboxMutationsForTrip, wipeAllLocalData } from '../storage';
@@ -1354,5 +1355,182 @@ describe('iOS async resilience (Group A)', () => {
     expect(sawDegradedDuringRetry).toBe(false);
     expect(syncCtx.bootPhase).toBe('ready');
     expect(syncCtx.trips.length).toBe(1);
+  });
+
+  it('reports failed manualSyncNow without green Updated feedback or cooldown when refresh serves cache', async () => {
+    const { workspace } = makeTripFixture('trip_manual_sync_cache');
+    let serveCache = false;
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: workspace.trip,
+            members: workspace.members,
+            allMembers: workspace.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: serveCache ? 'cache' : 'server',
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    // Cache-only manual sync must report 'failed' and NOT start cooldown
+    serveCache = true;
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+    expect(syncCtx.manualSyncFeedback).toBe('failed');
+
+    // Subsequent server-backed manual sync succeeds (not blocked by failed cooldown!)
+    serveCache = false;
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+    expect(syncCtx.manualSyncFeedback).toBe('updated');
+  });
+
+  it('resets lastSyncLabel to em-dash on wipeDeviceAndSignOut', async () => {
+    const { workspace } = makeTripFixture('trip_wipe_resets_label');
+    const repo = createBaseMockRepo(workspace);
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.lastSyncLabel).not.toBe('—'));
+
+    await act(async () => {
+      await syncCtx.wipeDeviceAndSignOut();
+    });
+
+    expect(syncCtx.lastSyncLabel).toBe('—');
+  });
+
+  it('renders honest SyncStatusBar states when unsynced, offline, queued, degraded, or refresh failed', () => {
+    const baseProps = {
+      conflictsCount: 0,
+      isSyncing: false,
+      hasAccountUid: true,
+      onOpenConflictModal: () => undefined,
+      onSyncNow: async () => undefined,
+      onManualSyncNow: async () => undefined,
+    };
+
+    // Offline with no prior sync: no "— —" double dash
+    const { rerender, container } = render(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={false}
+          queuedCount={1}
+          lastSyncLabel="—"
+          manualSyncFeedback={null}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-visible-label').textContent).not.toContain('— —');
+    expect(screen.getByTestId('status-bar-visible-label').textContent).toContain('Offline');
+
+    // Online queued with no prior sync: must NOT say "Synced"
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          queuedCount={1}
+          lastSyncLabel="—"
+          manualSyncFeedback={null}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-visible-label').textContent).not.toContain('Synced');
+    expect(screen.getByTestId('status-bar-visible-label').textContent).toContain('Not synced yet');
+
+    // Degraded with old timestamp: must NOT render green checkmark or "Synced"
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          isDegraded={true}
+          queuedCount={0}
+          lastSyncLabel="08:12"
+          manualSyncFeedback="updated"
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Not synced yet');
+    expect(container.querySelector('.text-\\[var\\(--rm-pos\\)\\]')).toBeNull();
+
+    // Failed manual refresh: warning icon + localized text, never green check
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          queuedCount={0}
+          lastSyncLabel="—"
+          manualSyncFeedback="failed"
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Could not refresh');
+    expect(container.querySelector('.text-\\[var\\(--rm-pos\\)\\]')).toBeNull();
+  });
+
+  it('does not update lastSyncLabel when passiveRefreshHomeTrips reads only from cache', async () => {
+    const { workspace } = makeTripFixture('trip_passive_cache_label');
+    let tripUpdatedAt = workspace.trip.updatedAtIso;
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: { ...workspace.trip, updatedAtIso: tripUpdatedAt },
+            members: workspace.members,
+            allMembers: workspace.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: 'cache',
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    // Force tripsChanged === true while source remains 'cache'
+    tripUpdatedAt = '2026-12-23T12:00:00.000Z';
+    await act(async () => {
+      await syncCtx.passiveRefreshHomeTrips();
+    });
+    expect(syncCtx.lastSyncLabel).toBe('—');
   });
 });

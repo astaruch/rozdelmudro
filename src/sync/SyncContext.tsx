@@ -354,7 +354,7 @@ function writeGuestHomeEnteredSession(entered: boolean): void {
   }
 }
 
-export type ManualSyncFeedback = 'updated' | 'cooldown' | null;
+export type ManualSyncFeedback = 'updated' | 'cooldown' | 'failed' | null;
 
 export interface ResolvedInboxItem {
   id: string;
@@ -1478,6 +1478,9 @@ export function SyncProvider({
     authRevokedNoSessionRef.current = next;
     if (isMountedRef.current) {
       setAuthRevokedNoSession((prev) => (prev === next ? prev : next));
+      if (next) {
+        setLastSyncLabel('—');
+      }
     }
   }, []);
 
@@ -3035,7 +3038,9 @@ export function SyncProvider({
           prev.length === 0 && resolvedPointers.length === 0 ? prev : resolvedPointers,
         );
       }
-      updateLastSyncTimestamp();
+      if (tripsRead.source === 'server') {
+        updateLastSyncTimestamp();
+      }
       triggerPassiveUpdatedCue();
       return true;
     } catch (err: unknown) {
@@ -3666,27 +3671,28 @@ export function SyncProvider({
     };
   }, [handleParsedLocation]);
 
-  const syncNow = useCallback(
-    async (syncOptions?: { bypassLedgerCache?: boolean }) => {
+  const runSyncNowInternal = useCallback(
+    async (syncOptions?: { bypassLedgerCache?: boolean }): Promise<boolean> => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        return;
+        return false;
       }
       if (isNoSessionNow()) {
-        return;
+        return false;
       }
       if (
         repository.mode === 'firebase' &&
         accountRef.current.uid === '' &&
         !repository.getCurrentUid()
       ) {
-        return;
+        return false;
       }
       if (authTransitionInFlightRef.current) {
-        return;
+        return false;
       }
       if (isSyncingRef.current) {
-        return;
+        return false;
       }
+      let confirmedServerSync = false;
       isSyncingRef.current = true;
       setIsSyncing(true);
       try {
@@ -3731,18 +3737,29 @@ export function SyncProvider({
             await drainTripOutbox(tId, repository);
           }
           await refreshStateForTripIds(undefined, syncOptions);
-          if (tripsReadRef.current.source === 'server') {
+          if (tripsReadRef.current.source === 'server' && bootPhaseRef.current !== 'degraded') {
             updateLastSyncTimestamp();
+            confirmedServerSync = true;
           }
         });
+      } catch {
+        return false;
       } finally {
         isSyncingRef.current = false;
         if (isMountedRef.current) {
           setIsSyncing(false);
         }
       }
+      return confirmedServerSync;
     },
     [isNoSessionNow, refreshStateForTripIds, repository, trackAsyncOp, updateLastSyncTimestamp],
+  );
+
+  const syncNow = useCallback(
+    async (syncOptions?: { bypassLedgerCache?: boolean }): Promise<void> => {
+      await runSyncNowInternal(syncOptions);
+    },
+    [runSyncNowInternal],
   );
   syncNowRef.current = syncNow;
 
@@ -3763,6 +3780,7 @@ export function SyncProvider({
       clearOwnCommittedRecords();
       inFlightPassiveTripRefreshRef.current.clear();
       foregroundCoordinatorRef.current?.reset();
+      setLastSyncLabel('—');
     }
     prevOwnCommitUidRef.current = account.uid;
   }, [account.uid]);
@@ -3836,6 +3854,12 @@ export function SyncProvider({
       return;
     }
 
+    const syncedFromServer = await runSyncNowInternal({ bypassLedgerCache: true });
+    if (!syncedFromServer) {
+      showManualSyncFeedback('failed');
+      return;
+    }
+
     lastManualSyncMsRef.current = nowMs;
     try {
       window.sessionStorage.setItem(manualSyncStorageKey, String(nowMs));
@@ -3852,9 +3876,8 @@ export function SyncProvider({
       }
     }
 
-    await syncNow({ bypassLedgerCache: true });
     showManualSyncFeedback('updated');
-  }, [isNoSessionNow, repository, showManualSyncFeedback, syncNow]);
+  }, [isNoSessionNow, repository, runSyncNowInternal, showManualSyncFeedback]);
 
   const isNoSessionNowRef = useRef(isNoSessionNow);
   isNoSessionNowRef.current = isNoSessionNow;
@@ -6445,6 +6468,7 @@ export function SyncProvider({
         pendingAnonymousTransferRef.current = null;
         setPendingAnonymousTransfer(null);
         setManualSyncFeedback(null);
+        setLastSyncLabel('—');
         rawTripsRef.current = [];
         setRawTrips([]);
         myTripRequestsRef.current = [];
@@ -6674,6 +6698,7 @@ export function SyncProvider({
         pendingAnonymousTransferRef.current = null;
         setPendingAnonymousTransfer(null);
         setManualSyncFeedback(null);
+        setLastSyncLabel('—');
         rawTripsRef.current = [];
         setRawTrips([]);
         myTripRequestsRef.current = [];

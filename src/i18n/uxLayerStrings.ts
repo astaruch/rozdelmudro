@@ -337,8 +337,10 @@ export interface UxLayerDictionary {
   manualSyncBtnAriaLabel: string;
   statusOnlineCompact: (hhmm: string) => string;
   statusNotSyncedYet: string;
+  statusOfflineUnsynced: string;
   manualSyncUpdatedAt: (hhmm: string) => string;
   manualSyncJustUpdated: string;
+  manualSyncFailed: string;
   passiveSyncUpdatedCue: string;
 
   homeReturningUserHint: string;
@@ -876,8 +878,10 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnAriaLabel: 'Obnoviť · skontrolovať nové zmeny',
   statusOnlineCompact: (hhmm) => `Synchronizované · ${hhmm}`,
   statusNotSyncedYet: 'Zatiaľ nesynchronizované',
+  statusOfflineUnsynced: 'Ste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizované · ${hhmm}`,
   manualSyncJustUpdated: 'Práve aktualizované',
+  manualSyncFailed: 'Nepodarilo sa aktualizovať',
   passiveSyncUpdatedCue: 'Výlet bol aktualizovaný',
 
   homeReturningUserHint: 'Máte už výlety na inom zariadení?',
@@ -1460,8 +1464,10 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnAriaLabel: 'Obnovit · zkontrolovat nové změny',
   statusOnlineCompact: (hhmm) => `Synchronizováno · ${hhmm}`,
   statusNotSyncedYet: 'Zatím nesynchronizováno',
+  statusOfflineUnsynced: 'Jste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizováno · ${hhmm}`,
   manualSyncJustUpdated: 'Právě aktualizováno',
+  manualSyncFailed: 'Nepodařilo se aktualizovat',
   passiveSyncUpdatedCue: 'Výlet byl aktualizován',
 
   homeReturningUserHint: 'Máte již výlety na jiném zařízení?',
@@ -2029,8 +2035,10 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnAriaLabel: 'Refresh · check for updates',
   statusOnlineCompact: (hhmm) => `Synced · ${hhmm}`,
   statusNotSyncedYet: 'Not synced yet',
+  statusOfflineUnsynced: 'Offline',
   manualSyncUpdatedAt: (hhmm) => `Updated · ${hhmm}`,
   manualSyncJustUpdated: 'Just updated',
+  manualSyncFailed: 'Could not refresh',
   passiveSyncUpdatedCue: 'Trip updated',
 
   homeReturningUserHint: 'Already have trips on another device?',
