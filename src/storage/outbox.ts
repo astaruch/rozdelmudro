@@ -311,7 +311,9 @@ export async function enqueueOutboxMutation(
  * Used by global Sign-Out / Wipe guards and pre-drain discovery so unsent offline
  * mutations in non-active trips are never overlooked.
  */
-export async function getAllOutboxMutations(): Promise<OutboxMutation[]> {
+export async function getAllOutboxMutations(
+  options?: { throwOnError?: boolean },
+): Promise<OutboxMutation[]> {
   if (typeof indexedDB === 'undefined' || typeof indexedDB.open !== 'function') {
     return [];
   }
@@ -319,7 +321,10 @@ export async function getAllOutboxMutations(): Promise<OutboxMutation[]> {
     const db = await getOutboxDb();
     const list = await db.getAll(MUTATIONS_STORE);
     return sortMutationsFifo(list);
-  } catch {
+  } catch (err: unknown) {
+    if (options?.throwOnError) {
+      throw err;
+    }
     return [];
   }
 }

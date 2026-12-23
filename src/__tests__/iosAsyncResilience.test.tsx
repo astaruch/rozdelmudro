@@ -2441,4 +2441,119 @@ describe('iOS async resilience (Group A)', () => {
     expect(resolved?.description).toBe('Mine Kept');
     expect(resolved?.revision).toBe(3);
   });
+
+  it('does not erase a newly queued edit when an in-flight full refresh finishes after drain failure', async () => {
+    const { trip, workspace } = makeTripFixture('trip_full_refresh_outbox_race');
+    let wsCalls = 0;
+    let resolveSlowWs!: (ws: TripWorkspace) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => {
+        wsCalls += 1;
+        if (wsCalls === 1) {
+          return workspace;
+        }
+        return new Promise<TripWorkspace>((resolve) => {
+          resolveSlowWs = resolve;
+        });
+      },
+      commitOutboxMutationTransaction: async () => {
+        throw new Error('Transient network failure');
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    // Start a slow full refresh (getTripWorkspace stays pending)
+    const slowRefreshPromise = syncCtx.refreshAll();
+    await waitFor(() => expect(wsCalls).toBe(2));
+
+    // User saves an expense while the slow full refresh is in flight; drain fails -> stays queued
+    const queuedExp = makeExpense(trip.id, 'exp_race_queued', 'Queued During Full Refresh');
+    await act(async () => {
+      await syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: queuedExp.id,
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: queuedExp,
+      });
+    });
+    expect(syncCtx.queuedCount).toBe(1);
+
+    // Slow full refresh finishes; it must read outbox AFTER workspace settles and preserve the queued edit
+    await act(async () => {
+      resolveSlowWs(workspace);
+      await slowRefreshPromise;
+    });
+
+    expect(syncCtx.queuedCount).toBe(1);
+    expect(syncCtx.activeExpenses.some((e) => e.id === queuedExp.id)).toBe(true);
+  });
+
+  it('does not write lastSyncLabel or rm_last_sync_hhmm when a synchronous drain settles after wipe', async () => {
+    const { trip, workspace } = makeTripFixture('trip_sync_drain_post_wipe');
+    let resolveCommit!: (outcome: { status: 'committed'; expense: Expense }) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      commitOutboxMutationTransaction: async () =>
+        new Promise((resolve) => {
+          resolveCommit = resolve;
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    const expWipe = makeExpense(trip.id, 'exp_wipe_race', 'Pre-Wipe Save');
+    const savePromise = syncCtx.submitExpenseMutation({
+      tripId: trip.id,
+      expenseId: expWipe.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: expWipe,
+    });
+    await waitFor(() => expect(typeof resolveCommit).toBe('function'));
+
+    // Wipe device while the synchronous drain transaction is still in flight
+    await act(async () => {
+      await syncCtx.wipeDeviceAndSignOut();
+    });
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+
+    // Now the pre-wipe drain resolves within the 12s window
+    await act(async () => {
+      resolveCommit({ status: 'committed', expense: expWipe });
+      await savePromise.catch(() => undefined);
+    });
+
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+  });
 });
