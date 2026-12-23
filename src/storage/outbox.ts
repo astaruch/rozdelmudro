@@ -396,6 +396,53 @@ export function applyOutboxOverlay(
   return Array.from(byId.values());
 }
 
+function normalizeExpenseDescriptionForCompare(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.replace(/\p{Cc}|\p{Cf}/gu, '').trim().slice(0, 160);
+}
+
+function areNumberMapsEqual(
+  a: Readonly<Record<string, number>>,
+  b: Readonly<Record<string, number>>,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) {
+    return false;
+  }
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Compares user-authored expense fields (ignoring server timestamps/revisions) so an idempotent
+ * `create` retry after a lost response can detect whether a newer edit was coalesced locally.
+ */
+export function areExpenseContentsEqual(a: Expense, b: Expense): boolean {
+  return (
+    a.type === b.type &&
+    normalizeExpenseDescriptionForCompare(a.description) ===
+      normalizeExpenseDescriptionForCompare(b.description) &&
+    a.payerMemberId === b.payerMemberId &&
+    a.originalAmountMinor === b.originalAmountMinor &&
+    a.originalCurrency === b.originalCurrency &&
+    a.fxRateToBase === b.fxRateToBase &&
+    a.fxRateSource === b.fxRateSource &&
+    a.baseAmountMinor === b.baseAmountMinor &&
+    a.splitMode === b.splitMode &&
+    a.expenseDate === b.expenseDate &&
+    Boolean(a.isDeleted) === Boolean(b.isDeleted) &&
+    areNumberMapsEqual(a.splitInputs, b.splitInputs) &&
+    areNumberMapsEqual(a.splitsBaseMinorUnits, b.splitsBaseMinorUnits)
+  );
+}
+
 /**
  * Marks an Outbox mutation as `'syncing'` before starting a Firestore `runTransaction` attempt.
  */
@@ -406,6 +453,33 @@ export async function markOutboxSyncing(opId: string, nowMs = Date.now()): Promi
   if (!existing) {
     await tx.done;
     throw new Error(`Outbox mutation "${opId}" not found`);
+  }
+
+  const updated: OutboxMutation = {
+    ...existing,
+    status: 'syncing',
+    syncingSinceMs: nowMs,
+    syncingAttemptToken: generateAttemptToken(),
+  };
+  await tx.store.put(updated);
+  await tx.done;
+  return updated;
+}
+
+/**
+ * Atomically claims a `'queued'` Outbox mutation for syncing and returns the latest record.
+ * Returns `null` if the entry was concurrently cancelled, removed, or is no longer `'queued'`.
+ */
+export async function claimOutboxMutationForSync(
+  opId: string,
+  nowMs = Date.now(),
+): Promise<OutboxMutation | null> {
+  const db = await getOutboxDb();
+  const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
+  const existing = await tx.store.get(opId);
+  if (!existing || existing.status !== 'queued') {
+    await tx.done;
+    return null;
   }
 
   const updated: OutboxMutation = {
@@ -601,6 +675,7 @@ export async function completeCommittedOutboxMutation(
   opId: string,
   expectedAttemptToken: string,
   committedExpense: Expense,
+  options?: { forceRebaseIfAttemptMatches?: boolean },
 ): Promise<'removed' | 'rebased' | 'preserved' | 'missing'> {
   const db = await getOutboxDb();
   const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
@@ -610,30 +685,24 @@ export async function completeCommittedOutboxMutation(
     return 'missing';
   }
 
-  if (existing.status === 'syncing' && existing.syncingAttemptToken === expectedAttemptToken) {
-    await tx.store.delete(opId);
-    await tx.done;
-    return 'removed';
-  }
-
-  if (existing.status === 'queued') {
-    const rebasedOpType: OutboxMutation['opType'] = existing.proposedExpense.isDeleted
+  const buildRebased = (record: OutboxMutation): OutboxMutation => {
+    const rebasedOpType: OutboxMutation['opType'] = record.proposedExpense.isDeleted
       ? 'soft-delete'
-      : committedExpense.isDeleted && !existing.proposedExpense.isDeleted
+      : committedExpense.isDeleted && !record.proposedExpense.isDeleted
         ? 'restore'
         : 'update';
-    const rebased: OutboxMutation = {
-      opId: existing.opId,
-      tripId: existing.tripId,
-      expenseId: existing.expenseId,
-      ...(existing.authorUid ? { authorUid: existing.authorUid } : {}),
+    return {
+      opId: record.opId,
+      tripId: record.tripId,
+      expenseId: record.expenseId,
+      ...(record.authorUid ? { authorUid: record.authorUid } : {}),
       opType: rebasedOpType,
       baseRevision: committedExpense.revision,
       baseSnapshot: cloneExpense(committedExpense),
       proposedExpense: {
-        ...cloneExpense(existing.proposedExpense),
-        id: existing.expenseId,
-        tripId: existing.tripId,
+        ...cloneExpense(record.proposedExpense),
+        id: record.expenseId,
+        tripId: record.tripId,
         createdByMemberId: committedExpense.createdByMemberId,
         createdByUid: committedExpense.createdByUid,
         createdAtIso: committedExpense.createdAtIso,
@@ -641,9 +710,26 @@ export async function completeCommittedOutboxMutation(
       },
       status: 'queued',
       retryCount: 0,
-      queuedAtIso: existing.queuedAtIso,
+      queuedAtIso: record.queuedAtIso,
     };
-    await tx.store.put(rebased);
+  };
+
+  if (existing.status === 'syncing' && existing.syncingAttemptToken === expectedAttemptToken) {
+    if (options?.forceRebaseIfAttemptMatches && committedExpense.revision > existing.baseRevision) {
+      await tx.store.put(buildRebased(existing));
+      await tx.done;
+      return 'rebased';
+    }
+    await tx.store.delete(opId);
+    await tx.done;
+    return 'removed';
+  }
+
+  if (existing.status === 'queued') {
+    // Only advance baseRevision upward so an out-of-order lower-revision commit never downgrades it
+    if (committedExpense.revision > existing.baseRevision) {
+      await tx.store.put(buildRebased(existing));
+    }
     await tx.done;
     return 'rebased';
   }

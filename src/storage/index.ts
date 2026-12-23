@@ -29,6 +29,8 @@ export {
 
 export {
   applyOutboxOverlay,
+  areExpenseContentsEqual,
+  claimOutboxMutationForSync,
   clearAllOutboxMutations,
   closeAndDeleteOutboxDb,
   completeCommittedOutboxMutation,

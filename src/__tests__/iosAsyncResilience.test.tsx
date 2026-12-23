@@ -2845,4 +2845,178 @@ describe('iOS async resilience (Group A)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('commits fresh coalesced payload for queued op2 edited while op1 is draining, and skips cancelled creates without aborting', async () => {
+    const { trip, workspace } = makeTripFixture('trip_p1_fresh_claim');
+    const committedById = new Map<string, Expense>();
+    let resolveOp1!: (outcome: { status: 'committed'; expense: Expense }) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => ({
+        ...workspace,
+        expenses: Array.from(committedById.values()),
+      }),
+      commitOutboxMutationTransaction: async (mut) => {
+        if (mut.expenseId === 'exp_q1') {
+          return new Promise((resolve) => {
+            resolveOp1 = resolve;
+          });
+        }
+        const committed: Expense = {
+          ...mut.proposedExpense,
+          revision: mut.baseRevision + 1,
+        };
+        committedById.set(committed.id, committed);
+        return { status: 'committed', expense: committed };
+      },
+    });
+
+    const exp1 = makeExpense(trip.id, 'exp_q1', 'First');
+    const exp2Old = makeExpense(trip.id, 'exp_q2', 'Second Old');
+    const expCancel = makeExpense(trip.id, 'exp_q_cancel', 'Will Cancel');
+    const exp3 = makeExpense(trip.id, 'exp_q3', 'Third After Cancel');
+
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: exp1.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: exp1,
+      queuedAtIso: '2026-12-01T10:00:01.000Z',
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: exp2Old.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: exp2Old,
+      queuedAtIso: '2026-12-01T10:00:02.000Z',
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: expCancel.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: expCancel,
+      queuedAtIso: '2026-12-01T10:00:03.000Z',
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: exp3.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: exp3,
+      queuedAtIso: '2026-12-01T10:00:04.000Z',
+    });
+
+    const { drainTripOutbox } = await import('../sync/outboxDrainer');
+    const drainPromise = drainTripOutbox(trip.id, repo);
+
+    await waitFor(() => expect(typeof resolveOp1).toBe('function'));
+
+    // While exp_q1 is in flight: edit queued exp_q2 AND cancel queued exp_q_cancel
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: exp2Old.id,
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: exp2Old,
+      proposedExpense: {
+        ...exp2Old,
+        description: 'Second Updated 25 EUR',
+        originalAmountMinor: 2500,
+        baseAmountMinor: 2500,
+        splitsBaseMinorUnits: { m_guest: 2500 },
+      },
+    });
+    const cancelled = await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: expCancel.id,
+      opType: 'soft-delete',
+      baseRevision: 1,
+      baseSnapshot: expCancel,
+      proposedExpense: { ...expCancel, isDeleted: true },
+    });
+    expect(cancelled).toBeNull();
+
+    // Release exp_q1; drain must commit updated exp_q2 (25 EUR), skip cancelled exp_q_cancel, and commit exp_q3
+    committedById.set(exp1.id, { ...exp1, revision: 1 });
+    resolveOp1({ status: 'committed', expense: { ...exp1, revision: 1 } });
+    const report = await drainPromise;
+
+    expect(report.errors).toEqual([]);
+    expect(committedById.get('exp_q2')?.description).toBe('Second Updated 25 EUR');
+    expect(committedById.get('exp_q2')?.baseAmountMinor).toBe(2500);
+    expect(committedById.has('exp_q_cancel')).toBe(false);
+    expect(committedById.get('exp_q3')?.description).toBe('Third After Cancel');
+    expect(await getOutboxMutationsForTrip(trip.id)).toEqual([]);
+  });
+
+  it('rebases and updates a coalesced edit after an ambiguous rev-1 create retry returns older server content', async () => {
+    const { trip, workspace } = makeTripFixture('trip_b2_create_rebase');
+    const expOld = makeExpense(trip.id, 'exp_ambig_1', 'Old Create 10 EUR');
+    const expNew: Expense = {
+      ...expOld,
+      description: 'New Edited 25 EUR',
+      originalAmountMinor: 2500,
+      baseAmountMinor: 2500,
+      splitsBaseMinorUnits: { m_guest: 2500 },
+    };
+    const serverStore = new Map<string, Expense>([[expOld.id, { ...expOld, revision: 1 }]]);
+    const calls: Array<{ opType: string; baseRevision: number; desc: string }> = [];
+
+    const repo = createBaseMockRepo(workspace, {
+      commitOutboxMutationTransaction: async (mut) => {
+        calls.push({
+          opType: mut.opType,
+          baseRevision: mut.baseRevision,
+          desc: mut.proposedExpense.description,
+        });
+        if (mut.opType === 'create') {
+          const existing = serverStore.get(mut.expenseId);
+          if (existing && existing.revision === 1) {
+            // Simulate idempotent rev-1 shortcut returning the older server content
+            return { status: 'committed', expense: existing };
+          }
+        }
+        const next: Expense = { ...mut.proposedExpense, revision: mut.baseRevision + 1 };
+        serverStore.set(next.id, next);
+        return { status: 'committed', expense: next };
+      },
+    });
+
+    // Simulate offline create + coalesced newer edit before retry
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: expOld.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: expOld,
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: trip.id,
+      expenseId: expOld.id,
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: expOld,
+      proposedExpense: expNew,
+    });
+
+    const { drainTripOutbox } = await import('../sync/outboxDrainer');
+    const report = await drainTripOutbox(trip.id, repo);
+
+    expect(report.errors).toEqual([]);
+    expect(calls).toEqual([
+      { opType: 'create', baseRevision: 0, desc: 'New Edited 25 EUR' },
+      { opType: 'update', baseRevision: 1, desc: 'New Edited 25 EUR' },
+    ]);
+    expect(serverStore.get(expOld.id)?.description).toBe('New Edited 25 EUR');
+    expect(serverStore.get(expOld.id)?.revision).toBe(2);
+    expect(await getOutboxMutationsForTrip(trip.id)).toEqual([]);
+  });
 });

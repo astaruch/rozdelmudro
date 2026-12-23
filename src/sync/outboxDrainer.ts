@@ -10,10 +10,11 @@
 import type { Expense, OutboxMutation } from '../domain/types';
 import { normalizeBaseScope } from '../pwa/appUpdateManager';
 import {
+  areExpenseContentsEqual,
+  claimOutboxMutationForSync,
   completeCommittedOutboxMutation,
   getOutboxMutationsForTrip,
   markOutboxConflictIfAttemptMatches,
-  markOutboxSyncing,
   recoverStaleSyncingMutations,
   removeOutboxMutationIfAttemptMatches,
   requeueOutboxMutationIfAttemptMatches,
@@ -49,6 +50,7 @@ const OWN_COMMIT_TAB_ID =
     : `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
 const inFlightTripDrains = new Map<string, Promise<DrainOutboxReport>>();
+const activelyExecutingTripDrains = new Set<string>();
 const ownCommitRegistry = new Map<string, OwnCommitRecord[]>();
 const ownCommitListeners = new Set<(record: OwnCommitRecord) => void>();
 const localTabEnqueuedOpIds = new Set<string>();
@@ -393,7 +395,7 @@ export function resetOwnCommitTrackingForTests(options?: { keepSessionStorage?: 
 }
 
 export function hasInFlightTripDrain(tripId: string): boolean {
-  return inFlightTripDrains.has(tripId);
+  return activelyExecutingTripDrains.has(tripId);
 }
 
 export async function waitForInFlightTripDrain(tripId: string): Promise<boolean> {
@@ -416,137 +418,155 @@ async function executeDrainTripOutbox(
   tripId: string,
   repo: TripRepository,
 ): Promise<DrainOutboxReport> {
-  if (typeof indexedDB !== 'undefined' && typeof indexedDB.open === 'function') {
-    await recoverStaleSyncingMutations(tripId).catch(() => 0);
-  }
-
-  const report: DrainOutboxReport = {
-    tripId,
-    committedCount: 0,
-    conflictCount: 0,
-    committedExpenses: [],
-    conflicts: [],
-    errors: [],
-    processedOpIds: [],
-  };
-
-  const attemptedOpIds = new Set<string>();
-
-  // Loop until no newly enqueued `'queued'` mutations remain for this trip (unless a
-  // trip-level/network error aborts the pass).
-  while (true) {
-    const allMutations = await safeGetOutboxMutationsForTrip(tripId);
-    const queued = allMutations.filter(
-      (m) => m.status === 'queued' && !attemptedOpIds.has(m.opId),
-    );
-    if (queued.length === 0) {
-      break;
+  activelyExecutingTripDrains.add(tripId);
+  try {
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.open === 'function') {
+      await recoverStaleSyncingMutations(tripId).catch(() => 0);
     }
 
-    let abortedOnTripError = false;
-    for (const mutation of queued) {
-      attemptedOpIds.add(mutation.opId);
-      const syncingRecord = await markOutboxSyncing(mutation.opId);
-      const attemptToken = syncingRecord.syncingAttemptToken ?? '';
-      try {
-        const outcome = await repo.commitOutboxMutationTransaction(mutation);
-        if (outcome.status === 'committed') {
-          const completion = await completeCommittedOutboxMutation(
-            mutation.opId,
-            attemptToken,
-            outcome.expense,
-          );
-          recordOwnCommittedExpense(outcome.expense, mutation.opId, {
-            requireLocalEnqueued: true,
-          });
-          report.committedCount += 1;
-          report.committedExpenses.push(outcome.expense);
-          if (completion === 'rebased') {
-            // A newer edit coalesced into the same opId while this transaction was in flight;
-            // re-allow this opId in the drain loop so the rebased edit drains immediately.
-            attemptedOpIds.delete(mutation.opId);
-          } else {
-            report.processedOpIds.push(mutation.opId);
-          }
-        } else {
-          const conflicted = await markOutboxConflictIfAttemptMatches(
-            mutation.opId,
-            attemptToken,
-            outcome.serverExpense,
-          );
-          if (conflicted) {
-            report.conflictCount += 1;
-            report.conflicts.push(conflicted);
-            report.processedOpIds.push(mutation.opId);
-          } else {
-            attemptedOpIds.delete(mutation.opId);
-          }
-        }
-      } catch (err: unknown) {
-        const errorMessage = err instanceof Error ? err.message : 'Outbox transaction failed';
-        const errCode = (err as { code?: string })?.code;
-        const isPermissionDeniedError =
-          (err instanceof SyncEngineError && err.code === 'PERMISSION_DENIED') ||
-          errCode === 'PERMISSION_DENIED' ||
-          errCode === 'permission-denied' ||
-          (typeof errCode === 'string' && errCode.endsWith('/permission-denied'));
-        const isValidationEvictableError =
-          err instanceof SyncEngineError &&
-          (err.code === 'VALIDATION_ERROR' || err.code === 'INVALID_INPUT');
-        const activeUid = repo.getCurrentUid();
-        // Never delete queued edits on PERMISSION_DENIED when the session is missing or switched
-        // away from the mutation's original author UID (e.g., revoked Firebase session).
-        const isDifferentAuthorPermissionDenied =
-          isPermissionDeniedError &&
-          Boolean(activeUid && mutation.authorUid && activeUid !== mutation.authorUid);
-        const isAuthorMismatchPermissionDenied =
-          isPermissionDeniedError && (!activeUid || isDifferentAuthorPermissionDenied);
-        const isTerminalEvictableError =
-          isValidationEvictableError ||
-          (isPermissionDeniedError && !isAuthorMismatchPermissionDenied);
+    const report: DrainOutboxReport = {
+      tripId,
+      committedCount: 0,
+      conflictCount: 0,
+      committedExpenses: [],
+      conflicts: [],
+      errors: [],
+      processedOpIds: [],
+    };
 
-        let attemptMatched = true;
-        try {
-          if (isTerminalEvictableError) {
-            // Evict terminal unauthorized/invalid mutations only if this attempt still owns the record
-            attemptMatched = await removeOutboxMutationIfAttemptMatches(mutation.opId, attemptToken);
-          } else {
-            // Safely restore transient network/transaction or session-mismatch failures back to 'queued'
-            attemptMatched = await requeueOutboxMutationIfAttemptMatches(
-              mutation.opId,
-              attemptToken,
-              errorMessage,
-            );
-          }
-        } catch {
-          // Ignore recovery errors if DB was concurrently wiped
-        }
-        report.errors.push(errorMessage);
-        if (attemptMatched) {
-          report.processedOpIds.push(mutation.opId);
-        } else {
-          attemptedOpIds.delete(mutation.opId);
-        }
+    const attemptedOpIds = new Set<string>();
 
-        const isItemScopedError =
-          isTerminalEvictableError ||
-          isDifferentAuthorPermissionDenied ||
-          (err instanceof SyncEngineError && err.code === 'NOT_FOUND');
+    // Loop until no newly enqueued `'queued'` mutations remain for this trip (unless a
+    // trip-level/network error aborts the pass).
+    while (true) {
+      const allMutations = await safeGetOutboxMutationsForTrip(tripId);
+      const queued = allMutations.filter(
+        (m) => m.status === 'queued' && !attemptedOpIds.has(m.opId),
+      );
+      if (queued.length === 0) {
+        break;
+      }
 
-        if (isItemScopedError) {
+      let abortedOnTripError = false;
+      for (const mutation of queued) {
+        attemptedOpIds.add(mutation.opId);
+        // Atomically claim the latest IndexedDB snapshot; skip cleanly if concurrently cancelled
+        const syncingRecord = await claimOutboxMutationForSync(mutation.opId);
+        if (!syncingRecord) {
           continue;
         }
-        abortedOnTripError = true;
+        const attemptToken = syncingRecord.syncingAttemptToken ?? '';
+        try {
+          const outcome = await repo.commitOutboxMutationTransaction(syncingRecord);
+          if (outcome.status === 'committed') {
+            // If an idempotent `create` retry returned an older rev-1 server snapshot while a
+            // newer local edit had already coalesced into the create, rebase & re-drain as update.
+            const needsCreateRebase =
+              syncingRecord.opType === 'create' &&
+              !areExpenseContentsEqual(outcome.expense, syncingRecord.proposedExpense);
+            const completion = await completeCommittedOutboxMutation(
+              syncingRecord.opId,
+              attemptToken,
+              outcome.expense,
+              { forceRebaseIfAttemptMatches: needsCreateRebase },
+            );
+            recordOwnCommittedExpense(outcome.expense, syncingRecord.opId, {
+              requireLocalEnqueued: true,
+            });
+            report.committedCount += 1;
+            report.committedExpenses.push(outcome.expense);
+            if (completion === 'rebased') {
+              // A newer edit coalesced into the same opId (or differed from rev-1 server snapshot);
+              // re-allow this opId in the drain loop so the rebased edit drains immediately.
+              attemptedOpIds.delete(syncingRecord.opId);
+            } else {
+              report.processedOpIds.push(syncingRecord.opId);
+            }
+          } else {
+            const conflicted = await markOutboxConflictIfAttemptMatches(
+              syncingRecord.opId,
+              attemptToken,
+              outcome.serverExpense,
+            );
+            if (conflicted) {
+              report.conflictCount += 1;
+              report.conflicts.push(conflicted);
+              report.processedOpIds.push(syncingRecord.opId);
+            } else {
+              attemptedOpIds.delete(syncingRecord.opId);
+            }
+          }
+        } catch (err: unknown) {
+          const errorMessage = err instanceof Error ? err.message : 'Outbox transaction failed';
+          const errCode = (err as { code?: string })?.code;
+          const isPermissionDeniedError =
+            (err instanceof SyncEngineError && err.code === 'PERMISSION_DENIED') ||
+            errCode === 'PERMISSION_DENIED' ||
+            errCode === 'permission-denied' ||
+            (typeof errCode === 'string' && errCode.endsWith('/permission-denied'));
+          const isValidationEvictableError =
+            err instanceof SyncEngineError &&
+            (err.code === 'VALIDATION_ERROR' || err.code === 'INVALID_INPUT');
+          const activeUid = repo.getCurrentUid();
+          // Never delete queued edits on PERMISSION_DENIED when the session is missing or switched
+          // away from the mutation's original author UID (e.g., revoked Firebase session).
+          const isDifferentAuthorPermissionDenied =
+            isPermissionDeniedError &&
+            Boolean(activeUid && syncingRecord.authorUid && activeUid !== syncingRecord.authorUid);
+          const isAuthorMismatchPermissionDenied =
+            isPermissionDeniedError && (!activeUid || isDifferentAuthorPermissionDenied);
+          const isTerminalEvictableError =
+            isValidationEvictableError ||
+            (isPermissionDeniedError && !isAuthorMismatchPermissionDenied);
+
+          let attemptMatched = true;
+          try {
+            if (isTerminalEvictableError) {
+              // Evict terminal unauthorized/invalid mutations only if this attempt still owns the record
+              attemptMatched = await removeOutboxMutationIfAttemptMatches(
+                syncingRecord.opId,
+                attemptToken,
+              );
+            } else {
+              // Safely restore transient network/transaction or session-mismatch failures back to 'queued'
+              attemptMatched = await requeueOutboxMutationIfAttemptMatches(
+                syncingRecord.opId,
+                attemptToken,
+                errorMessage,
+              );
+            }
+          } catch {
+            // Ignore recovery errors if DB was concurrently wiped
+          }
+          report.errors.push(errorMessage);
+          if (attemptMatched) {
+            report.processedOpIds.push(syncingRecord.opId);
+          } else {
+            attemptedOpIds.delete(syncingRecord.opId);
+          }
+
+          const isItemScopedError =
+            isTerminalEvictableError ||
+            isDifferentAuthorPermissionDenied ||
+            (err instanceof SyncEngineError && err.code === 'NOT_FOUND');
+
+          if (isItemScopedError) {
+            continue;
+          }
+          abortedOnTripError = true;
+          break;
+        }
+      }
+
+      if (abortedOnTripError) {
         break;
       }
     }
 
-    if (abortedOnTripError) {
-      break;
-    }
+    return report;
+  } finally {
+    activelyExecutingTripDrains.delete(tripId);
   }
-
-  return report;
 }
 
 async function executeWithCrossTabLock(
