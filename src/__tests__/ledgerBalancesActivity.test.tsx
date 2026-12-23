@@ -460,15 +460,17 @@ describe('Phase 3 — ExpensesView, BalancesView (PR #2 + Settle Up), ActivityLo
     expect(deletedBanner).toHaveTextContent('Michalova Koliba');
     expect(screen.queryByTestId('expense-item-exp_michal_open')).not.toBeInTheDocument();
 
-    // Click Restore Expense -> brings expense back to active list at revision 3
+    // Click Restore Expense -> brings expense back to active list and commits revision 3
     fireEvent.click(screen.getByTestId('restore-deleted-expense-btn'));
     expect(await screen.findByTestId('expense-item-exp_michal_open')).toBeInTheDocument();
     expect(screen.queryByTestId('deleted-expense-banner')).not.toBeInTheDocument();
 
-    const wsAfterRestore = await michalRepo.getTripWorkspace(created.trip.id);
-    const restoredExp = wsAfterRestore.expenses.find((e) => e.id === 'exp_michal_open')!;
-    expect(restoredExp.isDeleted).toBe(false);
-    expect(restoredExp.revision).toBe(3);
+    await waitFor(async () => {
+      const wsAfterRestore = await michalRepo.getTripWorkspace(created.trip.id);
+      const restoredExp = wsAfterRestore.expenses.find((e) => e.id === 'exp_michal_open');
+      expect(restoredExp?.isDeleted).toBe(false);
+      expect(restoredExp?.revision).toBe(3);
+    });
   });
 
   it('4. computes BalancesView (Balance, Spent Shared+Solo, Paid excluding settlements per PR #2) and 1-tap Settle Up', async () => {
