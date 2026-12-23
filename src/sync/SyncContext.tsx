@@ -273,6 +273,9 @@ export const MERGE_CONSENT_SAFE_WINDOW_MS = 13 * 60_000;
 export const BOOT_TIMEOUT_MS = 12_000;
 export const INVITE_ACCOUNT_TIMEOUT_MS = 12_000;
 export const AUTH_TRANSITION_REFRESH_TIMEOUT_MS = 12_000;
+export const POST_SAVE_DRAIN_TIMEOUT_MS = 12_000;
+export const TRIP_SCOPED_REFRESH_TIMEOUT_MS = 12_000;
+export const INBOX_IDB_TIMEOUT_MS = 4_000;
 export const GUEST_HOME_ENTERED_SESSION_KEY = 'rm_guest_home_entered_v1';
 
 export function getManualSyncStorageKey(basePath?: string): string {
@@ -2439,11 +2442,18 @@ export function SyncProvider({
       const tripsGen = ++tripsGenRef.current;
       const workspaceGen = ++workspaceGenRef.current;
       const [workspaceOutcome, tripOutbox] = await Promise.all([
-        repository
-          .getTripWorkspace(tripId, { includeActivity: true })
+        withTimeout(
+          repository.getTripWorkspace(tripId, { includeActivity: true }),
+          TRIP_SCOPED_REFRESH_TIMEOUT_MS,
+          'Trip refresh timed out',
+        )
           .then((ws) => ({ ok: true as const, ws }))
           .catch((err: unknown) => ({ ok: false as const, err })),
-        safeGetOutboxMutationsForTrip(tripId),
+        withTimeout(
+          safeGetOutboxMutationsForTrip(tripId),
+          INBOX_IDB_TIMEOUT_MS,
+          'Outbox read timed out',
+        ).catch((): OutboxMutation[] => []),
       ]);
 
       if (
@@ -2491,8 +2501,16 @@ export function SyncProvider({
         });
         nextInboxPointers =
           synthesized.length > 0
-            ? await upsertInboxPointers(synthesized).catch((): StoredInboxPointer[] => [])
-            : await listInboxPointers().catch((): StoredInboxPointer[] => []);
+            ? await withTimeout(
+                upsertInboxPointers(synthesized),
+                INBOX_IDB_TIMEOUT_MS,
+                'Inbox upsert timed out',
+              ).catch((): StoredInboxPointer[] => [])
+            : await withTimeout(
+                listInboxPointers(),
+                INBOX_IDB_TIMEOUT_MS,
+                'Inbox read timed out',
+              ).catch((): StoredInboxPointer[] => []);
       }
 
       if (
@@ -2787,8 +2805,16 @@ export function SyncProvider({
         });
         nextInboxPointers =
           synthesized.length > 0
-            ? await upsertInboxPointers(synthesized).catch((): StoredInboxPointer[] => [])
-            : await listInboxPointers().catch((): StoredInboxPointer[] => []);
+            ? await withTimeout(
+                upsertInboxPointers(synthesized),
+                INBOX_IDB_TIMEOUT_MS,
+                'Inbox upsert timed out',
+              ).catch((): StoredInboxPointer[] => [])
+            : await withTimeout(
+                listInboxPointers(),
+                INBOX_IDB_TIMEOUT_MS,
+                'Inbox read timed out',
+              ).catch((): StoredInboxPointer[] => []);
       }
 
       if (
@@ -6492,7 +6518,9 @@ export function SyncProvider({
   }, [focusExpense]);
 
   const executeExpenseMutationImmediate = useCallback(
-    async (input: EnqueueOutboxMutationInput): Promise<OutboxMutation | null> => {
+    async (
+      input: EnqueueOutboxMutationInput,
+    ): Promise<{ mutation: OutboxMutation | null; tripId: string; drainedOnline: boolean }> => {
       assertTripWritable(input.tripId);
       const ws = activeWorkspaceRef.current;
       const uid = repository.getCurrentUid() || account.uid;
@@ -6559,8 +6587,7 @@ export function SyncProvider({
           recordOwnCommittedExpense(fallbackOutcome.expense, fallbackMutation.opId);
         }
         updateLastSyncTimestamp();
-        await refreshTripScopedAfterSave(input.tripId, { drainedOnline: true });
-        return fallbackMutation;
+        return { mutation: fallbackMutation, tripId: input.tripId, drainedOnline: true };
       }
 
       // Only re-anchor non-create baseRevision/baseSnapshot when the newer revision is a
@@ -6633,29 +6660,43 @@ export function SyncProvider({
         isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
       let drainedOnline = false;
       if (queued !== null && onlineNow) {
-        const drainReport = await drainTripOutbox(normalizedInput.tripId, repository, {
-          expectedOpId: queued.opId,
-        });
-        drainedOnline = true;
-        if (drainReport.errors.length === 0) {
-          updateLastSyncTimestamp();
+        try {
+          const drainReport = await withTimeout(
+            drainTripOutbox(normalizedInput.tripId, repository, {
+              expectedOpId: queued.opId,
+            }),
+            POST_SAVE_DRAIN_TIMEOUT_MS,
+            'Outbox drain timed out',
+          );
+          drainedOnline = true;
+          if (drainReport.errors.length === 0) {
+            updateLastSyncTimestamp();
+          }
+        } catch {
+          // Outbox mutation is already durably queued; keep drainedOnline = false so
+          // mutationChainRef releases promptly and refresh surfaces the queued edit.
+          drainedOnline = false;
         }
       }
-      await refreshTripScopedAfterSave(normalizedInput.tripId, { drainedOnline });
-      return queued;
+      return { mutation: queued, tripId: normalizedInput.tripId, drainedOnline };
     },
-    [account.uid, assertTripWritable, refreshTripScopedAfterSave, repository, updateLastSyncTimestamp],
+    [account.uid, assertTripWritable, repository, updateLastSyncTimestamp],
   );
 
   const submitExpenseMutation = useCallback(
-    (input: EnqueueOutboxMutationInput): Promise<OutboxMutation | null> =>
-      runSerializedMutation(() => executeExpenseMutationImmediate(input)),
-    [executeExpenseMutationImmediate, runSerializedMutation],
+    async (input: EnqueueOutboxMutationInput): Promise<OutboxMutation | null> => {
+      const result = await runSerializedMutation(() => executeExpenseMutationImmediate(input));
+      // Keep post-save refresh outside mutationChainRef so a stalled read after Expense A
+      // can never block Expense B from reaching IndexedDB outbox.
+      await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      return result.mutation;
+    },
+    [executeExpenseMutationImmediate, refreshTripScopedAfterSave, runSerializedMutation],
   );
 
   const softDeleteExpense = useCallback(
-    (expense: Expense): Promise<void> =>
-      runSerializedMutation(async () => {
+    async (expense: Expense): Promise<void> => {
+      const result = await runSerializedMutation(async () => {
         const ws = activeWorkspaceRef.current;
         const uid = repository.getCurrentUid() || account.uid;
         const serverExpense =
@@ -6680,7 +6721,7 @@ export function SyncProvider({
         const claimedMember = pool.find((m) => m.claimedByUids.includes(uid));
         const actorMemberId = ws?.myMemberId ?? claimedMember?.id ?? uid;
 
-        await executeExpenseMutationImmediate({
+        return executeExpenseMutationImmediate({
           tripId: expense.tripId,
           expenseId: expense.id,
           opType: 'soft-delete',
@@ -6697,13 +6738,21 @@ export function SyncProvider({
             updatedByUid: uid,
           },
         });
-      }),
-    [account.uid, executeExpenseMutationImmediate, repository, runSerializedMutation],
+      });
+      await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+    },
+    [
+      account.uid,
+      executeExpenseMutationImmediate,
+      refreshTripScopedAfterSave,
+      repository,
+      runSerializedMutation,
+    ],
   );
 
   const restoreExpense = useCallback(
-    (expense: Expense): Promise<void> =>
-      runSerializedMutation(async () => {
+    async (expense: Expense): Promise<void> => {
+      const result = await runSerializedMutation(async () => {
         const ws = activeWorkspaceRef.current;
         const uid = repository.getCurrentUid() || account.uid;
         const serverExpense =
@@ -6727,7 +6776,7 @@ export function SyncProvider({
         const claimedMember = pool.find((m) => m.claimedByUids.includes(uid));
         const actorMemberId = ws?.myMemberId ?? claimedMember?.id ?? uid;
 
-        await executeExpenseMutationImmediate({
+        return executeExpenseMutationImmediate({
           tripId: expense.tripId,
           expenseId: expense.id,
           opType: 'restore',
@@ -6744,13 +6793,21 @@ export function SyncProvider({
             updatedByUid: uid,
           },
         });
-      }),
-    [account.uid, executeExpenseMutationImmediate, repository, runSerializedMutation],
+      });
+      await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+    },
+    [
+      account.uid,
+      executeExpenseMutationImmediate,
+      refreshTripScopedAfterSave,
+      repository,
+      runSerializedMutation,
+    ],
   );
 
   const recordSettlementTransfer = useCallback(
-    (transfer: SettlementTransfer, descriptionOverride?: string): Promise<Expense> =>
-      runSerializedMutation(async () => {
+    async (transfer: SettlementTransfer, descriptionOverride?: string): Promise<Expense> => {
+      const { settlementExpense, result } = await runSerializedMutation(async () => {
         const ws = activeWorkspaceRef.current;
         if (!ws) {
           throw new SyncEngineError('INVALID_INPUT', 'No active trip workspace');
@@ -6836,7 +6893,7 @@ export function SyncProvider({
           isDeleted: false,
         };
 
-        await executeExpenseMutationImmediate({
+        const result = await executeExpenseMutationImmediate({
           tripId: ws.trip.id,
           expenseId,
           opType: 'create',
@@ -6845,9 +6902,18 @@ export function SyncProvider({
           proposedExpense: settlementExpense,
         });
 
-        return settlementExpense;
-      }),
-    [account.uid, executeExpenseMutationImmediate, repository, runSerializedMutation],
+        return { settlementExpense, result };
+      });
+      await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      return settlementExpense;
+    },
+    [
+      account.uid,
+      executeExpenseMutationImmediate,
+      refreshTripScopedAfterSave,
+      repository,
+      runSerializedMutation,
+    ],
   );
 
   const isReadOnlyDemo = isDemoTripId(activeTripId) || isDemoTripId(activeWorkspace?.trip.id);

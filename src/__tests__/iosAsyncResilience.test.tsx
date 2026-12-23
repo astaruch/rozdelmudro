@@ -1,0 +1,303 @@
+import 'fake-indexeddb/auto';
+import { act, render, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Expense, TripMember, TripSummary } from '../domain/types';
+import { I18nProvider } from '../i18n/I18nContext';
+import { getOutboxMutationsForTrip, wipeAllLocalData } from '../storage';
+import { SyncProvider, useSync, type SyncContextValue } from '../sync/SyncContext';
+import type { TripRepository, TripWorkspace } from '../sync/types';
+
+function makeTripFixture(tripId = 'trip_resilience'): {
+  trip: TripSummary;
+  members: TripMember[];
+  workspace: TripWorkspace;
+} {
+  const trip: TripSummary = {
+    id: tripId,
+    name: 'Tatry Test',
+    baseCurrency: 'EUR',
+    isSettled: false,
+    adminUids: ['uid_guest'],
+    allowedUids: ['uid_guest'],
+    createdAtIso: '2026-12-01T10:00:00.000Z',
+    updatedAtIso: '2026-12-01T10:00:00.000Z',
+  };
+  const members: TripMember[] = [
+    {
+      id: 'm_guest',
+      nickname: 'Guest',
+      claimedByUids: ['uid_guest'],
+      protectionMode: 'open',
+      accountOwnerUid: null,
+      isLocked: false,
+      isArchived: false,
+      createdAtIso: '2026-12-01T10:00:00.000Z',
+    },
+  ];
+  return {
+    trip,
+    members,
+    workspace: {
+      trip,
+      members,
+      allMembers: members,
+      subgroups: [],
+      paymentProfiles: {},
+      expenses: [],
+      activity: [],
+      myMemberId: 'm_guest',
+      isAdmin: true,
+    },
+  };
+}
+
+function makeExpense(tripId: string, expenseId: string, description: string): Expense {
+  return {
+    id: expenseId,
+    tripId,
+    type: 'expense',
+    description,
+    payerMemberId: 'm_guest',
+    originalAmountMinor: 1000,
+    originalCurrency: 'EUR',
+    fxRateToBase: 1,
+    fxRateSource: 'same-currency',
+    baseAmountMinor: 1000,
+    splitMode: 'equal',
+    splitInputs: { m_guest: 1 },
+    splitsBaseMinorUnits: { m_guest: 1000 },
+    expenseDate: '2026-12-23',
+    revision: 1,
+    createdAtIso: '2026-12-23T10:00:00.000Z',
+    updatedAtIso: '2026-12-23T10:00:00.000Z',
+    createdByMemberId: 'm_guest',
+    createdByUid: 'uid_guest',
+    updatedByMemberId: 'm_guest',
+    updatedByUid: 'uid_guest',
+    isDeleted: false,
+  };
+}
+
+function createBaseMockRepo(
+  workspace: TripWorkspace,
+  overrides: Partial<TripRepository> = {},
+): TripRepository {
+  const base: TripRepository = {
+    mode: 'firebase',
+    isApprovalGateActive: true,
+    getCurrentUid: () => 'uid_guest',
+    hasPersistedSignedInSession: () => false,
+    getAccountStatus: async () => ({
+      uid: 'uid_guest',
+      isAnonymous: true,
+      linkedProvider: null,
+      displayName: '',
+      email: null,
+      emailVerified: false,
+    }),
+    getDisplayName: async () => '',
+    setDisplayName: async () => undefined,
+    linkEmailAccount: async (email) => ({
+      uid: 'uid_guest',
+      isAnonymous: false,
+      linkedProvider: 'email',
+      displayName: 'Guest',
+      email,
+      emailVerified: false,
+    }),
+    listJoinedTrips: async () => [
+      {
+        trip: workspace.trip,
+        members: workspace.members,
+        allMembers: workspace.allMembers,
+        expenses: workspace.expenses,
+        myMemberId: workspace.myMemberId,
+        isAdmin: workspace.isAdmin,
+      },
+    ],
+    listJoinedTripsWithMeta: async () => ({
+      trips: [
+        {
+          trip: workspace.trip,
+          members: workspace.members,
+          allMembers: workspace.allMembers,
+          expenses: workspace.expenses,
+          myMemberId: workspace.myMemberId,
+          isAdmin: workspace.isAdmin,
+        },
+      ],
+      source: 'server',
+    }),
+    getTripWorkspace: async () => workspace,
+    createTrip: async () => ({
+      trip: workspace.trip,
+      members: workspace.members,
+      myMemberId: 'm_guest',
+      inviteSecret: 'sec',
+      inviteUrl: 'https://example.com',
+    }),
+    previewInvite: async () => ({
+      tripId: workspace.trip.id,
+      tripName: workspace.trip.name,
+      baseCurrency: workspace.trip.baseCurrency,
+      isSettled: false,
+      members: [],
+    }),
+    joinTrip: async () => ({
+      tripId: workspace.trip.id,
+      memberId: 'm_guest',
+      tripName: workspace.trip.name,
+    }),
+    renameMember: async (_t, _m, nick) => ({ ...workspace.members[0]!, nickname: nick }),
+    addTripMember: async (_t, nick) => ({ ...workspace.members[0]!, id: 'm_new', nickname: nick }),
+    renameTrip: async (_t, name) => ({ ...workspace.trip, name }),
+    setMemberAdmin: async () => workspace.trip,
+    saveSubgroup: async (_t, input) => ({
+      id: input.id ?? 'sg_1',
+      name: input.name,
+      memberIds: input.memberIds,
+      createdAtIso: '2026-12-23T10:00:00.000Z',
+      updatedAtIso: '2026-12-23T10:00:00.000Z',
+    }),
+    deleteSubgroup: async () => undefined,
+    getSavedPaymentTemplate: async () => ({}),
+    saveSavedPaymentTemplate: async (tpl) => tpl,
+    savePaymentProfile: async () => null,
+    deletePaymentProfile: async () => undefined,
+    getNotificationPreferences: async () => ({
+      addedInvolvingMe: true,
+      editedInvolvingMe: true,
+      settledWithMe: true,
+      allTripActivity: false,
+      hideLockScreenAmounts: false,
+      mutedTripIds: [],
+    }),
+    saveNotificationPreferences: async (prefs) => prefs,
+    registerPushToken: async () => ({ enabled: false, permission: 'default', slotsCount: 0 }),
+    unregisterPushToken: async () => undefined,
+    setOrVerifyMemberPin: async () => ({
+      ok: true,
+      isLocked: true,
+      protectionMode: 'pin',
+      paymentProfileCleared: false,
+    }),
+    rotateInviteSecret: async () => ({ inviteSecret: 'sec', inviteUrl: 'https://example.com' }),
+    mergeMembers: async (_t, sourceMemberId, targetMemberId) => ({
+      tripId: workspace.trip.id,
+      sourceMemberId,
+      targetMemberId,
+      updatedExpenseCount: 0,
+    }),
+    setTripSettled: async (_t, isSettled) => ({ ...workspace.trip, isSettled }),
+    commitOutboxMutationTransaction: async (mut) => ({
+      status: 'committed',
+      expense: mut.proposedExpense,
+    }),
+    seedServerExpenseForSync: async () => undefined,
+    wipeAndSignOut: async () => wipeAllLocalData(),
+  };
+  return { ...base, ...overrides };
+}
+
+function CaptureSync({ onSync }: { onSync: (ctx: SyncContextValue) => void }) {
+  const ctx = useSync();
+  useEffect(() => {
+    onSync(ctx);
+  });
+  return null;
+}
+
+describe('iOS async resilience (Group A)', () => {
+  beforeEach(async () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
+    await wipeAllLocalData();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await wipeAllLocalData();
+  });
+
+  it('releases mutationChainRef before post-save refresh so Expense B reaches outbox while Expense A refresh hangs', async () => {
+    const { trip, workspace } = makeTripFixture('trip_chain_unblock');
+    let getWorkspaceCalls = 0;
+    const commitCalls: string[] = [];
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => {
+        getWorkspaceCalls += 1;
+        // First load resolves immediately; subsequent post-save refreshes hang forever
+        if (getWorkspaceCalls <= 1) {
+          return workspace;
+        }
+        return new Promise<TripWorkspace>(() => undefined);
+      },
+      commitOutboxMutationTransaction: async (mut) => {
+        commitCalls.push(mut.expenseId);
+        // Simulate offline/transient failure on Expense B so it stays durably queued in outbox
+        if (mut.expenseId === 'exp_b') {
+          throw new Error('network down');
+        }
+        return { status: 'committed', expense: mut.proposedExpense };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    // Fire Expense A (server commits, then post-save refresh hangs)
+    let saveAPromise!: Promise<unknown>;
+    await act(async () => {
+      saveAPromise = syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_a',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_a', 'Coffee A'),
+      });
+    });
+
+    await waitFor(() => expect(commitCalls).toContain('exp_a'));
+
+    // Immediately fire Expense B while Expense A's post-save refresh is STILL hung!
+    let saveBPromise!: Promise<unknown>;
+    await act(async () => {
+      saveBPromise = syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_b',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_b', 'Coffee B'),
+      });
+    });
+
+    // Expense B must reach IndexedDB outbox promptly without waiting for Expense A's hung refresh
+    await waitFor(
+      async () => {
+        const queued = await getOutboxMutationsForTrip(trip.id);
+        expect(queued.some((m) => m.expenseId === 'exp_b')).toBe(true);
+      },
+      { timeout: 3000 },
+    );
+
+    // Keep references used without hanging the test
+    void saveAPromise.catch(() => undefined);
+    void saveBPromise.catch(() => undefined);
+  });
+});
