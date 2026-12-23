@@ -144,11 +144,11 @@ async function main() {
 
     await signOut(auth);
 
-    const sampleInviteUrl = `http://127.0.0.1:5173/#/t/${seedTripId}?k=${inviteSecret}`;
+    const sampleInviteUrl = `http://localhost:5173/#/t/${seedTripId}?k=${inviteSecret}`;
     console.log('\nLocal Firebase Emulator seeded (`demo-rozdelmudro`):');
     console.log(`  Platform Admin : ${ADMIN_EMAIL}  /  ${ADMIN_PASSWORD}`);
     console.log(`  Verified Member: ${MEMBER_EMAIL}   /  ${MEMBER_PASSWORD}`);
-    console.log('  Pending Request: "Chata Orava" (ready to review in Účet -> Žiadosti)');
+    console.log('  Pending Request: "Chata Orava" (ready to review in top-bar Admin -> Approvals)');
     console.log(`  Sample Invite  : ${sampleInviteUrl}`);
     console.log('  Emulator Web UI: http://127.0.0.1:4000\n');
   } finally {
