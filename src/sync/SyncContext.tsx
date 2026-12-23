@@ -3983,9 +3983,10 @@ export function SyncProvider({
   }, [handleParsedLocation]);
 
   const runSyncNowInternal = useCallback(
-    async (
-      syncOptions?: { bypassLedgerCache?: boolean },
-    ): Promise<'ok' | 'failed' | 'busy' | 'skipped'> => {
+    async (syncOptions?: {
+      bypassLedgerCache?: boolean;
+      ignoreUnrelatedTripDrainErrors?: boolean;
+    }): Promise<'ok' | 'failed' | 'busy' | 'skipped'> => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         return 'skipped';
       }
@@ -4005,7 +4006,11 @@ export function SyncProvider({
       if (isSyncingRef.current) {
         return 'busy';
       }
-      let confirmedServerSync = false;
+      const syncWipeSeq = wipeSeqRef.current;
+      const syncAuthEpoch = authEpochRef.current;
+      const activeTripAtStart = activeTripIdRef.current;
+      let resultStatus: 'ok' | 'failed' | 'skipped' = 'failed';
+      let drainedTripIdsForFallback: Set<string> = new Set();
       isSyncingRef.current = true;
       setIsSyncing(true);
       try {
@@ -4044,24 +4049,68 @@ export function SyncProvider({
                 idsToDrain.add(activeTripIdRef.current);
               }
             }
+            drainedTripIdsForFallback = idsToDrain;
 
-            let drainHadFailure = false;
+            let relevantDrainFailed = false;
             if (idsToDrain.size > 0) {
               const drainToken = { startedAtMs: Date.now() };
               activeWriteTokensRef.current.add(drainToken);
               try {
                 for (const tId of idsToDrain) {
+                  const drainPromise = drainTripOutbox(tId, repository);
                   try {
                     const drainReport = await withTimeout(
-                      drainTripOutbox(tId, repository),
+                      drainPromise,
                       POST_SAVE_DRAIN_TIMEOUT_MS,
                       'Sync drain timed out',
                     );
-                    if (drainReport.errors.length > 0) {
-                      drainHadFailure = true;
+                    if (
+                      isMountedRef.current &&
+                      syncWipeSeq === wipeSeqRef.current &&
+                      syncAuthEpoch === authEpochRef.current &&
+                      !isNoSessionNow() &&
+                      drainReport.committedExpenses.length > 0
+                    ) {
+                      patchCommittedExpensesLocally(tId, drainReport.committedExpenses);
                     }
-                  } catch {
-                    drainHadFailure = true;
+                    if (drainReport.errors.length > 0) {
+                      if (
+                        !syncOptions?.ignoreUnrelatedTripDrainErrors ||
+                        !activeTripAtStart ||
+                        activeTripAtStart === tId
+                      ) {
+                        relevantDrainFailed = true;
+                      }
+                    }
+                  } catch (err: unknown) {
+                    if (
+                      !syncOptions?.ignoreUnrelatedTripDrainErrors ||
+                      !activeTripAtStart ||
+                      activeTripAtStart === tId
+                    ) {
+                      relevantDrainFailed = true;
+                    }
+                    if (classifyDiagnosticOutcome(err) === 'timeout') {
+                      void drainPromise
+                        .then((lateReport) => {
+                          if (
+                            !isMountedRef.current ||
+                            syncWipeSeq !== wipeSeqRef.current ||
+                            syncAuthEpoch !== authEpochRef.current ||
+                            isNoSessionNow()
+                          ) {
+                            return;
+                          }
+                          if (lateReport.committedExpenses.length > 0) {
+                            patchCommittedExpensesLocally(tId, lateReport.committedExpenses);
+                          }
+                          void refreshTripScopedAfterSave(tId, {
+                            drainedOnline:
+                              lateReport.committedCount > 0 || lateReport.conflictCount > 0,
+                          }).catch(() => undefined);
+                        })
+                        .catch(() => undefined);
+                    }
                     break;
                   }
                 }
@@ -4069,30 +4118,51 @@ export function SyncProvider({
                 activeWriteTokensRef.current.delete(drainToken);
               }
             }
-            if (drainHadFailure) {
-              return;
-            }
+
+            // Always run the bounded refresh after draining (even on partial/item-scoped drain errors)
+            // so outbox counts, newly detected conflicts, evicted edits, and remote changes stay accurate.
             const refreshOutcome = await withTimeout(
-              refreshStateForTripIds(undefined, syncOptions),
+              refreshStateForTripIds(
+                undefined,
+                syncOptions?.bypassLedgerCache !== undefined
+                  ? { bypassLedgerCache: syncOptions.bypassLedgerCache }
+                  : undefined,
+              ),
               BOOT_TIMEOUT_MS,
               'Sync refresh timed out',
             );
+            if (!refreshOutcome.committed) {
+              // Superseded by a newer navigation or refresh: treat as neutral rather than failed.
+              resultStatus = 'skipped';
+              return;
+            }
             const activeWorkspaceConfirmed =
               refreshOutcome.workspaceStatus === 'not_requested' ||
               refreshOutcome.workspaceStatus === 'server';
-            if (
-              refreshOutcome.committed &&
+            const serverRefreshed =
               refreshOutcome.tripsSource === 'server' &&
               refreshOutcome.bootPhase !== 'degraded' &&
-              activeWorkspaceConfirmed
+              activeWorkspaceConfirmed;
+            if (
+              serverRefreshed &&
+              !isNoSessionNow() &&
+              syncWipeSeq === wipeSeqRef.current &&
+              syncAuthEpoch === authEpochRef.current
             ) {
               updateLastSyncTimestamp();
-              confirmedServerSync = true;
             }
+            resultStatus = serverRefreshed && !relevantDrainFailed ? 'ok' : 'failed';
           },
           { kind: 'read' },
         );
       } catch {
+        if (drainedTripIdsForFallback.size > 0) {
+          void commitAllTripsOutboxRead(
+            drainedTripIdsForFallback,
+            syncWipeSeq,
+            syncAuthEpoch,
+          ).catch(() => undefined);
+        }
         return 'failed';
       } finally {
         isSyncingRef.current = false;
@@ -4100,12 +4170,15 @@ export function SyncProvider({
           setIsSyncing(false);
         }
       }
-      return confirmedServerSync ? 'ok' : 'failed';
+      return resultStatus;
     },
     [
+      commitAllTripsOutboxRead,
       isNoSessionNow,
+      patchCommittedExpensesLocally,
       readAllOutboxOrNull,
       refreshStateForTripIds,
+      refreshTripScopedAfterSave,
       repository,
       trackAsyncOp,
       updateLastSyncTimestamp,
@@ -4219,7 +4292,10 @@ export function SyncProvider({
       return;
     }
 
-    const syncOutcome = await runSyncNowInternal({ bypassLedgerCache: true });
+    const syncOutcome = await runSyncNowInternal({
+      bypassLedgerCache: true,
+      ignoreUnrelatedTripDrainErrors: true,
+    });
     if (syncOutcome === 'skipped' || syncOutcome === 'busy') {
       return;
     }
@@ -6468,12 +6544,24 @@ export function SyncProvider({
           const onlineNow =
             isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
           if (onlineNow) {
+            const mergeWipeSeq = wipeSeqRef.current;
+            const mergeAuthEpoch = authEpochRef.current;
             for (const tripId of transferredTripIds) {
-              await withTimeout(
+              const mergeReport = await withTimeout(
                 drainTripOutbox(tripId, repository),
                 POST_SAVE_DRAIN_TIMEOUT_MS,
                 'Post-merge outbox drain timed out',
-              ).catch(() => undefined);
+              ).catch(() => null);
+              if (
+                mergeReport &&
+                mergeReport.committedExpenses.length > 0 &&
+                isMountedRef.current &&
+                mergeWipeSeq === wipeSeqRef.current &&
+                mergeAuthEpoch === authEpochRef.current &&
+                !isNoSessionNow()
+              ) {
+                patchCommittedExpensesLocally(tripId, mergeReport.committedExpenses);
+              }
             }
           }
           const pendingDeniedBeforeMergeRefresh = deniedDeepLinkRef.current;
@@ -6631,6 +6719,8 @@ export function SyncProvider({
       }),
     [
       dismissDeniedDeepLink,
+      isNoSessionNow,
+      patchCommittedExpensesLocally,
       pushEnabled,
       readJoinedTripsWithMeta,
       refreshAfterCommittedMutation,

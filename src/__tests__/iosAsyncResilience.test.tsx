@@ -3019,4 +3019,184 @@ describe('iOS async resilience (Group A)', () => {
     expect(serverStore.get(expOld.id)?.revision).toBe(2);
     expect(await getOutboxMutationsForTrip(trip.id)).toEqual([]);
   });
+
+  it('refreshes outbox, surfaces conflicts, keeps cross-trip Refresh working on partial drain errors, and splices offline syncNow commits', async () => {
+    const fxX = makeTripFixture('trip_sync_partial_x');
+    const fxY = makeTripFixture('trip_sync_partial_y');
+    const remoteExpY = makeExpense(fxY.trip.id, 'exp_remote_y', 'Remote On Y');
+    let cacheModeY = false;
+
+    const repo = createBaseMockRepo(fxX.workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: fxX.trip,
+            members: fxX.members,
+            allMembers: fxX.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+          {
+            trip: fxY.trip,
+            members: fxY.members,
+            allMembers: fxY.members,
+            expenses: [remoteExpY],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: 'server',
+      }),
+      getTripWorkspace: async (tripId) => {
+        if (tripId === fxY.trip.id) {
+          return cacheModeY
+            ? { ...fxY.workspace, expenses: [remoteExpY], fromCache: true }
+            : { ...fxY.workspace, expenses: [remoteExpY] };
+        }
+        return fxX.workspace;
+      },
+      commitOutboxMutationTransaction: async (mut) => {
+        if (mut.expenseId === 'exp_x_not_found') {
+          throw new SyncEngineError('NOT_FOUND', 'Deleted on server');
+        }
+        if (mut.expenseId === 'exp_x_conflict') {
+          return {
+            status: 'conflict',
+            serverExpense: { ...mut.proposedExpense, description: 'Server Winner', revision: 2 },
+          };
+        }
+        return {
+          status: 'committed',
+          expense: { ...mut.proposedExpense, revision: mut.baseRevision + 1 },
+        };
+      },
+    });
+
+    const expConflict = makeExpense(fxX.trip.id, 'exp_x_conflict', 'Mine Conflict');
+    const expNotFound = makeExpense(fxX.trip.id, 'exp_x_not_found', 'Missing On Server');
+    await storage.enqueueOutboxMutation({
+      tripId: fxX.trip.id,
+      expenseId: expConflict.id,
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: expConflict,
+      proposedExpense: expConflict,
+      queuedAtIso: '2026-12-01T10:00:01.000Z',
+    });
+    await storage.enqueueOutboxMutation({
+      tripId: fxX.trip.id,
+      expenseId: expNotFound.id,
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: expNotFound,
+      proposedExpense: expNotFound,
+      queuedAtIso: '2026-12-01T10:00:02.000Z',
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(2));
+    await act(async () => {
+      await syncCtx.selectTrip(fxX.trip.id);
+    });
+
+    // 1. syncNow on Trip X: 1 conflicts, 1 fails (NOT_FOUND) -> conflict MUST surface and queued count updates from 2 -> 1
+    await act(async () => {
+      await syncCtx.syncNow();
+    });
+    expect(syncCtx.conflicts.length).toBe(1);
+    expect(syncCtx.queuedCount).toBe(1);
+    expect(syncCtx.manualSyncFeedback).toBe('failed');
+
+    // 2. Navigate to healthy Trip Y and tap Refresh: unrelated Trip X's NOT_FOUND must NOT block Refresh on Trip Y
+    await act(async () => {
+      await syncCtx.selectTrip(fxY.trip.id);
+    });
+    await act(async () => {
+      await syncCtx.manualSyncNow();
+    });
+    expect(syncCtx.manualSyncFeedback).toBe('updated');
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_remote_y')).toBe(true);
+
+    // 3. Offline expense on Trip Y synced via syncNow while follow-up workspace read returns fromCache -> must NOT vanish
+    const expOfflineY = makeExpense(fxY.trip.id, 'exp_offline_y', 'Offline Coffee Y');
+    await storage.enqueueOutboxMutation({
+      tripId: fxY.trip.id,
+      expenseId: expOfflineY.id,
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: expOfflineY,
+    });
+    cacheModeY = true;
+    await act(async () => {
+      await syncCtx.syncNow();
+    });
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_offline_y')).toBe(true);
+  });
+
+  it('does not show manualSyncFeedback failed when manualSyncNow is superseded by opening a trip', async () => {
+    const { trip, workspace } = makeTripFixture('trip_superseded_refresh');
+    let listCalls = 0;
+    let resolveSlowList!: () => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        listCalls += 1;
+        if (listCalls === 2) {
+          await new Promise<void>((resolve) => {
+            resolveSlowList = resolve;
+          });
+        }
+        return {
+          trips: [
+            {
+              trip: workspace.trip,
+              members: workspace.members,
+              allMembers: workspace.members,
+              expenses: [],
+              myMemberId: 'm_guest',
+              isAdmin: true,
+            },
+          ],
+          source: 'server',
+        };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    const manualPromise = syncCtx.manualSyncNow();
+    await waitFor(() => expect(typeof resolveSlowList).toBe('function'));
+
+    // User opens a trip while manualSyncNow's list call is still pending -> supersedes manual refresh
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    await act(async () => {
+      resolveSlowList();
+      await manualPromise;
+    });
+
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(trip.id);
+    expect(syncCtx.manualSyncFeedback).not.toBe('failed');
+  });
 });
