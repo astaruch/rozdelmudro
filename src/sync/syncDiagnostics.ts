@@ -14,11 +14,13 @@ export type SyncDiagnosticStage =
   | 'pin_rpc'
   | 'join_rpc'
   | 'display_name_seed'
+  | 'display_name_lookup'
   | 'network_recover'
   | 'outbox_drain'
-  | 'mutation_refresh';
+  | 'mutation_refresh'
+  | 'boot_timeout';
 
-export type SyncDiagnosticOutcome = 'ok' | 'timeout' | 'error' | 'cache';
+export type SyncDiagnosticOutcome = 'ok' | 'timeout' | 'error' | 'cache' | 'pending';
 
 export interface SyncStageRecord {
   stage: SyncDiagnosticStage;
@@ -31,6 +33,11 @@ const MAX_STAGE_ENTRIES = 12;
 const SAFE_ERROR_CODE_REGEX = /^[A-Z0-9_/-]{1,40}$/i;
 
 const stageBuffer: SyncStageRecord[] = [];
+const pendingStages = new Map<SyncDiagnosticStage, number>();
+
+export function markSyncStagePending(stage: SyncDiagnosticStage): void {
+  pendingStages.set(stage, Date.now());
+}
 
 export function sanitizeDiagnosticErrorCode(rawCode: unknown): string | undefined {
   if (typeof rawCode !== 'string') {
@@ -67,6 +74,7 @@ export function recordSyncStage(
   durationMs: number,
   rawErrorCode?: unknown,
 ): void {
+  pendingStages.delete(stage);
   const safeDuration = Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 0;
   const errorCode = sanitizeDiagnosticErrorCode(rawErrorCode);
   const entry: SyncStageRecord = {
@@ -85,16 +93,26 @@ export function getSyncStageDiagnostics(): SyncStageRecord[] {
   return stageBuffer.map((entry) => ({ ...entry }));
 }
 
+export function getSyncDiagnosticLines(): string[] {
+  const completed = stageBuffer.map((entry) =>
+    entry.errorCode
+      ? `${entry.stage}:${entry.outcome}(${entry.durationMs}ms,${entry.errorCode})`
+      : `${entry.stage}:${entry.outcome}(${entry.durationMs}ms)`,
+  );
+  const now = Date.now();
+  const inFlight: string[] = [];
+  for (const [stage, startedAtMs] of pendingStages.entries()) {
+    const elapsed = Math.max(0, Math.round(now - startedAtMs));
+    inFlight.push(`${stage}:pending(${elapsed}ms)`);
+  }
+  return [...completed, ...inFlight];
+}
+
 export function formatSyncDiagnosticsSummary(): string {
-  return stageBuffer
-    .map((entry) =>
-      entry.errorCode
-        ? `${entry.stage}:${entry.outcome}(${entry.durationMs}ms,${entry.errorCode})`
-        : `${entry.stage}:${entry.outcome}(${entry.durationMs}ms)`,
-    )
-    .join(' · ');
+  return getSyncDiagnosticLines().join(' · ');
 }
 
 export function clearSyncStageDiagnostics(): void {
   stageBuffer.length = 0;
+  pendingStages.clear();
 }

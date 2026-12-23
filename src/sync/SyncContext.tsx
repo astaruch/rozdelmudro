@@ -74,6 +74,7 @@ import {
   classifyDiagnosticOutcome,
   clearSyncStageDiagnostics,
   extractSafeDiagnosticErrorCode,
+  markSyncStagePending,
   recordSyncStage,
 } from './syncDiagnostics';
 import {
@@ -1903,6 +1904,8 @@ export function SyncProvider({
 
         const accountStart = Date.now();
         const tripsStart = Date.now();
+        markSyncStagePending('account_status');
+        markSyncStagePending('trips_read');
         const [accountOutcome, tripsOutcome, myRequestsOutcome, allOutbox] = await Promise.all([
           repository
             .getAccountStatus()
@@ -2708,11 +2711,16 @@ export function SyncProvider({
       const refreshStart = Date.now();
       try {
         if (options.scope === 'trip' && options.tripId && !isDemoTripId(options.tripId)) {
-          await refreshTripScopedAfterSave(options.tripId, {
+          const tripRefreshOutcome = await refreshTripScopedAfterSave(options.tripId, {
             drainedOnline: true,
             timeoutMs: effectiveTimeoutMs,
           });
-          recordSyncStage('mutation_refresh', 'ok', Date.now() - refreshStart);
+          recordSyncStage(
+            'mutation_refresh',
+            tripRefreshOutcome.status === 'skipped' ? 'ok' : tripRefreshOutcome.status,
+            Date.now() - refreshStart,
+            tripRefreshOutcome.errorCode,
+          );
           return;
         }
         await withTimeout(
@@ -2720,7 +2728,13 @@ export function SyncProvider({
           effectiveTimeoutMs,
           'Post-mutation refresh timed out',
         );
-        recordSyncStage('mutation_refresh', 'ok', Date.now() - refreshStart);
+        const fullOutcome =
+          tripsReadRef.current.source === 'error'
+            ? 'error'
+            : tripsReadRef.current.source === 'cache'
+              ? 'cache'
+              : 'ok';
+        recordSyncStage('mutation_refresh', fullOutcome, Date.now() - refreshStart);
       } catch (err: unknown) {
         recordSyncStage(
           'mutation_refresh',
@@ -3158,6 +3172,7 @@ export function SyncProvider({
         accountStatusRef.current = 'failed';
         setAccountStatus('failed');
       }
+      recordSyncStage('boot_timeout', 'timeout', BOOT_TIMEOUT_MS);
       bootPhaseRef.current = 'degraded';
       setBootPhase('degraded');
     }, BOOT_TIMEOUT_MS);
@@ -6688,6 +6703,7 @@ export function SyncProvider({
         foregroundCoordinatorRef.current?.reset();
         prefsSaveSeqRef.current += 1;
         clearOwnCommittedRecords();
+        clearSyncStageDiagnostics();
         clearPendingInviteSession();
         if (typeof globalThis !== 'undefined') {
           clearMatchingWebStorage(globalThis.sessionStorage);

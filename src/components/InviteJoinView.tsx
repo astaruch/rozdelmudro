@@ -14,7 +14,7 @@ import {
   saveInviteGuestStep1TripId,
 } from '../sync/hashRouter';
 import { useSync, type CompleteAnonymousTransferOptions } from '../sync/SyncContext';
-import { formatSyncDiagnosticsSummary } from '../sync/syncDiagnostics';
+import { getSyncDiagnosticLines } from '../sync/syncDiagnostics';
 import { getSyncErrorDiagnosticCode, SyncEngineError, type PreviewInviteMember } from '../sync/types';
 import { AccountCompareDialog } from './AccountCompareDialog';
 import { WipeSessionConfirm } from './account/WipeSessionConfirm';
@@ -29,7 +29,9 @@ import {
   Card,
   CardSection,
   CheckIcon,
+  CopyButton,
   InlineConfirm,
+  InlineDisclosure,
   LockIcon,
   PlusIcon,
   SpinnerIcon,
@@ -131,6 +133,9 @@ export function InviteJoinView({
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [showAllTaken, setShowAllTaken] = useState<boolean>(false);
+  const [hydrateDiagnosticLines, setHydrateDiagnosticLines] = useState<string[]>(() =>
+    getSyncDiagnosticLines(),
+  );
   const [confirmSwitchOpen, setConfirmSwitchOpen] = useState<boolean>(false);
   const [switchWipeBusy, setSwitchWipeBusy] = useState<boolean>(false);
   const switchWipeInFlightRef = useRef(false);
@@ -548,7 +553,10 @@ export function InviteJoinView({
 
   if (pendingInvite.phase === 'hydrate-failed') {
     const diagnosticCode = getSyncErrorDiagnosticCode(pendingInvite.hydrateError);
-    const stageSummary = formatSyncDiagnosticsSummary();
+    const copyPayload = [
+      `${uxs.tripHydrationErrorCodeLabel} ${diagnosticCode}`,
+      ...hydrateDiagnosticLines,
+    ].join('\n');
     return (
       <section data-testid="invite-hydrate-failed-card" className="max-w-2xl mx-auto">
         <Card padding="lg" className="space-y-3">
@@ -589,25 +597,42 @@ export function InviteJoinView({
               {t.inviteBackHome}
             </Button>
           </div>
-          <details
-            data-testid="invite-hydrate-diagnostic-details"
-            className="border-t border-[var(--rm-border)] pt-2 text-xs text-[var(--rm-muted)]"
+          <InlineDisclosure
+            summary={uxs.tripHydrationDiagnosticsSummary}
+            testId="invite-hydrate-diagnostic-details"
+            onToggle={(open) => {
+              if (open) {
+                setHydrateDiagnosticLines(getSyncDiagnosticLines());
+              }
+            }}
           >
-            <summary className="cursor-pointer min-h-[44px] py-2 inline-flex items-center font-medium text-[var(--rm-text)]">
-              {uxs.tripHydrationDiagnosticsSummary}
-            </summary>
-            <p className="pt-1 font-mono break-all">
-              {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
-            </p>
-            {stageSummary && (
-              <p
-                data-testid="invite-hydrate-stage-diagnostics"
-                className="pt-1 font-mono break-all"
-              >
-                {stageSummary}
+            <div className="space-y-2 text-xs text-[var(--rm-muted)]">
+              <p className="font-mono text-[var(--rm-text)] break-words">
+                {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
               </p>
-            )}
-          </details>
+              {hydrateDiagnosticLines.length > 0 ? (
+                <ul
+                  data-testid="invite-hydrate-stage-diagnostics"
+                  className="space-y-1 font-mono text-xs text-[var(--rm-text)] break-words"
+                >
+                  {hydrateDiagnosticLines.map((line, idx) => (
+                    <li key={`${idx}-${line}`}>{line}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p data-testid="invite-hydrate-stage-diagnostics">{uxs.diagnosticsEmptyLabel}</p>
+              )}
+              <CopyButton
+                text={copyPayload}
+                label={uxs.copyDiagnosticsBtn}
+                copiedLabel={uxs.diagnosticsCopiedNotice}
+                failedLabel={uxs.copyFailedLabel}
+                variant="subtle"
+                size="sm"
+                testId="copy-invite-hydrate-diagnostics-btn"
+              />
+            </div>
+          </InlineDisclosure>
         </Card>
       </section>
     );

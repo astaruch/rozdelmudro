@@ -128,6 +128,7 @@ import {
   classifyDiagnosticOutcome,
   clearSyncStageDiagnostics,
   extractSafeDiagnosticErrorCode,
+  markSyncStagePending,
   recordSyncStage,
 } from './syncDiagnostics';
 import {
@@ -887,6 +888,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       userProfileCache && userProfileCache.uid === uid
         ? userProfileCache.profile.displayName
         : '';
+    const lookupStart = Date.now();
     try {
       const profile = await withLocalTimeout(
         getOrCreateUserProfileDoc(uid, fallbackName),
@@ -894,7 +896,10 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         'User profile displayName lookup timed out',
       );
       return profile.displayName;
-    } catch {
+    } catch (err: unknown) {
+      if (classifyDiagnosticOutcome(err) === 'timeout') {
+        recordSyncStage('display_name_lookup', 'timeout', Date.now() - lookupStart);
+      }
       // Clear any stalled in-flight profile promise so future retries do not rejoin a hung read
       if (inFlightUserProfile?.uid === uid) {
         inFlightUserProfile = null;
@@ -1021,6 +1026,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     const rt = getRuntime();
     if (typeof rt.auth.authStateReady === 'function') {
       const authReadyStart = Date.now();
+      markSyncStagePending('auth_ready');
       try {
         await rt.auth.authStateReady();
         recordSyncStage('auth_ready', 'ok', Date.now() - authReadyStart);

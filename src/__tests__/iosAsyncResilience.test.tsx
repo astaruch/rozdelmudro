@@ -1533,4 +1533,165 @@ describe('iOS async resilience (Group A)', () => {
     });
     expect(syncCtx.lastSyncLabel).toBe('—');
   });
+
+  it('records accurate mutation_refresh:timeout, boot_timeout, pending stages, and renders InlineDisclosure + CopyButton', async () => {
+    clearSyncStageDiagnostics();
+    const { trip, workspace } = makeTripFixture('trip_diag_accuracy');
+    let hangWorkspace = false;
+    let hangTrips = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: () => {
+        if (hangTrips) {
+          return new Promise(() => undefined);
+        }
+        return Promise.resolve({
+          trips: [
+            {
+              trip,
+              members: workspace.members,
+              allMembers: workspace.members,
+              expenses: [],
+              myMemberId: 'm_guest',
+              isAdmin: true,
+            },
+          ],
+          source: 'server' as const,
+        });
+      },
+      getTripWorkspace: () =>
+        hangWorkspace ? new Promise<TripWorkspace>(() => undefined) : Promise.resolve(workspace),
+    });
+
+    let syncCtx!: SyncContextValue;
+    const { unmount: unmountFirst } = render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    // Timed-out post-mutation refresh must record 'timeout', NEVER 'ok'
+    hangWorkspace = true;
+    vi.useFakeTimers();
+    try {
+      const renamePromise = syncCtx.renameTrip(trip.id, 'Slow Rename');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await renamePromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const stagesAfterRename = getSyncStageDiagnostics();
+    const lastMutationRefresh = [...stagesAfterRename]
+      .reverse()
+      .find((s) => s.stage === 'mutation_refresh');
+    expect(lastMutationRefresh?.outcome).toBe('timeout');
+
+    // Empty DegradedHomeView must show localized empty fallback (zero 'no-stages')
+    clearSyncStageDiagnostics();
+    const { unmount } = render(
+      <I18nProvider initialLocale="sk">
+        <DegradedHomeView
+          headingRef={{ current: null }}
+          pasteInviteOpen={false}
+          pasteInviteValue=""
+          pasteInviteError={null}
+          isOpeningPastedInvite={false}
+          pasteInviteInputRef={{ current: null }}
+          pasteInviteToggleRef={{ current: null }}
+          onTogglePasteInvite={() => undefined}
+          onChangePasteInviteValue={() => undefined}
+          onSubmitPasteInvite={async (e) => {
+            e.preventDefault();
+          }}
+          onPasteInviteFromClipboard={async () => undefined}
+          onCancelPasteInvite={() => undefined}
+          onClearPasteInvite={() => undefined}
+          onRetryBoot={async () => undefined}
+          onOpenDemoTrip={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('degraded-home-stage-diagnostics')).toHaveTextContent(
+      'Zatiaľ bez zaznamenaných krokov',
+    );
+    expect(screen.getByTestId('degraded-home-stage-diagnostics').textContent).not.toContain(
+      'no-stages',
+    );
+    unmount();
+
+    // Hung cold boot records boot_timeout + pending stage, and opening disclosure refreshes CopyButton
+    unmountFirst();
+    window.history.replaceState(null, '', '/');
+    hangWorkspace = false;
+    clearSyncStageDiagnostics();
+    hangTrips = true;
+    let bootCtx!: SyncContextValue;
+    vi.useFakeTimers();
+    try {
+      render(
+        <I18nProvider initialLocale="sk">
+          <SyncProvider repository={repo}>
+            <CaptureSync onSync={(ctx) => (bootCtx = ctx)} />
+          </SyncProvider>
+        </I18nProvider>,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(bootCtx.bootPhase).toBe('degraded');
+    const summary = formatSyncDiagnosticsSummary();
+    expect(summary).toContain('boot_timeout:timeout(12000ms)');
+    expect(summary).toContain('trips_read:pending(');
+
+    clearSyncStageDiagnostics();
+    const { container: diagContainer } = render(
+      <I18nProvider initialLocale="sk">
+        <DegradedHomeView
+          headingRef={{ current: null }}
+          pasteInviteOpen={false}
+          pasteInviteValue=""
+          pasteInviteError={null}
+          isOpeningPastedInvite={false}
+          pasteInviteInputRef={{ current: null }}
+          pasteInviteToggleRef={{ current: null }}
+          onTogglePasteInvite={() => undefined}
+          onChangePasteInviteValue={() => undefined}
+          onSubmitPasteInvite={async (e) => {
+            e.preventDefault();
+          }}
+          onPasteInviteFromClipboard={async () => undefined}
+          onCancelPasteInvite={() => undefined}
+          onClearPasteInvite={() => undefined}
+          onRetryBoot={async () => undefined}
+          onOpenDemoTrip={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    // Record a stage after mount and toggle details open -> must refresh lines and render CopyButton
+    recordSyncStage('boot_timeout', 'timeout', 12000);
+    const details = diagContainer.querySelector(
+      '[data-testid="degraded-home-diagnostic-details"]',
+    ) as HTMLDetailsElement;
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    });
+    expect(screen.getAllByTestId('degraded-home-stage-diagnostics').at(-1)).toHaveTextContent(
+      'boot_timeout:timeout(12000ms)',
+    );
+    expect(screen.getByTestId('copy-degraded-diagnostics-btn')).toBeInTheDocument();
+  });
 });

@@ -432,6 +432,9 @@ export interface UxLayerDictionary {
   tripHydrationRetryingBtn: string;
   tripHydrationDiagnosticsSummary: string;
   tripHydrationErrorCodeLabel: string;
+  diagnosticsEmptyLabel: string;
+  copyDiagnosticsBtn: string;
+  diagnosticsCopiedNotice: string;
   profileNoSessionHint: string;
   defaultProfileSaveErrorFallback: string;
 
@@ -1007,6 +1010,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítavam…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatiaľ bez zaznamenaných krokov',
+  copyDiagnosticsBtn: 'Kopírovať podrobnosti',
+  diagnosticsCopiedNotice: 'Skopírované',
   profileNoSessionHint:
     'Predvolené meno a nastavenia si môžete uložiť, keď vytvoríte výlet, pripojíte sa k výletu alebo sa prihlásite.',
   defaultProfileSaveErrorFallback: 'Predvolené meno sa nepodarilo uložiť.',
@@ -1593,6 +1599,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítám…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatím bez zaznamenaných kroků',
+  copyDiagnosticsBtn: 'Kopírovat podrobnosti',
+  diagnosticsCopiedNotice: 'Zkopírováno',
   profileNoSessionHint:
     'Výchozí jméno a nastavení si můžete uložit, až vytvoříte výlet, připojíte se k výletu nebo se přihlásíte.',
   defaultProfileSaveErrorFallback: 'Výchozí jméno se nepodařilo uložit.',
@@ -2153,6 +2162,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Loading…',
   tripHydrationDiagnosticsSummary: 'Technical details',
   tripHydrationErrorCodeLabel: 'Error code:',
+  diagnosticsEmptyLabel: 'No recorded stages yet',
+  copyDiagnosticsBtn: 'Copy details',
+  diagnosticsCopiedNotice: 'Copied',
   profileNoSessionHint:
     'You can save your default name and settings once you create or join a trip, or log in.',
   defaultProfileSaveErrorFallback: 'Could not save default display name.',
