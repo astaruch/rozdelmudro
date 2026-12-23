@@ -696,6 +696,10 @@ describe('Phase 3 — ExpensesView, BalancesView (PR #2 + Settle Up), ActivityLo
     fireEvent.click(screen.getByTestId(`undo-activity-${rev2Entry.id}`));
     await waitFor(() => {
       expect(screen.getByTestId('expense-item-exp_undo_target')).toHaveTextContent('Koliba v1');
+      expect(screen.getByTestId(`undo-activity-${rev2Entry.id}`)).not.toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
     });
 
     const wsRev3 = await repo.getTripWorkspace(created.trip.id);
