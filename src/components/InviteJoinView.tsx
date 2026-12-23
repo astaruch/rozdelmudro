@@ -14,13 +14,13 @@ import {
   saveInviteGuestStep1TripId,
 } from '../sync/hashRouter';
 import { useSync, type CompleteAnonymousTransferOptions } from '../sync/SyncContext';
-import { getSyncDiagnosticLines } from '../sync/syncDiagnostics';
 import { getSyncErrorDiagnosticCode, SyncEngineError, type PreviewInviteMember } from '../sync/types';
 import { AccountCompareDialog } from './AccountCompareDialog';
 import { WipeSessionConfirm } from './account/WipeSessionConfirm';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from './auth/InlineAuthForm';
 import { RecaptchaNotice } from './home/WelcomeLandingView';
 import { resolveInstallBrandName } from './PwaInstallBanner';
+import { SyncDiagnosticsDisclosure } from './shared/SyncDiagnosticsDisclosure';
 import {
   AlertTriangleIcon,
   Badge,
@@ -29,9 +29,7 @@ import {
   Card,
   CardSection,
   CheckIcon,
-  CopyButton,
   InlineConfirm,
-  InlineDisclosure,
   LockIcon,
   PlusIcon,
   SpinnerIcon,
@@ -133,9 +131,6 @@ export function InviteJoinView({
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [showAllTaken, setShowAllTaken] = useState<boolean>(false);
-  const [hydrateDiagnosticLines, setHydrateDiagnosticLines] = useState<string[]>(() =>
-    getSyncDiagnosticLines(),
-  );
   const [confirmSwitchOpen, setConfirmSwitchOpen] = useState<boolean>(false);
   const [switchWipeBusy, setSwitchWipeBusy] = useState<boolean>(false);
   const switchWipeInFlightRef = useRef(false);
@@ -553,10 +548,6 @@ export function InviteJoinView({
 
   if (pendingInvite.phase === 'hydrate-failed') {
     const diagnosticCode = getSyncErrorDiagnosticCode(pendingInvite.hydrateError);
-    const copyPayload = [
-      `${uxs.tripHydrationErrorCodeLabel} ${diagnosticCode}`,
-      ...hydrateDiagnosticLines,
-    ].join('\n');
     return (
       <section data-testid="invite-hydrate-failed-card" className="max-w-2xl mx-auto">
         <Card padding="lg" className="space-y-3">
@@ -597,42 +588,12 @@ export function InviteJoinView({
               {t.inviteBackHome}
             </Button>
           </div>
-          <InlineDisclosure
-            summary={uxs.tripHydrationDiagnosticsSummary}
-            testId="invite-hydrate-diagnostic-details"
-            onToggle={(open) => {
-              if (open) {
-                setHydrateDiagnosticLines(getSyncDiagnosticLines());
-              }
-            }}
-          >
-            <div className="space-y-2 text-xs text-[var(--rm-muted)]">
-              <p className="font-mono text-[var(--rm-text)] break-words">
-                {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
-              </p>
-              {hydrateDiagnosticLines.length > 0 ? (
-                <ul
-                  data-testid="invite-hydrate-stage-diagnostics"
-                  className="space-y-1 font-mono text-xs text-[var(--rm-text)] break-words"
-                >
-                  {hydrateDiagnosticLines.map((line, idx) => (
-                    <li key={`${idx}-${line}`}>{line}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p data-testid="invite-hydrate-stage-diagnostics">{uxs.diagnosticsEmptyLabel}</p>
-              )}
-              <CopyButton
-                text={copyPayload}
-                label={uxs.copyDiagnosticsBtn}
-                copiedLabel={uxs.diagnosticsCopiedNotice}
-                failedLabel={uxs.copyFailedLabel}
-                variant="subtle"
-                size="sm"
-                testId="copy-invite-hydrate-diagnostics-btn"
-              />
-            </div>
-          </InlineDisclosure>
+          <SyncDiagnosticsDisclosure
+            diagnosticCode={diagnosticCode}
+            detailsTestId="invite-hydrate-diagnostic-details"
+            stagesTestId="invite-hydrate-stage-diagnostics"
+            copyBtnTestId="copy-invite-hydrate-diagnostics-btn"
+          />
         </Card>
       </section>
     );

@@ -473,6 +473,7 @@ export interface SyncContextValue {
   isNoSession: boolean;
   wipeEventCount: number;
   signedInTripsConfirmed: boolean;
+  isTripsDegradedOrCached: boolean;
   guestHomeEntered: boolean;
   enterGuestHome: () => void;
   leaveGuestHome: () => void;
@@ -1496,15 +1497,29 @@ export function SyncProvider({
     }
   }, []);
 
-  const updateAuthRevokedNoSession = useCallback((next: boolean) => {
-    authRevokedNoSessionRef.current = next;
+  const clearLastSyncTimestamp = useCallback(() => {
     if (isMountedRef.current) {
-      setAuthRevokedNoSession((prev) => (prev === next ? prev : next));
-      if (next) {
-        setLastSyncLabel('—');
-      }
+      setLastSyncLabel('—');
+    }
+    try {
+      window.localStorage.removeItem(LAST_SYNC_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
     }
   }, []);
+
+  const updateAuthRevokedNoSession = useCallback(
+    (next: boolean) => {
+      authRevokedNoSessionRef.current = next;
+      if (isMountedRef.current) {
+        setAuthRevokedNoSession((prev) => (prev === next ? prev : next));
+      }
+      if (next) {
+        clearLastSyncTimestamp();
+      }
+    },
+    [clearLastSyncTimestamp],
+  );
 
   const markAccountStatusResolved = useCallback(() => {
     accountStatusRef.current = 'resolved';
@@ -2426,6 +2441,18 @@ export function SyncProvider({
             );
           }
           if (uidChanged) {
+            // Reset per-account sync timestamp, manual-sync cooldown, and caches synchronously
+            // before this refresh commits its fresh timestamp so a passive effect never clobbers it.
+            clearLastSyncTimestamp();
+            lastManualSyncMsRef.current = 0;
+            try {
+              window.sessionStorage.removeItem(getManualSyncStorageKey());
+            } catch {
+              // Ignore sessionStorage access errors
+            }
+            clearOwnCommittedRecords();
+            inFlightPassiveTripRefreshRef.current.clear();
+            foregroundCoordinatorRef.current?.reset();
             setSavedPaymentTemplate({});
             const resetSwitchedPrefs: NotificationPreferences = {
               ...DEFAULT_NOTIFICATION_PREFERENCES,
@@ -2687,6 +2714,7 @@ export function SyncProvider({
       }
     },
     [
+      clearLastSyncTimestamp,
       commitAllTripsOutboxRead,
       dismissDeniedDeepLink,
       isNoSessionNow,
@@ -2937,9 +2965,9 @@ export function SyncProvider({
       targetTripId?: string | null;
       scope: 'trip' | 'full';
       timeoutMs?: number;
-    }): Promise<void> => {
+    }): Promise<{ timedOut: boolean }> => {
       if (isNoSessionNow()) {
-        return;
+        return { timedOut: false };
       }
       const effectiveTimeoutMs = options.timeoutMs ?? POST_MUTATION_REFRESH_TIMEOUT_MS;
       const refreshStart = Date.now();
@@ -2957,7 +2985,7 @@ export function SyncProvider({
               tripRefreshOutcome.errorCode,
             );
           }
-          return;
+          return { timedOut: tripRefreshOutcome.status === 'timeout' };
         }
         const fullRefreshOutcome = await withTimeout(
           refreshStateForTripIds(options.targetTripId),
@@ -2965,7 +2993,7 @@ export function SyncProvider({
           'Post-mutation refresh timed out',
         );
         if (!fullRefreshOutcome.committed) {
-          return;
+          return { timedOut: false };
         }
         const fullOutcome =
           fullRefreshOutcome.tripsSource === 'error' ||
@@ -2981,14 +3009,17 @@ export function SyncProvider({
           Date.now() - refreshStart,
           fullRefreshOutcome.workspaceErrorCode,
         );
+        return { timedOut: false };
       } catch (err: unknown) {
+        const outcome = classifyDiagnosticOutcome(err);
         recordSyncStage(
           'mutation_refresh',
-          classifyDiagnosticOutcome(err),
+          outcome,
           Date.now() - refreshStart,
           extractSafeDiagnosticErrorCode(err),
         );
         // Non-fatal: the authoritative write already succeeded on the server
+        return { timedOut: outcome === 'timeout' };
       }
     },
     [isNoSessionNow, refreshStateForTripIds, refreshTripScopedAfterSave],
@@ -3352,6 +3383,8 @@ export function SyncProvider({
         setBootPhase('booting');
       }
       if (!hasFreshActiveWrite() && !isSyncingRef.current) {
+        // Invalidate any stale pre-retry cold-boot refresh before resetting the network
+        refreshSeqRef.current += 1;
         await repository.recoverConnection?.().catch(() => false);
         if (!isMountedRef.current || isNoSessionNow()) {
           return;
@@ -3367,7 +3400,16 @@ export function SyncProvider({
           BOOT_TIMEOUT_MS,
           'Boot retry timed out',
         );
-      } catch {
+      } catch (err: unknown) {
+        const retryErrOutcome = classifyDiagnosticOutcome(err);
+        if (retryErrOutcome === 'timeout') {
+          recordSyncStage(
+            'boot_timeout',
+            'timeout',
+            BOOT_TIMEOUT_MS,
+            extractSafeDiagnosticErrorCode(err),
+          );
+        }
         if (isMountedRef.current && bootPhaseRef.current === 'booting' && !isNoSessionNow()) {
           if (accountStatusRef.current === 'unresolved') {
             accountStatusRef.current = 'failed';
@@ -3401,7 +3443,7 @@ export function SyncProvider({
         inFlightRetryBootRef.current = null;
       }
     }
-  }, [commitTripOutboxRead, hasFreshActiveWrite, isNoSessionNow, refreshStateForTripIds, repository]);
+  }, [hasFreshActiveWrite, isNoSessionNow, refreshStateForTripIds, repository]);
 
   // Bound cold boot by BOOT_TIMEOUT_MS (~12s) so hung cloud/network boot transitions to Degraded Home
   useEffect(() => {
@@ -4096,13 +4138,14 @@ export function SyncProvider({
   );
 
   // Clear in-memory own-commit records whenever the authenticated UID switches across accounts.
+  // (lastSyncLabel & localStorage reset runs synchronously inside refreshStateForTripIds on uidChanged
+  // so a passive post-render effect never clobbers the newly switched account's fresh timestamp.)
   const prevOwnCommitUidRef = useRef<string>(account.uid);
   useEffect(() => {
     if (prevOwnCommitUidRef.current && prevOwnCommitUidRef.current !== account.uid) {
       clearOwnCommittedRecords();
       inFlightPassiveTripRefreshRef.current.clear();
       foregroundCoordinatorRef.current?.reset();
-      setLastSyncLabel('—');
     }
     prevOwnCommitUidRef.current = account.uid;
   }, [account.uid]);
@@ -4602,17 +4645,19 @@ export function SyncProvider({
             setActiveTripId(outcome.result.trip.id);
             setFocusedExpenseId(null);
             setBrowserTripHash(outcome.result.trip.id);
-            await refreshAfterCommittedMutation({
+            const refreshRes = await refreshAfterCommittedMutation({
               scope: 'full',
               targetTripId: outcome.result.trip.id,
             });
             if (
+              refreshRes.timedOut &&
               isMountedRef.current &&
               activeTripIdRef.current === outcome.result.trip.id &&
               activeWorkspaceRef.current?.trip.id !== outcome.result.trip.id
             ) {
               setWorkspaceError(
-                new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'),
+                (prev: unknown) =>
+                  prev ?? new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'),
               );
             }
           } else {
@@ -4635,16 +4680,20 @@ export function SyncProvider({
         setActiveTripId(created.trip.id);
         setFocusedExpenseId(null);
         setBrowserTripHash(created.trip.id);
-        await refreshAfterCommittedMutation({
+        const refreshRes = await refreshAfterCommittedMutation({
           scope: 'full',
           targetTripId: created.trip.id,
         });
         if (
+          refreshRes.timedOut &&
           isMountedRef.current &&
           activeTripIdRef.current === created.trip.id &&
           activeWorkspaceRef.current?.trip.id !== created.trip.id
         ) {
-          setWorkspaceError(new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'));
+          setWorkspaceError(
+            (prev: unknown) =>
+              prev ?? new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'),
+          );
         }
         return { kind: 'created', result: created };
       }),
@@ -4676,16 +4725,20 @@ export function SyncProvider({
         setActiveTripId(created.trip.id);
         setFocusedExpenseId(null);
         setBrowserTripHash(created.trip.id);
-        await refreshAfterCommittedMutation({
+        const refreshRes = await refreshAfterCommittedMutation({
           scope: 'full',
           targetTripId: created.trip.id,
         });
         if (
+          refreshRes.timedOut &&
           isMountedRef.current &&
           activeTripIdRef.current === created.trip.id &&
           activeWorkspaceRef.current?.trip.id !== created.trip.id
         ) {
-          setWorkspaceError(new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'));
+          setWorkspaceError(
+            (prev: unknown) =>
+              prev ?? new SyncEngineError('NETWORK_ERROR', 'Trip workspace load timed out'),
+          );
         }
         return created;
       }),
@@ -7855,6 +7908,8 @@ export function SyncProvider({
     !account.isAnonymous &&
     tripsReadState.uid === account.uid &&
     tripsReadState.source === 'server';
+  const isTripsDegradedOrCached =
+    tripsReadState.source === 'cache' || tripsReadState.source === 'error';
 
   const sessionMode: SessionMode =
     repository.mode === 'firebase'
@@ -7890,6 +7945,7 @@ export function SyncProvider({
       isNoSession,
       wipeEventCount,
       signedInTripsConfirmed,
+      isTripsDegradedOrCached,
       guestHomeEntered,
       enterGuestHome,
       leaveGuestHome,
@@ -8056,6 +8112,7 @@ export function SyncProvider({
       isPassiveRefreshing,
       isReadOnlyDemo,
       isSyncing,
+      isTripsDegradedOrCached,
       isWiping,
       lastSyncLabel,
       linkEmailAccount,

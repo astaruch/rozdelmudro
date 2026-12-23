@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DegradedHomeView } from '../components/home/WelcomeLandingView';
 import { SyncStatusBar } from '../components/home/SyncStatusBar';
+import { TripHydrationCard } from '../components/home/TripHydrationCard';
 import type { Expense, TripMember, TripSummary } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import { getOutboxMutationsForTrip, wipeAllLocalData } from '../storage';
@@ -15,7 +16,7 @@ import {
   getSyncStageDiagnostics,
   recordSyncStage,
 } from '../sync/syncDiagnostics';
-import type { TripRepository, TripWorkspace } from '../sync/types';
+import { SyncEngineError, type TripRepository, type TripWorkspace } from '../sync/types';
 
 function makeTripFixture(tripId = 'trip_resilience'): {
   trip: TripSummary;
@@ -1464,7 +1465,23 @@ describe('iOS async resilience (Group A)', () => {
     expect(screen.getByTestId('status-bar-visible-label').textContent).not.toContain('Synced');
     expect(screen.getByTestId('status-bar-visible-label').textContent).toContain('Not synced yet');
 
-    // Degraded with old timestamp: must NOT render green checkmark or "Synced"
+    // Degraded with old timestamp and no active manual feedback: neutral clock + "Last synced 08:12" (never green check or "Synced")
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          isDegraded={true}
+          queuedCount={0}
+          lastSyncLabel="08:12"
+          manualSyncFeedback={null}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Last synced 08:12');
+    expect(container.querySelector('.text-\\[var\\(--rm-pos\\)\\]')).toBeNull();
+
+    // Confirmed manual refresh feedback is never swallowed even if isDegraded was previously true
     rerender(
       <I18nProvider initialLocale="en">
         <SyncStatusBar
@@ -1477,8 +1494,37 @@ describe('iOS async resilience (Group A)', () => {
         />
       </I18nProvider>,
     );
-    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Not synced yet');
-    expect(container.querySelector('.text-\\[var\\(--rm-pos\\)\\]')).toBeNull();
+    expect(screen.getByTestId('status-bar-online-label')).toHaveTextContent('Updated · 08:12');
+
+    // Queued edits with failed Sync Now: warning icon + localized failed text in visible & live region
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          queuedCount={2}
+          lastSyncLabel="08:12"
+          manualSyncFeedback="failed"
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-visible-label')).toHaveTextContent('Could not refresh');
+    expect(screen.getByTestId('status-bar-live-region')).toHaveTextContent('Could not refresh');
+
+    // Queued edits while syncing: announces syncing in live region before queued text
+    rerender(
+      <I18nProvider initialLocale="en">
+        <SyncStatusBar
+          {...baseProps}
+          isOnline={true}
+          isSyncing={true}
+          queuedCount={2}
+          lastSyncLabel="08:12"
+          manualSyncFeedback={null}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('status-bar-live-region')).toHaveTextContent('Syncing');
 
     // Failed manual refresh: warning icon + localized text, never green check
     rerender(
@@ -2555,5 +2601,151 @@ describe('iOS async resilience (Group A)', () => {
 
     expect(syncCtx.lastSyncLabel).toBe('—');
     expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+  });
+
+  it('clears rm_last_sync_hhmm on revocation, resets synchronously on UID switch, and renders shared diagnostics on TripHydrationCard', async () => {
+    const { workspace } = makeTripFixture('trip_uid_switch_sync');
+    let currentUid = 'uid_user_a';
+    let revokeAuth = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      getCurrentUid: () => (revokeAuth ? '' : currentUid),
+      getAccountStatus: async () => {
+        if (revokeAuth) {
+          throw new SyncEngineError('AUTH_ERROR', 'Session revoked');
+        }
+        return {
+          uid: currentUid,
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: currentUid,
+          email: `${currentUid}@example.com`,
+          emailVerified: true,
+        };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.lastSyncLabel).not.toBe('—'));
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).not.toBeNull();
+
+    // Switching UID synchronously resets then writes the new account's fresh server timestamp
+    currentUid = 'uid_user_b';
+    await act(async () => {
+      await syncCtx.refreshAll();
+    });
+    expect(syncCtx.account.uid).toBe('uid_user_b');
+    expect(syncCtx.lastSyncLabel).not.toBe('—');
+
+    // Session revocation must clear both in-memory label AND rm_last_sync_hhmm in localStorage
+    revokeAuth = true;
+    await act(async () => {
+      await syncCtx.refreshAll();
+    });
+    expect(syncCtx.lastSyncLabel).toBe('—');
+    expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+
+    // TripHydrationCard uses shared SyncDiagnosticsDisclosure with CopyButton and English empty copy
+    clearSyncStageDiagnostics();
+    render(
+      <I18nProvider initialLocale="en">
+        <TripHydrationCard
+          status="failed"
+          error={new SyncEngineError('NETWORK_ERROR', 'Timed out')}
+          tripName="Alps Trip"
+          onRetry={async () => false}
+          onBackHome={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('trip-hydrate-diagnostic-details')).toBeInTheDocument();
+    expect(screen.getByTestId('trip-hydrate-stage-diagnostics')).toHaveTextContent(
+      'No steps recorded yet',
+    );
+    expect(screen.getByTestId('copy-trip-hydrate-diagnostics-btn')).toBeInTheDocument();
+  });
+
+  it('records boot_timeout when retryBoot times out and preserves specific workspaceError on createTrip', async () => {
+    const { workspace } = makeTripFixture('trip_retry_diag_perm');
+    const createdTrip: TripSummary = {
+      ...workspace.trip,
+      id: 'trip_perm_denied',
+      name: 'Denied Trip',
+    };
+    let mode: 'boot-hang' | 'ready' = 'ready';
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => {
+        if (mode === 'boot-hang') {
+          return new Promise(() => undefined);
+        }
+        return {
+          trips: [
+            {
+              trip: workspace.trip,
+              members: workspace.members,
+              allMembers: workspace.members,
+              expenses: [],
+              myMemberId: 'm_guest',
+              isAdmin: true,
+            },
+          ],
+          source: 'server',
+        };
+      },
+      createTrip: async () => ({
+        trip: createdTrip,
+        myMemberId: 'm_guest',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      }),
+      getTripWorkspace: async () => {
+        throw new SyncEngineError('PERMISSION_DENIED', 'Not a member');
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    // createTrip whose workspace returns PERMISSION_DENIED must preserve PERMISSION_DENIED (never overwrite with NETWORK_ERROR)
+    await act(async () => {
+      await syncCtx.createTrip({
+        name: 'Denied Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Guest',
+      });
+    });
+    expect((syncCtx.workspaceError as { code?: string } | null)?.code).toBe('PERMISSION_DENIED');
+
+    // retryBoot timeout must record boot_timeout in diagnostics
+    clearSyncStageDiagnostics();
+    mode = 'boot-hang';
+    vi.useFakeTimers();
+    try {
+      const retryPromise = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retryPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(getSyncStageDiagnostics().some((s) => s.stage === 'boot_timeout')).toBe(true);
   });
 });

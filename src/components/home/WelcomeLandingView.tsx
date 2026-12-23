@@ -10,7 +10,6 @@ import type {
   DeniedDeepLinkState,
   PendingAnonymousTransferState,
 } from '../../sync/SyncContext';
-import { getSyncDiagnosticLines } from '../../sync/syncDiagnostics';
 import type { SyncAccountStatus } from '../../sync/types';
 import { AccountCompareDialog } from '../AccountCompareDialog';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from '../auth/InlineAuthForm';
@@ -18,6 +17,7 @@ import {
   isStandaloneDisplayMode,
   usePwaInstallState,
 } from '../PwaInstallBanner';
+import { SyncDiagnosticsDisclosure } from '../shared/SyncDiagnosticsDisclosure';
 import {
   AlertTriangleIcon,
   Badge,
@@ -25,8 +25,6 @@ import {
   Callout,
   Card,
   CheckIcon,
-  CopyButton,
-  InlineDisclosure,
   RefreshIcon,
   SelectableRow,
   SpinnerIcon,
@@ -718,8 +716,6 @@ export function DegradedHomeView({
   const { locale } = useI18n();
   const obs = getOnboardingStrings(locale);
   const uxs = getUxLayerStrings(locale);
-  const [diagnosticLines, setDiagnosticLines] = useState<string[]>(() => getSyncDiagnosticLines());
-  const copyPayload = diagnosticLines.join('\n');
   const [retrying, setRetrying] = useState<boolean>(false);
   const retryInFlightRef = useRef<boolean>(false);
 
@@ -794,41 +790,11 @@ export function DegradedHomeView({
             </Button>
           )}
         </div>
-        <InlineDisclosure
-          summary={uxs.tripHydrationDiagnosticsSummary}
-          testId="degraded-home-diagnostic-details"
-          onToggle={(open) => {
-            if (open) {
-              setDiagnosticLines(getSyncDiagnosticLines());
-            }
-          }}
-        >
-          <div className="space-y-2 text-xs text-[var(--rm-muted)]">
-            {diagnosticLines.length > 0 ? (
-              <ul
-                data-testid="degraded-home-stage-diagnostics"
-                className="space-y-1 font-mono text-xs text-[var(--rm-text)] break-words"
-              >
-                {diagnosticLines.map((line, idx) => (
-                  <li key={`${idx}-${line}`}>{line}</li>
-                ))}
-              </ul>
-            ) : (
-              <p data-testid="degraded-home-stage-diagnostics">{uxs.diagnosticsEmptyLabel}</p>
-            )}
-            {diagnosticLines.length > 0 && (
-              <CopyButton
-                text={copyPayload}
-                label={uxs.copyDiagnosticsBtn}
-                copiedLabel={uxs.diagnosticsCopiedNotice}
-                failedLabel={uxs.copyFailedLabel}
-                variant="subtle"
-                size="sm"
-                testId="copy-degraded-diagnostics-btn"
-              />
-            )}
-          </div>
-        </InlineDisclosure>
+        <SyncDiagnosticsDisclosure
+          detailsTestId="degraded-home-diagnostic-details"
+          stagesTestId="degraded-home-stage-diagnostics"
+          copyBtnTestId="copy-degraded-diagnostics-btn"
+        />
       </Card>
 
       <DemoTripEntryCard onOpenDemoTrip={onOpenDemoTrip} />

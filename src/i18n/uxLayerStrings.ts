@@ -336,6 +336,7 @@ export interface UxLayerDictionary {
   manualSyncBtnLabel: string;
   manualSyncBtnAriaLabel: string;
   statusOnlineCompact: (hhmm: string) => string;
+  statusLastSyncedAt: (hhmm: string) => string;
   statusNotSyncedYet: string;
   statusOfflineUnsynced: string;
   manualSyncUpdatedAt: (hhmm: string) => string;
@@ -880,6 +881,7 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnoviť',
   manualSyncBtnAriaLabel: 'Obnoviť · skontrolovať nové zmeny',
   statusOnlineCompact: (hhmm) => `Synchronizované · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Posledná synchronizácia ${hhmm}`,
   statusNotSyncedYet: 'Zatiaľ nesynchronizované',
   statusOfflineUnsynced: 'Ste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizované · ${hhmm}`,
@@ -1469,6 +1471,7 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnovit',
   manualSyncBtnAriaLabel: 'Obnovit · zkontrolovat nové změny',
   statusOnlineCompact: (hhmm) => `Synchronizováno · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Poslední synchronizace ${hhmm}`,
   statusNotSyncedYet: 'Zatím nesynchronizováno',
   statusOfflineUnsynced: 'Jste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizováno · ${hhmm}`,
@@ -2043,6 +2046,7 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Refresh',
   manualSyncBtnAriaLabel: 'Refresh · check for updates',
   statusOnlineCompact: (hhmm) => `Synced · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Last synced ${hhmm}`,
   statusNotSyncedYet: 'Not synced yet',
   statusOfflineUnsynced: 'Offline',
   manualSyncUpdatedAt: (hhmm) => `Updated · ${hhmm}`,
@@ -2162,7 +2166,7 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Loading…',
   tripHydrationDiagnosticsSummary: 'Technical details',
   tripHydrationErrorCodeLabel: 'Error code:',
-  diagnosticsEmptyLabel: 'No recorded stages yet',
+  diagnosticsEmptyLabel: 'No steps recorded yet',
   copyDiagnosticsBtn: 'Copy details',
   diagnosticsCopiedNotice: 'Copied',
   profileNoSessionHint:

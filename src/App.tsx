@@ -186,6 +186,7 @@ function AppShellContent() {
     activeTripId,
     activeWorkspace,
     tripHydration,
+    isTripsDegradedOrCached,
     workspaceError,
     retryTripHydration,
     retryBoot,
@@ -1671,7 +1672,12 @@ function AppShellContent() {
           conflictsCount={isTunneledChrome ? totalConflicts.length : conflicts.length}
           isOnline={isOnline}
           isSyncing={isSyncing}
-          isDegraded={bootPhase === 'degraded' || isInviteErrorOrHydrateFailed}
+          isDegraded={
+            bootPhase === 'degraded' ||
+            isTripsDegradedOrCached ||
+            tripHydration === 'failed' ||
+            pendingInvite?.phase === 'hydrate-failed'
+          }
           queuedCount={isTunneledChrome ? totalQueuedCount : queuedCount}
           lastSyncLabel={lastSyncLabel}
           manualSyncFeedback={manualSyncFeedback}
