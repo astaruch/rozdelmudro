@@ -941,19 +941,61 @@ describe('firebaseRepository auth resilience', () => {
       expect(status.uid).toBe('uid_hung_profile');
       expect(status.displayName).toBe('');
 
-      // recoverConnection resets network and resolves true on healthy disable/enable
+      // recoverConnection resets network and resolves true on healthy disable/enable in order
+      const callOrder: string[] = [];
       firebaseMocks.disableNetwork.mockClear();
       firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('disable');
+      });
+      firebaseMocks.enableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('enable');
+      });
       const recovered = await repo.recoverConnection?.();
       expect(recovered).toBe(true);
+      expect(callOrder).toEqual(['disable', 'enable']);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection still calls enableNetwork when disableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockRejectedValueOnce(new Error('disable failed'));
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection issues best-effort enableNetwork if enableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockRejectedValueOnce(new Error('enable failed'));
+      expect(await repo.recoverConnection?.()).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(2);
+
+      // concurrent recoverConnection calls coalesce to one reset
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      let releaseDisable!: () => void;
+      firebaseMocks.disableNetwork.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            releaseDisable = () => resolve(undefined);
+          }),
+      );
+      const c1 = repo.recoverConnection?.();
+      const c2 = repo.recoverConnection?.();
+      releaseDisable();
+      expect(await Promise.all([c1, c2])).toEqual([true, true]);
       expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
       expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
 
       // recoverConnection returns false if disableNetwork itself hangs past 5s
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
       firebaseMocks.disableNetwork.mockImplementationOnce(() => new Promise(() => undefined));
       const hungRecoverPromise = repo.recoverConnection?.();
       await vi.advanceTimersByTimeAsync(5_100);
       expect(await hungRecoverPromise).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

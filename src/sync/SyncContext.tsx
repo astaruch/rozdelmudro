@@ -1373,6 +1373,7 @@ export function SyncProvider({
   );
   const bootPhaseRef = useRef<BootPhase>(bootPhase);
   bootPhaseRef.current = bootPhase;
+  const [bootTimerEpoch, setBootTimerEpoch] = useState<number>(0);
 
   const [accountStatus, setAccountStatus] = useState<AccountResolutionStatus>(() =>
     supportsAccountLinking ? 'unresolved' : 'resolved',
@@ -3080,14 +3081,33 @@ export function SyncProvider({
         bootPhaseRef.current = 'booting';
         setBootPhase('booting');
       }
-      await repository.recoverConnection?.().catch(() => false);
-      if (!isMountedRef.current || isNoSessionNow()) {
+      if (asyncOpCountRef.current === 0 && !isSyncingRef.current) {
+        await repository.recoverConnection?.().catch(() => false);
+        if (!isMountedRef.current || isNoSessionNow()) {
+          return;
+        }
+        setBootTimerEpoch((n) => n + 1);
+      }
+      try {
+        await withTimeout(
+          refreshStateForTripIds(undefined, {
+            bypassLedgerCache: true,
+            forceAdminCheck: true,
+          }),
+          BOOT_TIMEOUT_MS,
+          'Boot retry timed out',
+        );
+      } catch {
+        if (isMountedRef.current && bootPhaseRef.current === 'booting' && !isNoSessionNow()) {
+          if (accountStatusRef.current === 'unresolved') {
+            accountStatusRef.current = 'failed';
+            setAccountStatus('failed');
+          }
+          bootPhaseRef.current = 'degraded';
+          setBootPhase('degraded');
+        }
         return;
       }
-      await refreshStateForTripIds(undefined, {
-        bypassLedgerCache: true,
-        forceAdminCheck: true,
-      });
       if (
         wasDegraded &&
         isMountedRef.current &&
@@ -3143,6 +3163,7 @@ export function SyncProvider({
     authRevokedNoSession,
     authTransition,
     bootPhase,
+    bootTimerEpoch,
     isNoSessionNow,
     isWipedSession,
     isWiping,

@@ -802,6 +802,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     uid: string;
     promise: Promise<UserProfile>;
   } | null = null;
+  let inFlightRecoverPromise: Promise<boolean> | null = null;
 
   const MAX_TRIP_LEDGER_CACHE_ENTRIES = 100;
   const TRIP_LEDGER_CACHE_TTL_MS = 5 * 60_000;
@@ -1765,6 +1766,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       adminCache = null;
       userProfileCache = null;
       inFlightUserProfile = null;
+      inFlightRecoverPromise = null;
       tripLedgerCache.clear();
       clearSyncStageDiagnostics();
 
@@ -3731,24 +3733,41 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       if (!rt) {
         return true;
       }
-      const recoverStart = Date.now();
-      try {
-        await withLocalTimeout(
-          disableNetwork(rt.db).then(() => enableNetwork(rt.db)),
-          NETWORK_RECOVERY_TIMEOUT_MS,
-          'Firestore network recovery timed out',
-        );
-        recordSyncStage('network_recover', 'ok', Date.now() - recoverStart);
-        return true;
-      } catch (err: unknown) {
-        recordSyncStage(
-          'network_recover',
-          classifyDiagnosticOutcome(err),
-          Date.now() - recoverStart,
-          extractSafeDiagnosticErrorCode(err),
-        );
-        return false;
+      if (inFlightRecoverPromise) {
+        return inFlightRecoverPromise;
       }
+      const recoverStart = Date.now();
+      let recoverPromise: Promise<boolean> | null = null;
+      recoverPromise = (async (): Promise<boolean> => {
+        try {
+          await withLocalTimeout(
+            disableNetwork(rt.db)
+              .catch(() => undefined)
+              .then(() => (activeRuntime === rt ? enableNetwork(rt.db) : undefined)),
+            NETWORK_RECOVERY_TIMEOUT_MS,
+            'Firestore network recovery timed out',
+          );
+          recordSyncStage('network_recover', 'ok', Date.now() - recoverStart);
+          return true;
+        } catch (err: unknown) {
+          if (activeRuntime === rt) {
+            void enableNetwork(rt.db).catch(() => undefined);
+          }
+          recordSyncStage(
+            'network_recover',
+            classifyDiagnosticOutcome(err),
+            Date.now() - recoverStart,
+            extractSafeDiagnosticErrorCode(err),
+          );
+          return false;
+        } finally {
+          if (inFlightRecoverPromise === recoverPromise) {
+            inFlightRecoverPromise = null;
+          }
+        }
+      })();
+      inFlightRecoverPromise = recoverPromise;
+      return recoverPromise;
     },
 
     async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {
@@ -3856,6 +3875,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       adminCache = null;
       userProfileCache = null;
       inFlightUserProfile = null;
+      inFlightRecoverPromise = null;
       tripLedgerCache.clear();
       clearSyncStageDiagnostics();
       await closeLocalRepositoryDb();

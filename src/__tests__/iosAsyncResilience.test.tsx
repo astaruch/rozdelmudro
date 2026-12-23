@@ -1175,4 +1175,184 @@ describe('iOS async resilience (Group A)', () => {
     const queued = await getOutboxMutationsForTrip(trip.id);
     expect(queued.some((m) => m.expenseId === 'exp_other')).toBe(true);
   });
+
+  it('bounds retryBoot so a second retry resets the network again instead of joining a hung promise', async () => {
+    const { workspace } = makeTripFixture('trip_retry_twice');
+    const recoverSpy = vi.fn(async () => true);
+
+    const repo = createBaseMockRepo(workspace, {
+      recoverConnection: recoverSpy,
+      listJoinedTripsWithMeta: () => new Promise(() => undefined),
+      listJoinedTrips: () => new Promise(() => undefined),
+    });
+
+    let syncCtx!: SyncContextValue;
+    vi.useFakeTimers();
+    try {
+      render(
+        <I18nProvider initialLocale="sk">
+          <SyncProvider repository={repo}>
+            <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+          </SyncProvider>
+        </I18nProvider>,
+      );
+
+      // Initial boot times out into degraded
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+      });
+      expect(syncCtx.bootPhase).toBe('degraded');
+
+      // First retry runs recoverConnection then times out back to degraded
+      const retry1 = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retry1;
+      });
+      expect(recoverSpy).toHaveBeenCalledTimes(1);
+      expect(syncCtx.bootPhase).toBe('degraded');
+
+      // Second retry must NOT join the hung first retry; it resets network again and settles
+      const retry2 = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await retry2;
+      });
+      expect(recoverSpy).toHaveBeenCalledTimes(2);
+      expect(syncCtx.bootPhase).toBe('degraded');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips recoverConnection during retryBoot while an active write/sync is running', async () => {
+    const { trip, workspace } = makeTripFixture('trip_retry_skip_write');
+    const recoverSpy = vi.fn(async () => true);
+    let releaseCreate!: (res: Awaited<ReturnType<TripRepository['createTrip']>>) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      recoverConnection: recoverSpy,
+      createTrip: () =>
+        new Promise((resolve) => {
+          releaseCreate = resolve;
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    const createPromise = syncCtx.createTrip({
+      name: 'Slow Create',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Guest',
+    });
+    await waitFor(() => expect(typeof releaseCreate).toBe('function'));
+
+    await act(async () => {
+      await syncCtx.retryBoot();
+    });
+    expect(recoverSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseCreate({
+        trip: workspace.trip,
+        myMemberId: 'm_guest',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      });
+      await createPromise;
+    });
+  });
+
+  it('resets the boot timeout after slow recoverConnection so an 8s read settles ready without flashing degraded', async () => {
+    const { workspace } = makeTripFixture('trip_retry_timer_reset');
+    let listCalls = 0;
+    let sawDegradedDuringRetry = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      recoverConnection: () =>
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(true), 4_500);
+        }),
+      listJoinedTripsWithMeta: () => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return Promise.reject(new Error('initial fail'));
+        }
+        return new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                trips: [
+                  {
+                    trip: workspace.trip,
+                    members: workspace.members,
+                    allMembers: workspace.members,
+                    expenses: [],
+                    myMemberId: 'm_guest',
+                    isAdmin: true,
+                  },
+                ],
+                source: 'server',
+              }),
+            8_000,
+          );
+        });
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    let tracking = false;
+    function BootProbe() {
+      const ctx = useSync();
+      useEffect(() => {
+        syncCtx = ctx;
+        if (tracking && ctx.bootPhase === 'degraded') {
+          sawDegradedDuringRetry = true;
+        }
+      });
+      return null;
+    }
+
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <BootProbe />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.bootPhase).toBe('degraded'));
+
+    vi.useFakeTimers();
+    try {
+      const retryPromise = syncCtx.retryBoot();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      tracking = true;
+      // 4.5s recovery + 8s read = 12.5s total; must NOT flash degraded at 12s!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_800);
+        await retryPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(sawDegradedDuringRetry).toBe(false);
+    expect(syncCtx.bootPhase).toBe('ready');
+    expect(syncCtx.trips.length).toBe(1);
+  });
 });
