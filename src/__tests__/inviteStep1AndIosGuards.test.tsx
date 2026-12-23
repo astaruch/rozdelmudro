@@ -434,7 +434,9 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     // Step 1b renders inline, moves focus to Step 1b heading, AND suppresses duplicate global-merge-consent-banner
     const step1bCard = await screen.findByTestId('invite-step1b-merge-card');
     expect(step1bCard).toBeInTheDocument();
-    expect(document.activeElement).toBe(step1bCard.querySelector('h2'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(step1bCard.querySelector('h2'));
+    });
     expect(screen.queryByTestId('global-merge-consent-banner')).not.toBeInTheDocument();
 
     // First post-login trips read returned cache-only -> BOTH Merge and Discard are disabled behind inline Retry
