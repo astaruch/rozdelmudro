@@ -10,12 +10,13 @@
 import type { Expense, OutboxMutation } from '../domain/types';
 import { normalizeBaseScope } from '../pwa/appUpdateManager';
 import {
+  completeCommittedOutboxMutation,
   getOutboxMutationsForTrip,
-  markOutboxConflict,
+  markOutboxConflictIfAttemptMatches,
   markOutboxSyncing,
   recoverStaleSyncingMutations,
-  removeOutboxMutation,
-  requeueOutboxMutationAfterError,
+  removeOutboxMutationIfAttemptMatches,
+  requeueOutboxMutationIfAttemptMatches,
 } from '../storage';
 import { SyncEngineError, type TripRepository } from './types';
 
@@ -391,6 +392,10 @@ export function resetOwnCommitTrackingForTests(options?: { keepSessionStorage?: 
   }
 }
 
+export function hasInFlightTripDrain(tripId: string): boolean {
+  return inFlightTripDrains.has(tripId);
+}
+
 export async function waitForInFlightTripDrain(tripId: string): Promise<boolean> {
   const existing = inFlightTripDrains.get(tripId);
   if (!existing) {
@@ -441,22 +446,41 @@ async function executeDrainTripOutbox(
     let abortedOnTripError = false;
     for (const mutation of queued) {
       attemptedOpIds.add(mutation.opId);
-      await markOutboxSyncing(mutation.opId);
+      const syncingRecord = await markOutboxSyncing(mutation.opId);
+      const attemptToken = syncingRecord.syncingAttemptToken ?? '';
       try {
         const outcome = await repo.commitOutboxMutationTransaction(mutation);
         if (outcome.status === 'committed') {
-          await removeOutboxMutation(mutation.opId);
+          const completion = await completeCommittedOutboxMutation(
+            mutation.opId,
+            attemptToken,
+            outcome.expense,
+          );
           recordOwnCommittedExpense(outcome.expense, mutation.opId, {
             requireLocalEnqueued: true,
           });
           report.committedCount += 1;
           report.committedExpenses.push(outcome.expense);
-          report.processedOpIds.push(mutation.opId);
+          if (completion === 'rebased') {
+            // A newer edit coalesced into the same opId while this transaction was in flight;
+            // re-allow this opId in the drain loop so the rebased edit drains immediately.
+            attemptedOpIds.delete(mutation.opId);
+          } else {
+            report.processedOpIds.push(mutation.opId);
+          }
         } else {
-          const conflicted = await markOutboxConflict(mutation.opId, outcome.serverExpense);
-          report.conflictCount += 1;
-          report.conflicts.push(conflicted);
-          report.processedOpIds.push(mutation.opId);
+          const conflicted = await markOutboxConflictIfAttemptMatches(
+            mutation.opId,
+            attemptToken,
+            outcome.serverExpense,
+          );
+          if (conflicted) {
+            report.conflictCount += 1;
+            report.conflicts.push(conflicted);
+            report.processedOpIds.push(mutation.opId);
+          } else {
+            attemptedOpIds.delete(mutation.opId);
+          }
         }
       } catch (err: unknown) {
         const errorMessage = err instanceof Error ? err.message : 'Outbox transaction failed';
@@ -481,19 +505,28 @@ async function executeDrainTripOutbox(
           isValidationEvictableError ||
           (isPermissionDeniedError && !isAuthorMismatchPermissionDenied);
 
+        let attemptMatched = true;
         try {
           if (isTerminalEvictableError) {
-            // Evict terminal unauthorized/invalid mutations so they never poison applyOutboxOverlay
-            await removeOutboxMutation(mutation.opId);
+            // Evict terminal unauthorized/invalid mutations only if this attempt still owns the record
+            attemptMatched = await removeOutboxMutationIfAttemptMatches(mutation.opId, attemptToken);
           } else {
             // Safely restore transient network/transaction or session-mismatch failures back to 'queued'
-            await requeueOutboxMutationAfterError(mutation.opId, errorMessage);
+            attemptMatched = await requeueOutboxMutationIfAttemptMatches(
+              mutation.opId,
+              attemptToken,
+              errorMessage,
+            );
           }
         } catch {
           // Ignore recovery errors if DB was concurrently wiped
         }
         report.errors.push(errorMessage);
-        report.processedOpIds.push(mutation.opId);
+        if (attemptMatched) {
+          report.processedOpIds.push(mutation.opId);
+        } else {
+          attemptedOpIds.delete(mutation.opId);
+        }
 
         const isItemScopedError =
           isTerminalEvictableError ||
@@ -554,14 +587,16 @@ export function drainTripOutbox(
       return existing;
     }
     return existing.then(async (prevReport) => {
-      if (prevReport.processedOpIds.includes(expectedOpId)) {
-        return prevReport;
-      }
+      // Check IndexedDB first before trusting `processedOpIds`: a coalesced/rebased edit may
+      // still be `'queued'` under the same `opId` after an earlier in-flight attempt settled.
       const remaining = await safeGetOutboxMutationsForTrip(tripId).catch(() => []);
       const stillQueued = remaining.some(
         (m) => m.opId === expectedOpId && m.status === 'queued',
       );
       if (!stillQueued) {
+        return prevReport;
+      }
+      if (prevReport.errors.length > 0 && prevReport.processedOpIds.includes(expectedOpId)) {
         return prevReport;
       }
       return drainTripOutbox(tripId, repo);

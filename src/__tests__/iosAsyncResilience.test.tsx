@@ -1756,4 +1756,218 @@ describe('iOS async resilience (Group A)', () => {
     expect(syncCtx.workspaceError).not.toBeNull();
     expect((syncCtx.workspaceError as { code?: string } | null)?.code).toBe('NETWORK_ERROR');
   });
+
+  it('prevents in-tab 20s re-edit across 30s stale threshold from overwriting a hung drain', async () => {
+    const { trip, workspace } = makeTripFixture('trip_p1_20s');
+    const serverExpenses: Expense[] = [];
+    const sentDescriptions: string[] = [];
+    let resolveFirstCommit!: (
+      outcome: { status: 'committed'; expense: Expense },
+    ) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => ({
+        ...workspace,
+        expenses: [...serverExpenses],
+      }),
+      commitOutboxMutationTransaction: async (mut) => {
+        sentDescriptions.push(mut.proposedExpense.description);
+        if (sentDescriptions.length === 1) {
+          return new Promise((resolve) => {
+            resolveFirstCommit = resolve;
+          });
+        }
+        return { status: 'committed', expense: mut.proposedExpense };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    const expV1 = makeExpense(trip.id, 'exp_p1_20s', 'V1 Initial');
+    vi.useFakeTimers();
+    try {
+      const save1 = syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_p1_20s',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: expV1,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await save1;
+      });
+
+      // Advance to t=20s so the 12s bounded wait crosses STALE_OUTBOX_SYNCING_MS (30s)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+
+      let reeditErr: unknown = null;
+      const save2 = syncCtx
+        .submitExpenseMutation({
+          tripId: trip.id,
+          expenseId: 'exp_p1_20s',
+          opType: 'update',
+          baseRevision: 1,
+          baseSnapshot: expV1,
+          proposedExpense: { ...expV1, description: 'V2 Corrected' },
+        })
+        .catch((err: unknown) => {
+          reeditErr = err;
+        });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await save2;
+      });
+
+      expect(reeditErr).not.toBeNull();
+      expect((reeditErr as { code?: string }).code).toBe('OUTBOX_SYNCING');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Now original v1 settles cleanly without silently deleting a newer payload
+    const committedV1: Expense = { ...expV1, revision: 1 };
+    serverExpenses.push(committedV1);
+    await act(async () => {
+      resolveFirstCommit({ status: 'committed', expense: committedV1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(syncCtx.queuedCount).toBe(0));
+    expect(sentDescriptions).toEqual(['V1 Initial']);
+    expect(syncCtx.activeExpenses.find((e) => e.id === 'exp_p1_20s')?.description).toBe('V1 Initial');
+  });
+
+  it('rebases and drains a coalesced 31s re-edit when the original in-flight commit settles late', async () => {
+    const { trip, workspace } = makeTripFixture('trip_p1_31s');
+    const serverExpenses = new Map<string, Expense>();
+    const sentPayloads: Array<{ opType: string; baseRevision: number; description: string }> = [];
+    let resolveFirstCommit!: (
+      outcome: { status: 'committed'; expense: Expense },
+    ) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => ({
+        ...workspace,
+        expenses: Array.from(serverExpenses.values()),
+      }),
+      commitOutboxMutationTransaction: async (mut) => {
+        sentPayloads.push({
+          opType: mut.opType,
+          baseRevision: mut.baseRevision,
+          description: mut.proposedExpense.description,
+        });
+        if (sentPayloads.length === 1) {
+          return new Promise((resolve) => {
+            resolveFirstCommit = resolve;
+          });
+        }
+        const committed: Expense = {
+          ...mut.proposedExpense,
+          revision: mut.baseRevision + 1,
+        };
+        serverExpenses.set(committed.id, committed);
+        return { status: 'committed', expense: committed };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    const startNow = Date.now();
+    const expV1 = makeExpense(trip.id, 'exp_p1_31s', 'V1 Initial');
+    vi.useFakeTimers();
+    vi.setSystemTime(startNow);
+    try {
+      const save1 = syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_p1_31s',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: expV1,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await save1;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Advance clock past STALE_OUTBOX_SYNCING_MS (30s) and simulate another tab stale-recovering
+    // and coalescing V2 into the same opId while V1's Firestore transaction is still in flight.
+    const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(startNow + 31_500);
+    try {
+      const expV2: Expense = {
+        ...expV1,
+        description: 'V2 Corrected',
+        originalAmountMinor: 2500,
+        baseAmountMinor: 2500,
+        splitsBaseMinorUnits: { m_guest: 2500 },
+      };
+      const coalesced = await storage.enqueueOutboxMutation({
+        tripId: trip.id,
+        expenseId: 'exp_p1_31s',
+        opType: 'update',
+        baseRevision: 1,
+        baseSnapshot: expV1,
+        proposedExpense: expV2,
+      });
+      expect(coalesced).not.toBeNull();
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+
+    // Now V1 commits late on the server; drainer must NOT delete V2 — it must rebase V2 onto
+    // V1's committed revision (1 -> 2) and immediately drain V2 to the server.
+    const committedV1: Expense = { ...expV1, revision: 1 };
+    serverExpenses.set(committedV1.id, committedV1);
+    await act(async () => {
+      resolveFirstCommit({ status: 'committed', expense: committedV1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(sentPayloads.length).toBe(2));
+    expect(sentPayloads).toEqual([
+      { opType: 'create', baseRevision: 0, description: 'V1 Initial' },
+      { opType: 'update', baseRevision: 1, description: 'V2 Corrected' },
+    ]);
+    await waitFor(() => expect(syncCtx.queuedCount).toBe(0));
+    expect(serverExpenses.get('exp_p1_31s')?.description).toBe('V2 Corrected');
+    expect(serverExpenses.get('exp_p1_31s')?.revision).toBe(2);
+    expect(await getOutboxMutationsForTrip(trip.id)).toEqual([]);
+    expect(syncCtx.activeExpenses.find((e) => e.id === 'exp_p1_31s')?.description).toBe(
+      'V2 Corrected',
+    );
+  });
 });

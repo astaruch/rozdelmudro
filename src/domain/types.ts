@@ -171,6 +171,8 @@ export interface OutboxMutation {
   status: OutboxOperationStatus;
   /** Epoch ms timestamp when status transitioned to 'syncing' (for crash/reload stale recovery) */
   syncingSinceMs?: number;
+  /** Unique per-attempt token stamped by markOutboxSyncing so late commits never delete newer edits */
+  syncingAttemptToken?: string;
   retryCount: number;
   lastError?: string;
   queuedAtIso: string;

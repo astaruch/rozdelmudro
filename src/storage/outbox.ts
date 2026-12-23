@@ -50,9 +50,27 @@ export interface EnqueueOutboxMutationInput {
   queuedAtIso?: string;
 }
 
+export interface EnqueueOutboxMutationOptions {
+  /**
+   * When true, never treat an existing `'syncing'` entry as crashed/stale during enqueue.
+   * Callers with an active in-tab drain (`hasInFlightTripDrain(tripId)`) pass `true` so
+   * slow network transactions past `STALE_OUTBOX_SYNCING_MS` are not overwritten in place.
+   */
+  skipStaleSyncingRecovery?: boolean;
+}
+
 export type ConflictResolutionChoice = 'keep-mine' | 'keep-server' | 'merge';
 
 let outboxDbPromise: Promise<IDBPDatabase<OutboxDbSchema>> | null = null;
+let attemptTokenCounter = 0;
+
+function generateAttemptToken(): string {
+  attemptTokenCounter += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `att_${attemptTokenCounter}_${crypto.randomUUID()}`;
+  }
+  return `att_${attemptTokenCounter}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function generateOpId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -129,6 +147,7 @@ function getOutboxDb(): Promise<IDBPDatabase<OutboxDbSchema>> {
  */
 export async function enqueueOutboxMutation(
   input: EnqueueOutboxMutationInput,
+  options?: EnqueueOutboxMutationOptions,
 ): Promise<OutboxMutation | null> {
   if (!input.tripId || !input.expenseId) {
     throw new Error('Outbox mutation requires non-empty tripId and expenseId');
@@ -154,8 +173,9 @@ export async function enqueueOutboxMutation(
   const inFlightSyncing = matchingAll.find((m) => m.status === 'syncing');
   if (inFlightSyncing) {
     const isStaleSyncing =
-      typeof inFlightSyncing.syncingSinceMs !== 'number' ||
-      nowMs - inFlightSyncing.syncingSinceMs >= STALE_OUTBOX_SYNCING_MS;
+      !options?.skipStaleSyncingRecovery &&
+      (typeof inFlightSyncing.syncingSinceMs !== 'number' ||
+        nowMs - inFlightSyncing.syncingSinceMs >= STALE_OUTBOX_SYNCING_MS);
     if (!isStaleSyncing) {
       await tx.done;
       const syncingErr = new Error(
@@ -170,9 +190,11 @@ export async function enqueueOutboxMutation(
       status: 'queued',
     };
     delete recovered.syncingSinceMs;
+    delete recovered.syncingAttemptToken;
     await tx.store.put(recovered);
     inFlightSyncing.status = 'queued';
     delete inFlightSyncing.syncingSinceMs;
+    delete inFlightSyncing.syncingAttemptToken;
   }
 
   const existing = matchingAll.find((m) => m.status === 'queued');
@@ -385,6 +407,7 @@ export async function markOutboxSyncing(opId: string, nowMs = Date.now()): Promi
     ...existing,
     status: 'syncing',
     syncingSinceMs: nowMs,
+    syncingAttemptToken: generateAttemptToken(),
   };
   await tx.store.put(updated);
   await tx.done;
@@ -418,6 +441,7 @@ export async function recoverStaleSyncingMutations(
       status: 'queued',
     };
     delete recovered.syncingSinceMs;
+    delete recovered.syncingAttemptToken;
     await tx.store.put(recovered);
     recoveredCount += 1;
   }
@@ -450,9 +474,45 @@ export async function requeueOutboxMutationAfterError(
     lastError: errorMessage,
   };
   delete requeued.syncingSinceMs;
+  delete requeued.syncingAttemptToken;
   await tx.store.put(requeued);
   await tx.done;
   return requeued;
+}
+
+/**
+ * Transitions an in-flight `'syncing'` mutation back to `'queued'` after an error
+ * ONLY if the stored record still matches `expectedAttemptToken`.
+ * Returns `false` when the record was overwritten or removed while the attempt was in flight.
+ */
+export async function requeueOutboxMutationIfAttemptMatches(
+  opId: string,
+  expectedAttemptToken: string,
+  errorMessage = 'Outbox transaction failed',
+): Promise<boolean> {
+  const db = await getOutboxDb();
+  const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
+  const existing = await tx.store.get(opId);
+  if (
+    !existing ||
+    existing.status !== 'syncing' ||
+    existing.syncingAttemptToken !== expectedAttemptToken
+  ) {
+    await tx.done;
+    return false;
+  }
+
+  const requeued: OutboxMutation = {
+    ...existing,
+    status: 'queued',
+    retryCount: existing.retryCount + 1,
+    lastError: errorMessage,
+  };
+  delete requeued.syncingSinceMs;
+  delete requeued.syncingAttemptToken;
+  await tx.store.put(requeued);
+  await tx.done;
+  return true;
 }
 
 /**
@@ -479,10 +539,112 @@ export async function markOutboxConflict(
     retryCount: existing.retryCount + 1,
     lastError: errorMessage,
   };
+  delete conflicted.syncingSinceMs;
+  delete conflicted.syncingAttemptToken;
 
   await tx.store.put(conflicted);
   await tx.done;
   return conflicted;
+}
+
+/**
+ * Transitions an in-flight `'syncing'` mutation to `'conflict'` ONLY if the stored record
+ * still matches `expectedAttemptToken`. Returns `null` when a newer edit replaced the record.
+ */
+export async function markOutboxConflictIfAttemptMatches(
+  opId: string,
+  expectedAttemptToken: string,
+  serverExpense: Expense,
+  errorMessage = 'Server revision diverged from offline baseRevision',
+): Promise<OutboxMutation | null> {
+  const db = await getOutboxDb();
+  const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
+  const existing = await tx.store.get(opId);
+  if (
+    !existing ||
+    existing.status !== 'syncing' ||
+    existing.syncingAttemptToken !== expectedAttemptToken
+  ) {
+    await tx.done;
+    return null;
+  }
+
+  const conflicted: OutboxMutation = {
+    ...existing,
+    status: 'conflict',
+    serverConflictSnapshot: cloneExpense(serverExpense),
+    retryCount: existing.retryCount + 1,
+    lastError: errorMessage,
+  };
+  delete conflicted.syncingSinceMs;
+  delete conflicted.syncingAttemptToken;
+
+  await tx.store.put(conflicted);
+  await tx.done;
+  return conflicted;
+}
+
+/**
+ * Atomically completes a committed Outbox mutation guarded by `expectedAttemptToken`.
+ *  - If the stored record still matches this attempt -> deletes it (`'removed'`).
+ *  - If the record was overwritten with a newer `'queued'` edit while the transaction was in flight ->
+ *    rebases the newer edit onto `committedExpense` (`opType`, `baseRevision`, `baseSnapshot`, `status: 'queued'`)
+ *    so the newer edit is preserved and immediately re-drainable (`'rebased'`).
+ *  - If the record is missing -> `'missing'`; if in another state (`'conflict'` or another attempt) -> `'preserved'`.
+ */
+export async function completeCommittedOutboxMutation(
+  opId: string,
+  expectedAttemptToken: string,
+  committedExpense: Expense,
+): Promise<'removed' | 'rebased' | 'preserved' | 'missing'> {
+  const db = await getOutboxDb();
+  const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
+  const existing = await tx.store.get(opId);
+  if (!existing) {
+    await tx.done;
+    return 'missing';
+  }
+
+  if (existing.status === 'syncing' && existing.syncingAttemptToken === expectedAttemptToken) {
+    await tx.store.delete(opId);
+    await tx.done;
+    return 'removed';
+  }
+
+  if (existing.status === 'queued') {
+    const rebasedOpType: OutboxMutation['opType'] = existing.proposedExpense.isDeleted
+      ? 'soft-delete'
+      : committedExpense.isDeleted && !existing.proposedExpense.isDeleted
+        ? 'restore'
+        : 'update';
+    const rebased: OutboxMutation = {
+      opId: existing.opId,
+      tripId: existing.tripId,
+      expenseId: existing.expenseId,
+      ...(existing.authorUid ? { authorUid: existing.authorUid } : {}),
+      opType: rebasedOpType,
+      baseRevision: committedExpense.revision,
+      baseSnapshot: cloneExpense(committedExpense),
+      proposedExpense: {
+        ...cloneExpense(existing.proposedExpense),
+        id: existing.expenseId,
+        tripId: existing.tripId,
+        createdByMemberId: committedExpense.createdByMemberId,
+        createdByUid: committedExpense.createdByUid,
+        createdAtIso: committedExpense.createdAtIso,
+        revision: committedExpense.revision + 1,
+      },
+      status: 'queued',
+      retryCount: 0,
+      queuedAtIso: existing.queuedAtIso,
+    };
+    await tx.store.put(rebased);
+    await tx.done;
+    return 'rebased';
+  }
+
+  await tx.done;
+  return 'preserved';
 }
 
 /**
@@ -596,6 +758,30 @@ export async function reassignOutboxMutationAuthorForTrips(
 export async function removeOutboxMutation(opId: string): Promise<void> {
   const db = await getOutboxDb();
   await db.delete(MUTATIONS_STORE, opId);
+}
+
+/**
+ * Removes an Outbox mutation ONLY if the stored record still matches `expectedAttemptToken`.
+ * Prevents a terminal error from an older in-flight attempt from evicting a newer coalesced edit.
+ */
+export async function removeOutboxMutationIfAttemptMatches(
+  opId: string,
+  expectedAttemptToken: string,
+): Promise<boolean> {
+  const db = await getOutboxDb();
+  const tx = db.transaction(MUTATIONS_STORE, 'readwrite');
+  const existing = await tx.store.get(opId);
+  if (
+    !existing ||
+    existing.status !== 'syncing' ||
+    existing.syncingAttemptToken !== expectedAttemptToken
+  ) {
+    await tx.done;
+    return false;
+  }
+  await tx.store.delete(opId);
+  await tx.done;
+  return true;
 }
 
 /**

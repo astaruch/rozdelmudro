@@ -106,6 +106,7 @@ import {
   clearOwnCommittedRecords,
   drainTripOutbox,
   getLatestOwnCommittedRecord,
+  hasInFlightTripDrain,
   recordOwnCommittedExpense,
   registerLocalTabEnqueuedOpId,
   safeGetOutboxMutationsForTrip,
@@ -7136,7 +7137,9 @@ export function SyncProvider({
       let normalizedInput = buildNormalizedInput();
       let queued: OutboxMutation | null;
       try {
-        queued = await enqueueOutboxMutation(normalizedInput);
+        queued = await enqueueOutboxMutation(normalizedInput, {
+          skipStaleSyncingRecovery: hasInFlightTripDrain(normalizedInput.tripId),
+        });
         if (queued) {
           registerLocalTabEnqueuedOpId(queued.opId);
         }
@@ -7156,7 +7159,9 @@ export function SyncProvider({
         }
         normalizedInput = buildNormalizedInput();
         try {
-          queued = await enqueueOutboxMutation(normalizedInput);
+          queued = await enqueueOutboxMutation(normalizedInput, {
+            skipStaleSyncingRecovery: hasInFlightTripDrain(normalizedInput.tripId),
+          });
           if (queued) {
             registerLocalTabEnqueuedOpId(queued.opId);
           }
