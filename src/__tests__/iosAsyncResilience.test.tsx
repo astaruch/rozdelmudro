@@ -1694,4 +1694,66 @@ describe('iOS async resilience (Group A)', () => {
     );
     expect(screen.getByTestId('copy-degraded-diagnostics-btn')).toBeInTheDocument();
   });
+
+  it('bounds createTrip post-commit refresh and surfaces a retryable workspaceError when workspace read hangs', async () => {
+    const { workspace } = makeTripFixture('trip_create_timeout');
+    const createdTrip: TripSummary = {
+      ...workspace.trip,
+      id: 'trip_new_hung',
+      name: 'New Hung Trip',
+    };
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: createdTrip,
+            members: workspace.members,
+            allMembers: workspace.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: 'server',
+      }),
+      createTrip: async () => ({
+        trip: createdTrip,
+        myMemberId: 'm_guest',
+        inviteSecret: 'sec',
+        inviteUrl: 'https://example.com',
+      }),
+      getTripWorkspace: () => new Promise<TripWorkspace>(() => undefined),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+
+    vi.useFakeTimers();
+    try {
+      const createPromise = syncCtx.createTrip({
+        name: 'New Hung Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Guest',
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await createPromise;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(syncCtx.activeTripId).toBe('trip_new_hung');
+    expect(syncCtx.activeWorkspace).toBeNull();
+    expect(syncCtx.workspaceError).not.toBeNull();
+    expect((syncCtx.workspaceError as { code?: string } | null)?.code).toBe('NETWORK_ERROR');
+  });
 });
