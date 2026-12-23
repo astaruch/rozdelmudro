@@ -2213,4 +2213,232 @@ describe('iOS async resilience (Group A)', () => {
     expect(syncCtx.workspaceError).not.toBeNull();
     expect((syncCtx.workspaceError as { code?: string } | null)?.code).toBe('NETWORK_ERROR');
   });
+
+  it('does not strand Trip Y loading when Trip X expense drain finishes during navigation', async () => {
+    const fxX = makeTripFixture('trip_x_nav');
+    const fxY = makeTripFixture('trip_y_nav');
+    let resolveDrainX!: (outcome: { status: 'committed'; expense: Expense }) => void;
+    let resolveWsY!: (ws: TripWorkspace) => void;
+
+    const repo = createBaseMockRepo(fxX.workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: fxX.trip,
+            members: fxX.members,
+            allMembers: fxX.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+          {
+            trip: fxY.trip,
+            members: fxY.members,
+            allMembers: fxY.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: 'server',
+      }),
+      getTripWorkspace: async (tripId) => {
+        if (tripId === fxX.trip.id) {
+          return fxX.workspace;
+        }
+        return new Promise<TripWorkspace>((resolve) => {
+          resolveWsY = resolve;
+        });
+      },
+      commitOutboxMutationTransaction: async () =>
+        new Promise((resolve) => {
+          resolveDrainX = resolve;
+        }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(2));
+    await act(async () => {
+      await syncCtx.selectTrip(fxX.trip.id);
+    });
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(fxX.trip.id);
+
+    const expX = makeExpense(fxX.trip.id, 'exp_x_nav', 'Trip X Coffee');
+    vi.useFakeTimers();
+    try {
+      const saveX = syncCtx.submitExpenseMutation({
+        tripId: fxX.trip.id,
+        expenseId: expX.id,
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: expX,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_100);
+        await saveX;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Start navigating to Trip Y while Trip Y workspace is still pending
+    const navYPromise = syncCtx.selectTrip(fxY.trip.id);
+    await waitFor(() => expect(syncCtx.activeTripId).toBe(fxY.trip.id));
+
+    // Trip X's late drain completes BEFORE Trip Y's workspace arrives
+    await act(async () => {
+      resolveDrainX({ status: 'committed', expense: expX });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Now Trip Y's workspace arrives — it must NOT be discarded by Trip X's splice
+    await act(async () => {
+      resolveWsY(fxY.workspace);
+      await navYPromise;
+    });
+
+    expect(syncCtx.activeTripId).toBe(fxY.trip.id);
+    expect(syncCtx.activeWorkspace?.trip.id).toBe(fxY.trip.id);
+    expect(syncCtx.tripHydration).toBe('ready');
+  });
+
+  it('does not advance trip.updatedAtIso in local splice and keeps spliced expense across cached full refresh', async () => {
+    const { trip, workspace } = makeTripFixture('trip_splice_cache_guard');
+    let cacheMode = false;
+
+    const repo = createBaseMockRepo(workspace, {
+      listJoinedTripsWithMeta: async () => ({
+        trips: [
+          {
+            trip: workspace.trip,
+            members: workspace.members,
+            allMembers: workspace.members,
+            expenses: [],
+            myMemberId: 'm_guest',
+            isAdmin: true,
+          },
+        ],
+        source: cacheMode ? 'cache' : 'server',
+      }),
+      getTripWorkspace: async () =>
+        cacheMode ? { ...workspace, expenses: [], fromCache: true } : workspace,
+      commitOutboxMutationTransaction: async (mut) => ({
+        status: 'committed',
+        expense: {
+          ...mut.proposedExpense,
+          updatedAtIso: '2026-12-05T15:00:00.000Z',
+        },
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    cacheMode = true;
+    const expA = makeExpense(trip.id, 'exp_a_splice', 'Spliced Dinner');
+    await act(async () => {
+      await syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: expA.id,
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: expA,
+      });
+    });
+
+    // Local splice keeps expense visible WITHOUT advancing trip.updatedAtIso
+    expect(syncCtx.activeExpenses.some((e) => e.id === expA.id)).toBe(true);
+    expect(syncCtx.activeWorkspace?.trip.updatedAtIso).toBe('2026-12-01T10:00:00.000Z');
+
+    // A full refresh returning stale fromCache must NOT erase the spliced expense
+    await act(async () => {
+      await syncCtx.refreshAll();
+    });
+    expect(syncCtx.activeExpenses.some((e) => e.id === expA.id)).toBe(true);
+
+    // Passive Home refresh from cache must return false and not announce an update
+    let passiveChanged = true;
+    await act(async () => {
+      passiveChanged = await syncCtx.passiveRefreshHomeTrips();
+    });
+    expect(passiveChanged).toBe(false);
+    expect(syncCtx.passiveUpdateAnnouncementActive).toBe(false);
+  });
+
+  it('keeps resolved conflict expense visible when post-conflict read returns fromCache', async () => {
+    const { trip, workspace } = makeTripFixture('trip_conflict_cache');
+    const serverV2: Expense = {
+      ...makeExpense(trip.id, 'exp_conf_1', 'Theirs Rev2'),
+      revision: 2,
+    };
+    const mineV1: Expense = {
+      ...makeExpense(trip.id, 'exp_conf_1', 'Mine Kept'),
+      revision: 1,
+    };
+    const initialWs: TripWorkspace = { ...workspace, expenses: [serverV2] };
+
+    const repo = createBaseMockRepo(initialWs, {
+      getTripWorkspace: async () => ({ ...initialWs, fromCache: true }),
+      commitOutboxMutationTransaction: async (mut) => ({
+        status: 'committed',
+        expense: { ...mut.proposedExpense, revision: mut.baseRevision + 1 },
+      }),
+    });
+
+    const queued = await storage.enqueueOutboxMutation({
+      opId: 'op_conf_cache',
+      tripId: trip.id,
+      expenseId: 'exp_conf_1',
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: mineV1,
+      proposedExpense: mineV1,
+    });
+    expect(queued).not.toBeNull();
+    await storage.markOutboxConflict('op_conf_cache', serverV2);
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    await act(async () => {
+      await syncCtx.resolveConflict('op_conf_cache', 'keep-mine');
+    });
+
+    const resolved = syncCtx.activeExpenses.find((e) => e.id === 'exp_conf_1');
+    expect(resolved?.description).toBe('Mine Kept');
+    expect(resolved?.revision).toBe(3);
+  });
 });

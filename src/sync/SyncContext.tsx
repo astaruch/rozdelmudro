@@ -967,6 +967,27 @@ function matchesNotificationCategoryPrefs(
   return prefs.editedInvolvingMe;
 }
 
+function mergeCommittedExpenses(
+  existingExpenses: readonly Expense[],
+  committed: readonly Expense[],
+): Expense[] {
+  const byId = new Map<string, Expense>();
+  for (const exp of existingExpenses) {
+    byId.set(exp.id, exp);
+  }
+  for (const exp of committed) {
+    const existing = byId.get(exp.id);
+    if (!existing || exp.revision >= existing.revision) {
+      byId.set(exp.id, exp);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const dateDiff = (b.expenseDate || '').localeCompare(a.expenseDate || '');
+    if (dateDiff !== 0) return dateDiff;
+    return (b.createdAtIso || '').localeCompare(a.createdAtIso || '');
+  });
+}
+
 function applyCommittedExpensesToWorkspace(
   ws: TripWorkspace,
   committed: readonly Expense[],
@@ -974,32 +995,25 @@ function applyCommittedExpensesToWorkspace(
   if (committed.length === 0) {
     return ws;
   }
-  const byId = new Map<string, Expense>();
-  for (const exp of ws.expenses) {
-    byId.set(exp.id, exp);
-  }
-  let latestUpdatedAt = ws.trip.updatedAtIso || '';
-  for (const exp of committed) {
-    const existing = byId.get(exp.id);
-    if (!existing || exp.revision >= existing.revision) {
-      byId.set(exp.id, exp);
-    }
-    if (exp.updatedAtIso && exp.updatedAtIso > latestUpdatedAt) {
-      latestUpdatedAt = exp.updatedAtIso;
-    }
-  }
-  const nextExpenses = Array.from(byId.values()).sort((a, b) => {
-    const dateDiff = (b.expenseDate || '').localeCompare(a.expenseDate || '');
-    if (dateDiff !== 0) return dateDiff;
-    return (b.createdAtIso || '').localeCompare(a.createdAtIso || '');
-  });
+  // Never advance `ws.trip.updatedAtIso` locally: probeTripVersion compares it against the
+  // server's trip version, so bumping it locally without a full server read would hide unseen
+  // expenses added by other members.
   return {
     ...ws,
-    trip:
-      latestUpdatedAt && latestUpdatedAt !== ws.trip.updatedAtIso
-        ? { ...ws.trip, updatedAtIso: latestUpdatedAt }
-        : ws.trip,
-    expenses: nextExpenses,
+    expenses: mergeCommittedExpenses(ws.expenses, committed),
+  };
+}
+
+function applyCommittedExpensesToOverview(
+  overview: JoinedTripOverview,
+  committed: readonly Expense[],
+): JoinedTripOverview {
+  if (committed.length === 0) {
+    return overview;
+  }
+  return {
+    ...overview,
+    expenses: mergeCommittedExpenses(overview.expenses, committed),
   };
 }
 
@@ -2135,11 +2149,19 @@ export function SyncProvider({
         }
         const effectiveAuthEpoch = authEpochRef.current;
 
-        const nextTrips: JoinedTripOverview[] = tripsOutcome.ok
-          ? tripsOutcome.trips
-          : shouldDropCachedTripsOnError
-            ? []
-            : rawTripsRef.current;
+        const preserveServerTripsOverCache =
+          tripsOutcome.ok &&
+          tripsOutcome.source === 'cache' &&
+          !uidChanged &&
+          tripsReadRef.current.uid === nextAccount.uid &&
+          tripsReadRef.current.source === 'server';
+        const nextTrips: JoinedTripOverview[] = preserveServerTripsOverCache
+          ? rawTripsRef.current
+          : tripsOutcome.ok
+            ? tripsOutcome.trips
+            : shouldDropCachedTripsOnError
+              ? []
+              : rawTripsRef.current;
         const nextMyRequests: TripCreationRequest[] = myRequestsOutcome.ok
           ? myRequestsOutcome.requests
           : shouldDropCachedTripsOnError
@@ -2148,7 +2170,9 @@ export function SyncProvider({
 
         const tripsReady =
           tripsOutcome.ok &&
-          (tripsOutcome.source === 'server' || tripsOutcome.trips.length > 0);
+          (tripsOutcome.source === 'server' ||
+            tripsOutcome.trips.length > 0 ||
+            preserveServerTripsOverCache);
         const requestsReady = nextAccount.isAnonymous || myRequestsOutcome.ok;
         const nextBootPhase: BootPhase =
           !supportsAccountLinking || (tripsReady && requestsReady) ? 'ready' : 'degraded';
@@ -2159,7 +2183,7 @@ export function SyncProvider({
         // `source === 'server'` while rawTripsRef still holds a stale/empty list.
         if (authEpoch === effectiveAuthEpoch || uidChanged) {
           markAccountStatusResolved();
-          if (tripsOutcome.ok) {
+          if (tripsOutcome.ok && !preserveServerTripsOverCache) {
             if (tripsGen > lastCommittedTripsGenRef.current) {
               lastCommittedTripsGenRef.current = tripsGen;
               const nextRead = { uid: nextAccount.uid, source: tripsOutcome.source };
@@ -2172,7 +2196,7 @@ export function SyncProvider({
                 prev.uid === nextRead.uid && prev.source === nextRead.source ? prev : nextRead,
               );
             }
-          } else if (seq === refreshSeqRef.current) {
+          } else if (!tripsOutcome.ok && seq === refreshSeqRef.current) {
             if (shouldDropCachedTripsOnError && tripsGen >= lastCommittedTripsGenRef.current) {
               lastCommittedTripsGenRef.current = tripsGen;
               rawTripsRef.current = [];
@@ -2312,7 +2336,17 @@ export function SyncProvider({
                 Boolean(refreshOptions?.bypassLedgerCache) && !refreshedTargetInTripsPass,
             });
             workspaceStatus = fetchedWs.fromCache ? 'cache' : 'server';
-            nextWorkspace = preserveActivityIfSkipped(fetchedWs, activeWorkspaceRef.current);
+            if (
+              fetchedWs.fromCache &&
+              !uidChanged &&
+              activeWorkspaceRef.current?.trip.id === effectiveTargetTripId
+            ) {
+              // Never overwrite an already-loaded workspace (which may hold spliced committed
+              // expenses or PIN state) with a stale local Firestore cache snapshot.
+              nextWorkspace = activeWorkspaceRef.current;
+            } else {
+              nextWorkspace = preserveActivityIfSkipped(fetchedWs, activeWorkspaceRef.current);
+            }
           } catch (err: unknown) {
             workspaceStatus = 'error';
             workspaceErrorCode = extractSafeDiagnosticErrorCode(err);
@@ -2439,7 +2473,7 @@ export function SyncProvider({
         setMyTripRequests((prev) =>
           prev.length === 0 && nextMyRequests.length === 0 ? prev : nextMyRequests,
         );
-        if (tripsGen >= lastCommittedTripsGenRef.current) {
+        if (!preserveServerTripsOverCache && tripsGen >= lastCommittedTripsGenRef.current) {
           lastCommittedTripsGenRef.current = tripsGen;
           rawTripsRef.current = nextTrips;
           setRawTrips((prev) => (prev.length === 0 && nextTrips.length === 0 ? prev : nextTrips));
@@ -2574,19 +2608,27 @@ export function SyncProvider({
       ) {
         return;
       }
-      const currentWs = activeWorkspaceRef.current;
-      if (!currentWs || currentWs.trip.id !== tripId) {
-        return;
+      // Patch activeWorkspace ONLY when this trip is still the active trip, and never advance
+      // workspaceGenRef / tripsGenRef from a local splice so an in-flight read for another trip
+      // (or a fresher full refresh) is never discarded.
+      if (activeTripIdRef.current === tripId && activeWorkspaceRef.current?.trip.id === tripId) {
+        const patchedWs = applyCommittedExpensesToWorkspace(
+          activeWorkspaceRef.current,
+          committedExpenses,
+        );
+        activeWorkspaceRef.current = patchedWs;
+        setActiveWorkspace(patchedWs);
       }
-      const patchedWs = applyCommittedExpensesToWorkspace(currentWs, committedExpenses);
-      lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
-      activeWorkspaceRef.current = patchedWs;
-      setActiveWorkspace(patchedWs);
-      const updatedOverview = buildOverviewFromWorkspace(patchedWs);
-      const nextTrips = spliceTripOverviewList(rawTripsRef.current, updatedOverview);
-      lastCommittedTripsGenRef.current = ++tripsGenRef.current;
-      rawTripsRef.current = nextTrips;
-      setRawTrips(nextTrips);
+      const existingOverview = rawTripsRef.current.find((item) => item.trip.id === tripId);
+      if (existingOverview) {
+        const patchedOverview = applyCommittedExpensesToOverview(
+          existingOverview,
+          committedExpenses,
+        );
+        const nextTrips = spliceTripOverviewList(rawTripsRef.current, patchedOverview);
+        rawTripsRef.current = nextTrips;
+        setRawTrips(nextTrips);
+      }
     },
     [isNoSessionNow],
   );
@@ -3070,7 +3112,13 @@ export function SyncProvider({
         return false;
       }
 
-      const tripsChanged = hasJoinedTripsMeaningfulChange(rawTripsRef.current, tripsRead.trips);
+      const preserveServerTripsOverCache =
+        tripsRead.source === 'cache' &&
+        tripsReadRef.current.uid === uidNow &&
+        tripsReadRef.current.source === 'server';
+      const tripsChanged =
+        !preserveServerTripsOverCache &&
+        hasJoinedTripsMeaningfulChange(rawTripsRef.current, tripsRead.trips);
       const requestsChanged =
         nextRequests !== null &&
         (nextRequests.length !== myTripRequestsRef.current.length ||
@@ -3141,6 +3189,10 @@ export function SyncProvider({
       }
       if (tripsRead.source === 'server') {
         updateLastSyncTimestamp();
+      }
+      const hasServerChange = (tripsChanged && tripsRead.source === 'server') || requestsChanged;
+      if (!hasServerChange) {
+        return false;
       }
       triggerPassiveUpdatedCue();
       return true;
@@ -6627,7 +6679,12 @@ export function SyncProvider({
             }
           }
         }
-        await refreshAfterCommittedMutation({ scope: 'full' });
+        const conflictTripId = rebased?.tripId ?? existingMut?.tripId;
+        if (conflictTripId) {
+          await refreshAfterCommittedMutation({ scope: 'trip', tripId: conflictTripId });
+        } else {
+          await refreshAfterCommittedMutation({ scope: 'full' });
+        }
       }),
     [
       account.uid,
