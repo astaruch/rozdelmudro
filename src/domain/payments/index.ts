@@ -1,5 +1,16 @@
 export {
+  buildPaymentNote,
+  PAYMENT_NOTE_MAX_LENGTH,
+  type BuildPaymentNoteInput,
+  type PaymentNoteMode,
+} from './note';
+
+export {
+  sliceUtf16Safe,
+  sliceUtf8ByteSafe,
+  stripLoneSurrogates,
   transliterateToAscii,
+  utf8ByteLength,
   validateAndNormalizeBic,
   validateAndNormalizeIban,
   validateRevtag,
