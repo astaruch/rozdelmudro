@@ -7,8 +7,8 @@ Companion checklist for `.agents/skills/ux-review/SKILL.md`. Apply whenever chan
 ## 1. Classical 2-Step Onboarding & Entry Hierarchy
 
 1. **One decision per step (Hick's Law & Prägnanz) & Feature Flag (`guestMode` Default ON):**
-   - **Default 3-Level Guest Mode (`guestMode = true` globally or via `?flag_guest=on` when `allowUrlOverrides` is `ON`):** Landing (`W1`) & Invite Step 1 (`S1-B`) offer Email + Password (`Log in | Sign up`, zero Google OAuth UI) alongside `Continue as guest` (`Pokračovať bez účtu` / `Pokračovat bez účtu`), an expandable `44×44px` `(i)` neutral callout (including Safari 7-day note on non-standalone iOS), and the `Compare options` (`AccountCompareDialog`) modal. `flag_*` query params are stripped immediately from the URL, stored in `BASE_URL`-scoped `sessionStorage`, and preserved across invite reloads, `D6-A` switches, and Step 1b discards.
-   - **Account-Only Mode (`guestMode = false` via Platform Admin Console or `?flag_guest=off`, `D2`):** When toggled `OFF`, Landing (`W1`), Invite Step 1, and Invite `session-revoked` present clean Email + Password with **no** `Continue as guest` CTA, no `(i)` guest info toggle, and no chat-webview guest callout (`D7`). Existing anonymous guests retain 100% access to their already-joined trips, while joining a *new* trip via invite prompts Account-only Step 1 (upgrading their anonymous session in place via `linkWithCredential` with zero data loss) unless `?flag_guest=on` is present.
+   - **Default 3-Level Guest Mode (`guestMode = true` globally or via `?flag_guest=on` when `allowUrlOverrides` is `ON`):** Landing (`W1`) & Invite Step 1 (`S1-B`) offer Email + Password (`Log in | Sign up`, zero Google OAuth UI) alongside 1-tap `Continue as guest` (`Pokračovať bez účtu` / `Pokračovat bez účtu`), a 1-line helper, and the compact 4-column `Compare options` (`AccountCompareDialog`) modal (zero redundant `(i)` toggle/popover and zero Safari 7-day storage note). `flag_*` query params are stripped immediately from the URL, stored in `BASE_URL`-scoped `sessionStorage`, and preserved across invite reloads, `D6-A` switches, and Step 1b discards.
+   - **Account-Only Mode (`guestMode = false` via Platform Admin Console or `?flag_guest=off`, `D2`):** When toggled `OFF`, Landing (`W1`), Invite Step 1, and Invite `session-revoked` present clean Email + Password with **no** `Continue as guest` CTA and no `Compare options` trigger (`D7`). Existing anonymous guests retain 100% access to their already-joined trips, while joining a *new* trip via invite prompts Account-only Step 1 (upgrading their anonymous session in place via `linkWithCredential` with zero data loss) unless `?flag_guest=on` is present.
    - **Invite Step 2 ("Who are you in this trip?"):** Ask strictly *which member* the visitor is — never mix Email/Password sign-up forms alongside the trip member picker.
    - **Zero-trip Landing (`W1`):** Keep the prominent `Demo Trip` card directly below the primary entry card (no duplicate Demo CTA). In standalone PWA mode (`isStandaloneDisplayMode()`) with 0 trips, promote the expanded `Paste invite link` panel to the top of `W1` matching Step 3 of the iOS install guide verbatim.
 2. **Tunneled vs. non-tunneled headers:**
@@ -19,7 +19,7 @@ Companion checklist for `.agents/skills/ux-review/SKILL.md`. Apply whenever chan
    - Cold cloud boot shows a neutral skeleton + neutral header (`bootPhase === 'booting'`) with `PwaInstallBanner` and Update banner suppressed — never flash `W1` or `W2` before trips resolve.
    - Keep the current `W1` / `W1b` / `W2` view mounted in busy state during `authTransition` (never unmount `InlineAuthForm` mid-login).
    - Keep `adminCheckStatus` decoupled from `bootPhase`: slow or failed platform-admin checks must never trigger `Degraded Home` ("Couldn't load your trips") for healthy signed-in users.
-   - Post-wipe (`isWipedSession`) and revoked sessions (`authRevokedNoSession`) route to `W1` (or `W1b` when explicitly chosen) without auto-creating orphan anonymous accounts; on `W1`, `isNoSession` intentionally fails closed to Account-only defaults even if global `guestMode` was `ON` (avoiding silent anonymous creation post-wipe, while active invites preserve their confirmed snapshot across `D6-A` switches).
+   - Post-wipe (`isWipedSession`) and revoked sessions (`authRevokedNoSession`) route to `W1` (or `W1b` when explicitly chosen) without auto-creating orphan anonymous accounts; on `W1`, `isNoSession` without a confirmed snapshot falls back to the compiled flag defaults (`guestMode = true`, `allowUrlOverrides = false`, avoiding silent anonymous creation post-wipe), while active invites preserve their confirmed snapshot across `D6-A` switches.
 
 ---
 
@@ -36,13 +36,12 @@ Companion checklist for `.agents/skills/ux-review/SKILL.md`. Apply whenever chan
 
 ---
 
-## 3. Chat In-App Webviews & iOS / iPadOS PWA Guidance
+## 3. Zero-Lecture Guest Entry & Optional iOS / iPadOS PWA Guidance
 
-1. **Mutual exclusion (no stacked banners):**
+1. **Banner discipline & optional install guidance (zero pre-join walls):**
    - Suppress `PwaInstallBanner` via `suppressBanner` (keeping its modal host mounted) on `'booting'`, `authTransition`, `W1`, and all Invite steps.
-   - Inside detected chat in-app webviews (`WhatsApp`, `Messenger`, `Telegram`, `Instagram`, `Facebook`, `Viber`, or silent iOS/iPadOS `WKWebView` without real-browser tokens), tapping Guest opens a **single** webview guidance flow (1-tap `Copy link` + read-only fallback input if clipboard fails + non-trapping `Continue here for now` escape) instead of the Safari Add-to-Home-Screen guide.
-   - In non-webview iOS/iPadOS browsers, tapping Guest on Invite Step 1 reveals the 3-step inline guide (`Share → Add to Home Screen → Open Trip via Invite Link`, using `nainštalujete` in SK and `"in browser"` wording for non-Safari iOS browsers) with a zero-guilt `"Continue in Safari/browser for now"` path.
-   - After joining as a guest on iOS/iPadOS outside a webview (`visibleTrips.length > 0`), surface the post-join guest-storage guard on both install modal hosts and `PushAndInstallCard`.
+   - Tapping `Continue as guest` on Invite Step 1 (or session-revoked invite recovery) advances **straight to Step 2 in 1 tap** on all platforms — including iOS Safari, non-Safari iOS browsers, and chat in-app webviews (`WhatsApp`, `Messenger`, `Telegram`, `Instagram`, `Facebook`, `Viber`, or silent iOS/iPadOS `WKWebView`). Never gate guest entry behind pre-join install/webview walls, Safari 7-day storage notes, or post-join iOS guest storage scare banners.
+   - Keep `PwaInstallGuideModal` (opened optionally from `PwaInstallBanner` or `Profile → App Install`) intact with its illustrated iOS/Android steps and Apple Add-to-Home-Screen in-app webview tip (`isInAppWebview()`).
 
 ---
 

@@ -71,7 +71,7 @@ async function main() {
     console.log('[emulator:verify] All email accounts in demo-rozdelmudro are already verified.');
   } else {
     console.log(
-      `[emulator:verify] Verified ${verifiedCount} account(s). Click "Už som potvrdil e-mail" / "I verified my email" or refocus the app tab.`,
+      `[emulator:verify] Verified ${verifiedCount} account(s). Click "E-mail mám potvrdený — skontrolovať" / "I verified my email — check now" or refocus the app tab.`,
     );
   }
 }

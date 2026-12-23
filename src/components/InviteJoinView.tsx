@@ -1,11 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isMemberProtected, memberHasPin } from '../domain/security/accessPolicy';
 import { useFeatureFlags } from '../flags';
 import { ASYNC_BUSY_SHOW_DELAY_MS, useDelayedFlag } from '../hooks/useDelayedFlag';
 import { formatLocalizedError } from '../i18n/errorMessages';
 import { useI18n } from '../i18n/I18nContext';
 import { getOnboardingStrings } from '../i18n/onboardingStrings';
-import { getPwaPushStrings } from '../i18n/pwaPushStrings';
 import { getUxLayerStrings } from '../i18n/uxLayerStrings';
 import {
   buildInviteUrl,
@@ -20,13 +19,7 @@ import { AccountCompareDialog } from './AccountCompareDialog';
 import { WipeSessionConfirm } from './account/WipeSessionConfirm';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from './auth/InlineAuthForm';
 import { RecaptchaNotice } from './home/WelcomeLandingView';
-import {
-  isInAppWebview,
-  isIosInstallGuideEligible,
-  isIosSafariBrowser,
-  openPwaInstallGuideModal,
-  resolveInstallBrandName,
-} from './PwaInstallBanner';
+import { resolveInstallBrandName } from './PwaInstallBanner';
 import {
   AlertTriangleIcon,
   Badge,
@@ -35,16 +28,11 @@ import {
   Card,
   CardSection,
   CheckIcon,
-  CopyButton,
-  copyTextWithFallback,
-  DeviceIcon,
-  InfoCircleIcon,
   InlineConfirm,
   LockIcon,
   PlusIcon,
   SpinnerIcon,
   UserIcon,
-  type CopyActionResult,
 } from './ui';
 
 export interface InviteJoinViewProps {
@@ -83,7 +71,6 @@ export function InviteJoinView({
 }: InviteJoinViewProps) {
   const { locale, t } = useI18n();
   const obs = getOnboardingStrings(locale);
-  const pws = getPwaPushStrings(locale);
   const uxs = getUxLayerStrings(locale);
   const {
     account,
@@ -120,8 +107,6 @@ export function InviteJoinView({
     cancelInvite,
   } = useSync();
 
-  const guestInfoId = useId();
-  const webviewRawLinkId = useId();
   const [guestStep1CompletedTripId, setGuestStep1CompletedTripId] = useState<string | null>(() =>
     readInviteGuestStep1TripId(),
   );
@@ -129,14 +114,10 @@ export function InviteJoinView({
     readInviteGuestStep1TripId(),
   );
   const [pendingAutoEnterTripId, setPendingAutoEnterTripId] = useState<string | null>(null);
-  const [guestInfoOpen, setGuestInfoOpen] = useState<boolean>(false);
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
   const [takeoverConfirmed, setTakeoverConfirmed] = useState<boolean>(false);
   const [takeoverValidationError, setTakeoverValidationError] = useState<boolean>(false);
   const takeoverCheckboxRef = useRef<HTMLInputElement | null>(null);
-  const [webviewGuideOpen, setWebviewGuideOpen] = useState<boolean>(false);
-  const [webviewShowRawLink, setWebviewShowRawLink] = useState<boolean>(false);
-  const [iosGuideOpen, setIosGuideOpen] = useState<boolean>(false);
   const [retryingAccountResolve, setRetryingAccountResolve] = useState<boolean>(false);
   const [retryingSignedInTrips, setRetryingSignedInTrips] = useState<boolean>(false);
   const [localMergeAction, setLocalMergeAction] = useState<'merge' | 'discard' | null>(null);
@@ -192,13 +173,9 @@ export function InviteJoinView({
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
       autoEnterInFlightRef.current = false;
-      setGuestInfoOpen(false);
       setCompareOpen(false);
       setTakeoverConfirmed(false);
       setTakeoverValidationError(false);
-      setWebviewGuideOpen(false);
-      setWebviewShowRawLink(false);
-      setIosGuideOpen(false);
       setSelectedMemberId(null);
       setNewNickname('');
       setSelectValidationError(false);
@@ -220,13 +197,9 @@ export function InviteJoinView({
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
       autoEnterInFlightRef.current = false;
-      setGuestInfoOpen(false);
       setCompareOpen(false);
       setTakeoverConfirmed(false);
       setTakeoverValidationError(false);
-      setWebviewGuideOpen(false);
-      setWebviewShowRawLink(false);
-      setIosGuideOpen(false);
       setSelectedMemberId(null);
       setNewNickname('');
       setSelectValidationError(false);
@@ -386,20 +359,10 @@ export function InviteJoinView({
     if (pendingInvite.loading || pendingInvite.phase === 'session-revoked') return;
     pendingGuestContinueTripIdRef.current = null;
     if (pendingInvite.error || !pendingInvite.preview) return;
-    if (isInAppWebview()) {
-      setIosGuideOpen(false);
-      setWebviewGuideOpen(true);
-      shouldFocusStepHeadingRef.current = 'step1';
-    } else if (isIosInstallGuideEligible()) {
-      setWebviewGuideOpen(false);
-      setIosGuideOpen(true);
-      shouldFocusStepHeadingRef.current = 'step1';
-    } else {
-      saveInviteGuestStep1TripId(targetTripId);
-      setGuestStep1CompletedTripId(targetTripId);
-      setCameFromStep1TripId(targetTripId);
-      shouldFocusStepHeadingRef.current = 'step2';
-    }
+    saveInviteGuestStep1TripId(targetTripId);
+    setGuestStep1CompletedTripId(targetTripId);
+    setCameFromStep1TripId(targetTripId);
+    shouldFocusStepHeadingRef.current = 'step2';
   }, [pendingInvite]);
 
   useEffect(() => {
@@ -673,7 +636,6 @@ export function InviteJoinView({
     const revokedTripId = pendingInvite.tripId;
     const revokedInviteSecret = pendingInvite.inviteSecret;
     const revokedBrandName = resolveInstallBrandName(t.appName);
-    const revokedIosInstallEligible = isIosInstallGuideEligible() && !isInAppWebview();
     return (
       <section data-testid="invite-join-view" className="max-w-2xl mx-auto space-y-4">
         <Card padding="lg" data-testid="invite-session-revoked-card" className="space-y-4">
@@ -757,103 +719,58 @@ export function InviteJoinView({
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-stretch gap-2">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  busy={retryingPreview}
+                  busyLabel={uxs.tripHydrationRetryingBtn}
+                  disabled={authTransition}
+                  data-testid="invite-revoked-guest-btn"
+                  onClick={() => {
+                    if (retryPreviewInFlightRef.current || retryingPreview) return;
+                    retryPreviewInFlightRef.current = true;
+                    setRetryingPreview(true);
+                    pendingGuestContinueTripIdRef.current = revokedTripId;
+                    void openInviteFromLink(
+                      buildInviteUrl(
+                        revokedTripId,
+                        revokedInviteSecret,
+                        undefined,
+                        inviteGuestOverrideOpts,
+                      ),
+                      {
+                        allowAnonymousCreationAfterRevocation: true,
+                        guestModeEnabled,
+                      },
+                    ).finally(() => {
+                      retryPreviewInFlightRef.current = false;
+                      setRetryingPreview(false);
+                    });
+                  }}
+                >
+                  {obs.continueAsGuestBtn}
+                </Button>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-[var(--rm-muted)] break-words">
+                    {obs.inviteGuestHelper}
+                  </p>
                   <Button
-                    variant="secondary"
-                    fullWidth
-                    busy={retryingPreview}
-                    busyLabel={uxs.tripHydrationRetryingBtn}
-                    disabled={authTransition}
-                    data-testid="invite-revoked-guest-btn"
-                    onClick={() => {
-                      if (retryPreviewInFlightRef.current || retryingPreview) return;
-                      retryPreviewInFlightRef.current = true;
-                      setRetryingPreview(true);
-                      pendingGuestContinueTripIdRef.current = revokedTripId;
-                      void openInviteFromLink(
-                        buildInviteUrl(
-                          revokedTripId,
-                          revokedInviteSecret,
-                          undefined,
-                          inviteGuestOverrideOpts,
-                        ),
-                        {
-                          allowAnonymousCreationAfterRevocation: true,
-                          guestModeEnabled,
-                        },
-                      ).finally(() => {
-                        retryPreviewInFlightRef.current = false;
-                        setRetryingPreview(false);
-                      });
-                    }}
-                    className="flex-1"
-                  >
-                    {obs.continueAsGuestBtn}
-                  </Button>
-                  <button
                     type="button"
-                    data-testid="invite-revoked-guest-info-toggle-btn"
-                    aria-expanded={guestInfoOpen}
-                    aria-controls={guestInfoId}
-                    aria-label={obs.guestInfoAriaLabel}
-                    title={obs.guestInfoAriaLabel}
-                    onClick={() => setGuestInfoOpen((prev) => !prev)}
-                    className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 px-2.5 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] hover:bg-[var(--rm-subtle)] shrink-0 cursor-pointer"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="invite-revoked-compare-options-btn"
+                    onClick={() => setCompareOpen(true)}
+                    className="shrink-0"
                   >
-                    <InfoCircleIcon className="w-[18px] h-[18px] shrink-0" />
-                  </button>
+                    {obs.compareOptionsBtn}
+                  </Button>
                 </div>
-                {guestInfoOpen ? (
-                  <Callout
-                    id={guestInfoId}
-                    variant="neutral"
-                    size="xs"
-                    data-testid="invite-revoked-guest-info-callout"
-                  >
-                    <div className="space-y-1">
-                      <p>{obs.guestInfoBody}</p>
-                      {revokedIosInstallEligible && (
-                        <p className="font-semibold text-[var(--rm-text)]">
-                          {obs.guestInfoIosSevenDayNote}
-                        </p>
-                      )}
-                      <div>
-                        <Button
-                          type="button"
-                          variant="subtle"
-                          size="sm"
-                          data-testid="invite-revoked-compare-options-btn"
-                          onClick={() => setCompareOpen(true)}
-                        >
-                          {obs.compareOptionsBtn}
-                        </Button>
-                      </div>
-                    </div>
-                  </Callout>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <p className="text-xs text-[var(--rm-muted)] break-words">
-                      {obs.inviteGuestHelper}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="subtle"
-                      size="sm"
-                      data-testid="invite-revoked-compare-options-btn"
-                      onClick={() => setCompareOpen(true)}
-                      className="shrink-0"
-                    >
-                      {obs.compareOptionsBtn}
-                    </Button>
-                  </div>
-                )}
               </div>
             </>
           )}
         </Card>
         <AccountCompareDialog
           open={compareOpen}
-          showIosSevenDayNote={revokedIosInstallEligible}
           onClose={() => setCompareOpen(false)}
         />
 
@@ -943,7 +860,7 @@ export function InviteJoinView({
     );
   }
 
-  const { preview, tripId, inviteSecret } = pendingInvite;
+  const { preview, tripId } = pendingInvite;
 
   // Cold-invite account resolution failure / timeout blocks Step 1 until retried (never falls through)
   if (pendingInvite.accountResolveError) {
@@ -1023,9 +940,6 @@ export function InviteJoinView({
   }
 
   const brandName = resolveInstallBrandName(t.appName);
-  const inAppWebview = isInAppWebview();
-  const iosInstallEligible = isIosInstallGuideEligible() && !inAppWebview;
-  const iosSafariBrowser = isIosSafariBrowser();
   const isSignedInAccount = supportsAccountLinking && !account.isAnonymous;
   const accountIdentifier = account.email || account.displayName || uxs.profilePillDefaultLabel;
   const hasPreviewRefreshError = Boolean(pendingInvite.previewRefreshError);
@@ -1043,15 +957,6 @@ export function InviteJoinView({
   const effectiveMergeBusy =
     effectiveMergeAction !== null || Boolean(sharedMergeBusy) || localMergeAction !== null;
   const effectiveMergeError = sharedMergeError ?? localMergeError;
-
-  async function handleCopyInviteLink(): Promise<CopyActionResult> {
-    const url = buildInviteUrl(tripId, inviteSecret, undefined, inviteGuestOverrideOpts);
-    const ok = await copyTextWithFallback(url);
-    if (!ok && inAppWebview) {
-      setWebviewShowRawLink(true);
-    }
-    return ok ? 'copied' : 'failed';
-  }
 
   async function handleStep1bMergeDecision(decision: 'merge' | 'discard'): Promise<boolean> {
     const options: CompleteAnonymousTransferOptions | undefined =
@@ -1086,24 +991,11 @@ export function InviteJoinView({
     saveInviteGuestStep1TripId(tripId);
     setGuestStep1CompletedTripId(tripId);
     setCameFromStep1TripId(tripId);
-    setWebviewGuideOpen(false);
-    setWebviewShowRawLink(false);
-    setIosGuideOpen(false);
     shouldFocusStepHeadingRef.current = 'step2';
   }
 
   function handleClickContinueAsGuest() {
     if (authTransition) return;
-    if (inAppWebview) {
-      setIosGuideOpen(false);
-      setWebviewGuideOpen(true);
-      return;
-    }
-    if (iosInstallEligible) {
-      setWebviewGuideOpen(false);
-      setIosGuideOpen(true);
-      return;
-    }
     handleProceedGuestToStep2();
   }
 
@@ -1515,14 +1407,8 @@ export function InviteJoinView({
     );
   }
 
-  // Step 1 (S1-B): Email-only Sign up | Log in -> optional Continue as guest when guestMode is ON
+  // Step 1 (S1-B): Email-only Sign up | Log in -> optional 1-tap Continue as guest when guestMode is ON
   if (isStep1Active) {
-    const inviteUrlForFallback = buildInviteUrl(
-      tripId,
-      inviteSecret,
-      undefined,
-      inviteGuestOverrideOpts,
-    );
     return (
       <section data-testid="invite-join-view" className="max-w-2xl mx-auto space-y-4">
         <Card padding="lg" data-testid="invite-step1-card" className="space-y-4">
@@ -1597,197 +1483,37 @@ export function InviteJoinView({
               </div>
 
               <div className="space-y-2.5">
-                <div className="flex items-stretch gap-2">
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  disabled={authTransition}
+                  data-testid="invite-continue-as-guest-btn"
+                  onClick={handleClickContinueAsGuest}
+                >
+                  {obs.continueAsGuestBtn}
+                </Button>
+
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <p className="text-xs text-[var(--rm-muted)] break-words">
+                    {obs.inviteGuestHelper}
+                  </p>
                   <Button
-                    variant="secondary"
-                    fullWidth
-                    disabled={authTransition}
-                    data-testid="invite-continue-as-guest-btn"
-                    onClick={handleClickContinueAsGuest}
-                    className="flex-1"
-                  >
-                    {obs.continueAsGuestBtn}
-                  </Button>
-                  <button
                     type="button"
-                    data-testid="invite-guest-info-toggle-btn"
-                    aria-expanded={guestInfoOpen}
-                    aria-controls={guestInfoId}
-                    aria-label={obs.guestInfoAriaLabel}
-                    title={obs.guestInfoAriaLabel}
-                    onClick={() => setGuestInfoOpen((prev) => !prev)}
-                    className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 px-2.5 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] hover:bg-[var(--rm-subtle)] shrink-0 cursor-pointer"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="invite-compare-options-btn"
+                    onClick={() => setCompareOpen(true)}
+                    className="shrink-0"
                   >
-                    <InfoCircleIcon className="w-[18px] h-[18px] shrink-0" />
-                  </button>
+                    {obs.compareOptionsBtn}
+                  </Button>
                 </div>
-
-                {guestInfoOpen ? (
-                  <Callout
-                    id={guestInfoId}
-                    variant="neutral"
-                    size="xs"
-                    data-testid="invite-guest-info-callout"
-                  >
-                    <div className="space-y-1">
-                      <p>{obs.guestInfoBody}</p>
-                      {iosInstallEligible && (
-                        <p className="font-semibold text-[var(--rm-text)]">
-                          {obs.guestInfoIosSevenDayNote}
-                        </p>
-                      )}
-                      <div>
-                        <Button
-                          type="button"
-                          variant="subtle"
-                          size="sm"
-                          data-testid="invite-compare-options-btn"
-                          onClick={() => setCompareOpen(true)}
-                        >
-                          {obs.compareOptionsBtn}
-                        </Button>
-                      </div>
-                    </div>
-                  </Callout>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                    <p className="text-xs text-[var(--rm-muted)] break-words">
-                      {obs.inviteGuestHelper}
-                    </p>
-                    <Button
-                      type="button"
-                      variant="subtle"
-                      size="sm"
-                      data-testid="invite-compare-options-btn"
-                      onClick={() => setCompareOpen(true)}
-                      className="shrink-0"
-                    >
-                      {obs.compareOptionsBtn}
-                    </Button>
-                  </div>
-                )}
-
-                {/* Mutually exclusive: single chat-webview guest guidance OR non-webview 3-step iOS guide */}
-                {inAppWebview && webviewGuideOpen ? (
-                  <Callout
-                    variant="warning"
-                    role="region"
-                    aria-label={obs.webviewGuestTitle}
-                    title={obs.webviewGuestTitle}
-                    data-testid="invite-webview-guest-callout"
-                  >
-                    <div className="space-y-2.5">
-                      <p className="break-words">{obs.webviewGuestBody}</p>
-                      <div className="space-y-2">
-                        <CopyButton
-                          onCopy={handleCopyInviteLink}
-                          label={pws.inviteCopyLinkBtn}
-                          copiedLabel={pws.inviteLinkCopiedNotice}
-                          failedLabel={uxs.copyFailedLabel}
-                          variant="primary"
-                          size="sm"
-                          fullWidth
-                          testId="invite-copy-link-btn"
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          fullWidth
-                          aria-expanded={webviewShowRawLink}
-                          aria-controls={webviewRawLinkId}
-                          data-testid="invite-webview-show-link-btn"
-                          onClick={() => setWebviewShowRawLink((prev) => !prev)}
-                        >
-                          {obs.webviewShowLinkBtn}
-                        </Button>
-                        {webviewShowRawLink && (
-                          <input
-                            id={webviewRawLinkId}
-                            type="text"
-                            readOnly
-                            value={inviteUrlForFallback}
-                            aria-label={pws.inviteCopyLinkBtn}
-                            data-testid="invite-webview-raw-link-input"
-                            onFocus={(e) => e.currentTarget.select()}
-                            className="w-full min-w-0 min-h-[44px] px-3 rounded border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] text-base font-mono"
-                          />
-                        )}
-                        <Button
-                          variant="subtle"
-                          size="sm"
-                          fullWidth
-                          data-testid="invite-webview-continue-btn"
-                          onClick={handleProceedGuestToStep2}
-                        >
-                          {obs.webviewContinueHereBtn}
-                        </Button>
-                      </div>
-                    </div>
-                  </Callout>
-                ) : !inAppWebview && iosInstallEligible && iosGuideOpen ? (
-                  <div
-                    role="region"
-                    aria-label={obs.iosGuideTitle}
-                    data-testid="invite-ios-install-first-callout"
-                    className="p-3.5 rounded-lg border border-l-4 border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] space-y-3"
-                  >
-                    <div className="space-y-1.5">
-                      <div className="text-xs sm:text-sm font-bold flex items-start gap-2 break-words [overflow-wrap:anywhere]">
-                        <DeviceIcon className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span className="min-w-0 flex-1">{obs.iosGuideTitle}</span>
-                      </div>
-                      <p className="text-xs break-words [overflow-wrap:anywhere]">
-                        {iosSafariBrowser ? obs.iosGuideBodySafari : obs.iosGuideBodyOtherBrowser}
-                      </p>
-                      <ol className="list-decimal list-inside space-y-1 text-xs break-words">
-                        <li>{obs.iosStep1}</li>
-                        <li>{iosSafariBrowser ? obs.iosStep2Safari : obs.iosStep2OtherBrowser}</li>
-                        <li>{obs.iosStep3}</li>
-                      </ol>
-                      <p className="text-xs font-semibold break-words">
-                        {obs.guestInfoIosSevenDayNote}
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CopyButton
-                          onCopy={handleCopyInviteLink}
-                          label={pws.inviteCopyLinkBtn}
-                          copiedLabel={pws.inviteLinkCopiedNotice}
-                          failedLabel={uxs.copyFailedLabel}
-                          variant="primary"
-                          size="sm"
-                          testId="invite-copy-link-btn"
-                        />
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          data-testid="invite-ios-open-guide-btn"
-                          onClick={() => openPwaInstallGuideModal('ios')}
-                        >
-                          {obs.iosOpenGuideBtn}
-                        </Button>
-                      </div>
-                      <Button
-                        variant="subtle"
-                        size="sm"
-                        fullWidth
-                        data-testid="invite-ios-continue-browser-btn"
-                        onClick={handleProceedGuestToStep2}
-                      >
-                        {iosSafariBrowser ? obs.iosContinueSafariBtn : obs.iosContinueBrowserBtn}
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
               </div>
             </>
           )}
         </Card>
         <AccountCompareDialog
           open={compareOpen}
-          showIosSevenDayNote={iosInstallEligible}
           onClose={() => setCompareOpen(false)}
         />
 

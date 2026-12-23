@@ -43,7 +43,6 @@ export interface AccountSettingsViewProps {
   onBack?: () => void;
   onWiped?: () => void;
   isUpdatingApp?: boolean;
-  showIosGuestInstallGuard?: boolean;
   headingRef?: RefObject<HTMLHeadingElement | null>;
 }
 
@@ -62,7 +61,6 @@ export function AccountSettingsView({
   onBack,
   onWiped,
   isUpdatingApp = false,
-  showIosGuestInstallGuard,
   headingRef,
 }: AccountSettingsViewProps) {
   const { locale, t } = useI18n();
@@ -134,9 +132,6 @@ export function AccountSettingsView({
   const pushSettingsCardRef = useRef<HTMLDivElement | null>(null);
 
   const { supportsAccountLinking } = usePlatformAdminVisibility();
-  const effectiveShowIosGuestInstallGuard =
-    showIosGuestInstallGuard ??
-    (pwaIosEligible && !pwaInAppWebview && sessionMode === 'guest' && trips.length > 0);
 
   function maybeTriggerGoalAutoReturn(isEmailVerified: boolean | undefined) {
     if (!onGoalAuthCompleted || authOrigin === 'profile-pill') {
@@ -300,7 +295,6 @@ export function AccountSettingsView({
             pwaInstalling={pwaInstalling}
             pwaCanInstallPrompt={pwaCanInstallPrompt}
             pwaIosEligible={pwaIosEligible}
-            showIosGuestInstallGuard={effectiveShowIosGuestInstallGuard}
             detailsOpen={pushDetailsOpen}
             wipeResetCount={effectiveWipeResetCount}
             onSetDetailsOpen={setPushDetailsOpen}
@@ -407,7 +401,6 @@ export function AccountSettingsView({
           inAppWebview={pwaInAppWebview}
           canInstallPrompt={pwaCanInstallPrompt}
           installing={pwaInstalling}
-          showIosGuestInstallGuard={effectiveShowIosGuestInstallGuard}
           onTriggerInstallPrompt={triggerPwaInstall}
           onClose={closePwaGuide}
         />

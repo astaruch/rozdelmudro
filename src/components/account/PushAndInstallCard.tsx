@@ -4,7 +4,6 @@ import type { NotificationPreferences } from '../../domain/types';
 import { resolveBrandName } from '../../i18n/brandName';
 import { formatLocalizedError } from '../../i18n/errorMessages';
 import { useI18n } from '../../i18n/I18nContext';
-import { getOnboardingStrings } from '../../i18n/onboardingStrings';
 import { getPwaPushStrings } from '../../i18n/pwaPushStrings';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
 import type { SessionMode } from '../../sync/SyncContext';
@@ -26,7 +25,6 @@ export interface PushAndInstallCardProps {
   pwaInstalling: boolean;
   pwaCanInstallPrompt: boolean;
   pwaIosEligible: boolean;
-  showIosGuestInstallGuard?: boolean;
   detailsOpen: boolean;
   wipeResetCount: number;
   onSetDetailsOpen: (open: boolean) => void;
@@ -53,7 +51,6 @@ export function PushAndInstallCard({
   pwaInstalling,
   pwaCanInstallPrompt,
   pwaIosEligible,
-  showIosGuestInstallGuard = false,
   detailsOpen,
   wipeResetCount,
   onSetDetailsOpen,
@@ -65,7 +62,6 @@ export function PushAndInstallCard({
   onOpenCreateAccount,
 }: PushAndInstallCardProps) {
   const { locale, t } = useI18n();
-  const obs = getOnboardingStrings(locale);
   const pws = getPwaPushStrings(locale);
   const uxs = getUxLayerStrings(locale);
 
@@ -444,16 +440,6 @@ export function PushAndInstallCard({
             {pwaStandalone ? pws.accountInstallAlreadyStandaloneNote : pws.accountInstallHelperDesc}
           </p>
         </div>
-        {showIosGuestInstallGuard && (
-          <Callout
-            variant="warning"
-            size="xs"
-            title={obs.iosGuestPostJoinWarningTitle}
-            data-testid="account-ios-guest-install-guard"
-          >
-            {obs.iosGuestPostJoinWarningBody}
-          </Callout>
-        )}
         <div className="flex flex-wrap items-center gap-2">
           {pwaCanInstallPrompt && (
             <Button

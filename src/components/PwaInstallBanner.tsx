@@ -17,10 +17,9 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { resolveBrandName } from '../i18n/brandName';
-import { getOnboardingStrings } from '../i18n/onboardingStrings';
 import { getPwaPushStrings } from '../i18n/pwaPushStrings';
 import { PwaInstallGuideModal, type PwaGuidePlatform } from './PwaInstallGuideModal';
-import { Button, Callout } from './ui';
+import { Button } from './ui';
 
 export const PWA_INSTALL_DISMISSED_KEY = 'rm_pwa_install_dismissed';
 
@@ -400,7 +399,6 @@ export function usePwaInstallState(options?: { isModalHost?: boolean }) {
 
 export interface PwaInstallBannerProps {
   suppressBanner?: boolean;
-  showIosGuestInstallGuard?: boolean;
 }
 
 export function shouldSuppressTopPwaBannerForInvite(
@@ -411,10 +409,8 @@ export function shouldSuppressTopPwaBannerForInvite(
 
 export function PwaInstallBanner({
   suppressBanner = false,
-  showIosGuestInstallGuard = false,
 }: PwaInstallBannerProps = {}) {
   const { locale, t } = useI18n();
-  const obs = getOnboardingStrings(locale);
   const pws = getPwaPushStrings(locale);
   const {
     deferredPrompt,
@@ -444,7 +440,6 @@ export function PwaInstallBanner({
       inAppWebview={inAppWebview}
       canInstallPrompt={canInstallPrompt}
       installing={installing}
-      showIosGuestInstallGuard={showIosGuestInstallGuard}
       onTriggerInstallPrompt={triggerInstallPrompt}
       onClose={closeInstallGuide}
     />
@@ -524,17 +519,6 @@ export function PwaInstallBanner({
                 <li>{pws.iosGuideStep1}</li>
                 <li>{pws.iosGuideStep2}</li>
               </ol>
-              {showIosGuestInstallGuard && (
-                <Callout
-                  variant="warning"
-                  size="xs"
-                  title={obs.iosGuestPostJoinWarningTitle}
-                  data-testid="pwa-ios-banner-guest-guard"
-                  className="mt-1.5"
-                >
-                  {obs.iosGuestPostJoinWarningBody}
-                </Callout>
-              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <Button

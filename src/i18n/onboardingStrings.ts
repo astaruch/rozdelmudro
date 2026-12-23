@@ -5,7 +5,7 @@
  * for Onboarding v2:
  * - Welcome Landing (`W1`), Guest Home (`W1b`), Signed-In Empty (`W2`), Degraded Home
  * - Cold denied-link notices, auth-revoked notice, tunneled header controls
- * - Invite Step 1 (`S1-B`), chat webview flow, 3-step iOS `nainštalujete` guide, post-join `iOS-1+` guard
+ * - Invite Step 1 (`S1-B`, 1-tap guest entry + compact 4-column `AccountCompareDialog`)
  * - Invite Step 1b (reload-safe merge consent with confirmed-trips gate)
  * - Invite Step 2 (`D6-A` account switch, `isClaimedByMe`, `M1` social proof, `C1` radio, `D2-A` `M2` list)
  *
@@ -31,9 +31,6 @@ export interface OnboardingDictionary {
   landingInviteOnlyNote: string;
   authRevokedNotice: string;
   continueAsGuestBtn: string;
-  guestInfoAriaLabel: string;
-  guestInfoBody: string;
-  guestInfoIosSevenDayNote: string;
   compareOptionsBtn: string;
   compareTitle: string;
   compareSubtitle: string;
@@ -90,7 +87,7 @@ export interface OnboardingDictionary {
   deniedLinkBodyGuest: string;
   deniedLinkBodySignedIn: string;
 
-  // Invite Step 1 (`S1-B`), Webview & 3-Step iOS Guide
+  // Invite Step 1 (`S1-B`)
   inviteEyebrow: string;
   inviteAccountResolvingTitle: string;
   inviteAccountResolvingFailedBody: string;
@@ -101,24 +98,6 @@ export interface OnboardingDictionary {
   profileNotLoggedInBadge: string;
   profileNotLoggedInDesc: string;
   inviteGuestHelper: string;
-  webviewGuestTitle: string;
-  webviewGuestBody: string;
-  webviewShowLinkBtn: string;
-  webviewContinueHereBtn: string;
-  iosGuideTitle: string;
-  iosGuideBodySafari: string;
-  iosGuideBodyOtherBrowser: string;
-  iosStep1: string;
-  iosStep2Safari: string;
-  iosStep2OtherBrowser: string;
-  iosStep3: string;
-  iosOpenGuideBtn: string;
-  iosContinueSafariBtn: string;
-  iosContinueBrowserBtn: string;
-
-  // Post-join `iOS-1+` guard (`PwaInstallGuideModal` & `PushAndInstallCard`)
-  iosGuestPostJoinWarningTitle: string;
-  iosGuestPostJoinWarningBody: string;
 
   // Invite Step 1b (Reload-safe merge consent)
   mergeStepTag: string;
@@ -193,10 +172,6 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Výlety zakladá správca výletu — pripojíte sa cez pozývací odkaz.',
   authRevokedNotice: 'Vaša relácia skončila — prihláste sa znova.',
   continueAsGuestBtn: GLOSSARY.sk.continueAsGuest,
-  guestInfoAriaLabel: 'Ako funguje používanie bez účtu',
-  guestInfoBody:
-    'Bez účtu môžete hneď zapisovať výdavky a platiť cez QR. Kedykoľvek v nastaveniach výletu si pridáte 4-miestny PIN alebo si vytvoríte účet na IBAN, notifikácie a synchronizáciu medzi zariadeniami.',
-  guestInfoIosSevenDayNote: 'Poznámka pre iOS: Safari vás môže po týždni bez použitia zabudnúť.',
   compareOptionsBtn: 'Porovnať možnosti',
   compareTitle: 'Bez účtu, PIN alebo účet?',
   compareSubtitle: 'Začnite jednoducho bez účtu a úroveň ochrany si kedykoľvek zvýšte.',
@@ -269,29 +244,6 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   profileNotLoggedInDesc:
     'Prihláste sa alebo si vytvorte účet, aby boli vaše výlety a platobné údaje dostupné na každom zariadení.',
   inviteGuestHelper: 'Bez hesla — PIN alebo účet si môžete pridať kedykoľvek neskôr.',
-  webviewGuestTitle: 'Otvorené v četovej aplikácii (WhatsApp, Telegram, Messenger a i.)',
-  webviewGuestBody:
-    'Prehliadač v čete môže pri zatvorení zabudnúť režim hosťa. Odporúčame vytvoriť si účet vyššie, alebo si odkaz skopírovať a otvoriť v Safari / Chrome.',
-  webviewShowLinkBtn: 'Nefunguje kopírovanie? Zobraziť odkaz',
-  webviewContinueHereBtn: 'Pokračovať zatiaľ tu',
-  iosGuideTitle: 'Odporúčanie pre iOS (iPhone / iPad): nainštalujte si aplikáciu najskôr',
-  iosGuideBodySafari:
-    'iOS oddeľuje dáta zo Safari a z ikony na ploche. Keď si aplikáciu nainštalujete teraz, váš výlet a meno zostanú priamo v nej.',
-  iosGuideBodyOtherBrowser:
-    'iOS oddeľuje dáta z prehliadača a z ikony na ploche. Keď si aplikáciu nainštalujete teraz, váš výlet a meno zostanú priamo v nej.',
-  iosStep1: 'Skopírujte pozývací odkaz tlačidlom nižšie.',
-  iosStep2Safari:
-    'V Safari klepnite na Zdieľať → Pridať na plochu (ak treba, otvorte obrázkový návod).',
-  iosStep2OtherBrowser:
-    'V prehliadači klepnite na Zdieľať → Pridať na plochu (ak treba, otvorte obrázkový návod).',
-  iosStep3: `Otvorte aplikáciu z ikony na ploche a vložte odkaz do poľa „${GLOSSARY.sk.openTripViaInviteTitle}“ hneď navrchu.`,
-  iosOpenGuideBtn: GLOSSARY.sk.visualGuideBtn,
-  iosContinueSafariBtn: 'Pokračovať zatiaľ iba v Safari',
-  iosContinueBrowserBtn: 'Pokračovať zatiaľ v prehliadači',
-
-  iosGuestPostJoinWarningTitle: 'Už ste vo výlete bez účtu',
-  iosGuestPostJoinWarningBody:
-    'iOS oddeľuje pamäť Safari od aplikácie na ploche. Aby ste o výlety neprišli po pridaní na plochu, najprv si v Profile vytvorte účet alebo si v každom výlete nastavte 4-miestny PIN.',
 
   mergeStepTag: 'Pred výberom mena',
   mergeTitle: (count) =>
@@ -415,10 +367,6 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Výlety zakládá správce výletu — připojíte se přes zvací odkaz.',
   authRevokedNotice: 'Vaše relace skončila — přihlaste se znovu.',
   continueAsGuestBtn: GLOSSARY.cs.continueAsGuest,
-  guestInfoAriaLabel: 'Jak funguje používání bez účtu',
-  guestInfoBody:
-    'Bez účtu můžete hned zapisovat výdaje a platit přes QR. Kdykoli v nastavení výletu si přidáte 4místný PIN nebo si vytvoříte účet pro IBAN, oznámení a synchronizaci mezi zařízeními.',
-  guestInfoIosSevenDayNote: 'Poznámka pro iOS: Safari vás může po týdnu bez použití zapomenout.',
   compareOptionsBtn: 'Porovnat možnosti',
   compareTitle: 'Bez účtu, PIN nebo účet?',
   compareSubtitle: 'Začněte jednoduše bez účtu a úroveň ochrany si kdykoli zvyšte.',
@@ -491,29 +439,6 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
   profileNotLoggedInDesc:
     'Přihlaste se nebo si vytvořte účet, aby byly vaše výlety a platební údaje dostupné na každém zařízení.',
   inviteGuestHelper: 'Bez hesla — PIN nebo účet si můžete přidat kdykoli později.',
-  webviewGuestTitle: 'Otevřeno v chatovací aplikaci (WhatsApp, Telegram, Messenger aj.)',
-  webviewGuestBody:
-    'Prohlížeč v chatu může při zavření zapomenout režim hosta. Doporučujeme vytvořit si účet výše, nebo si odkaz zkopírovat a otevřít v Safari / Chrome.',
-  webviewShowLinkBtn: 'Nefunguje kopírování? Zobrazit odkaz',
-  webviewContinueHereBtn: 'Pokračovat zatím tady',
-  iosGuideTitle: 'Doporučení pro iOS (iPhone / iPad): nainstalujte si aplikaci nejdříve',
-  iosGuideBodySafari:
-    'iOS odděluje data ze Safari a z ikony na ploše. Když si aplikaci nainstalujete teď, váš výlet a jméno zůstanou přímo v ní.',
-  iosGuideBodyOtherBrowser:
-    'iOS odděluje data z prohlížeče a z ikony na ploše. Když si aplikaci nainstalujete teď, váš výlet a jméno zůstanou přímo v ní.',
-  iosStep1: 'Zkopírujte zvací odkaz tlačítkem níže.',
-  iosStep2Safari:
-    'V Safari klepněte na Sdílet → Přidat na plochu (pokud je třeba, otevřete obrázkový návod).',
-  iosStep2OtherBrowser:
-    'V prohlížeči klepněte na Sdílet → Přidat na plochu (pokud je třeba, otevřete obrázkový návod).',
-  iosStep3: `Otevřete aplikaci z ikony na ploše a vložte odkaz do pole „${GLOSSARY.cs.openTripViaInviteTitle}“ hned nahoře.`,
-  iosOpenGuideBtn: GLOSSARY.cs.visualGuideBtn,
-  iosContinueSafariBtn: 'Pokračovat zatím jen v Safari',
-  iosContinueBrowserBtn: 'Pokračovat zatím v prohlížeči',
-
-  iosGuestPostJoinWarningTitle: 'Už jste ve výletu bez účtu',
-  iosGuestPostJoinWarningBody:
-    'iOS odděluje paměť Safari od aplikace na ploše. Abyste o výlety nepřišli po přidání na plochu, nejprve si v Profilu vytvořte účet nebo si v každém výletu nastavte 4místný PIN.',
 
   mergeStepTag: 'Před výběrem jména',
   mergeTitle: (count) =>
@@ -637,10 +562,6 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingInviteOnlyNote: 'Trips are started by a trip admin — you join with an invite link.',
   authRevokedNotice: 'Your session ended — please log in again.',
   continueAsGuestBtn: GLOSSARY.en.continueAsGuest,
-  guestInfoAriaLabel: 'How guest mode works',
-  guestInfoBody:
-    'Join right away to add expenses and pay via QR. Add a 4-digit PIN or sign up anytime in trip settings for IBAN payouts, notifications, and multi-device sync.',
-  guestInfoIosSevenDayNote: 'iOS note: Safari may forget you after a week without use.',
   compareOptionsBtn: 'Compare options',
   compareTitle: 'Guest, PIN, or Account?',
   compareSubtitle: 'Start friction-free as a guest and upgrade protection anytime.',
@@ -711,28 +632,6 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   profileNotLoggedInDesc:
     'Log in or sign up to keep your trips and payment details synced across all your devices.',
   inviteGuestHelper: 'No password needed — add a PIN or sign up anytime later.',
-  webviewGuestTitle: 'Opened inside a chat app (WhatsApp, Telegram, Messenger, etc.)',
-  webviewGuestBody:
-    'In-app browsers can lose guest mode when closed. Sign up above, or copy the link and open it in Safari / Chrome.',
-  webviewShowLinkBtn: "Copy didn't work? Show link",
-  webviewContinueHereBtn: 'Continue here anyway',
-  iosGuideTitle: 'iOS tip (iPhone / iPad): install the app before continuing',
-  iosGuideBodySafari:
-    'iOS separates Safari storage from the Home Screen app. If you install the app now, your trip and name stay right inside it.',
-  iosGuideBodyOtherBrowser:
-    'iOS separates browser storage from the Home Screen app. If you install the app now, your trip and name stay right inside it.',
-  iosStep1: 'Copy the invite link with the button below.',
-  iosStep2Safari: 'In Safari, tap Share → Add to Home Screen (open visual guide if needed).',
-  iosStep2OtherBrowser:
-    'In your browser, tap Share → Add to Home Screen (open visual guide if needed).',
-  iosStep3: `Open the app from your Home Screen and paste the link into "${GLOSSARY.en.openTripViaInviteTitle}" at the top.`,
-  iosOpenGuideBtn: GLOSSARY.en.visualGuideBtn,
-  iosContinueSafariBtn: 'Continue in Safari for now',
-  iosContinueBrowserBtn: 'Continue in browser for now',
-
-  iosGuestPostJoinWarningTitle: 'You already joined a trip as a guest',
-  iosGuestPostJoinWarningBody:
-    'iOS separates Safari storage from the Home Screen app. To keep your trips after installing, sign up in Profile first or set a 4-digit PIN in each trip.',
 
   mergeStepTag: 'Before picking your name',
   mergeTitle: (count) =>

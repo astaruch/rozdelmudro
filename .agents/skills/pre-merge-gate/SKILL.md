@@ -7,9 +7,10 @@ description: >-
   runs the single deterministic verification gate once (check:docs, functions
   build + ESM smoke, typecheck, lint, Vitest guardrails, npm run security:all
   with live Docker Firebase Emulator, production build, and cross-engine
-  Playwright E2E), invokes dual-model-cold-audit at most once for Tier-2 diffs,
-  audits commit hygiene, and stops with a unified Pass/Fail scorecard before
-  any merge or push.
+  Playwright E2E), defaults to dual-model-cold-audit (with a separate UX Opus
+  handover whenever UI/UX paths are touched, plus non-blocking Done/Skipped
+  user confirmation), audits commit hygiene, and stops with a unified Pass/Fail
+  scorecard before any merge or push.
 ---
 
 # Pre-Merge Readiness Gate (L2 Umbrella)
@@ -38,20 +39,21 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 | Touched Paths | Triggered Rubric / Focus |
 | --- | --- |
 | `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**` | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) |
-| `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json`, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
+| `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json` *(excluding version-only bumps)*, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
 | `src/App.tsx`, `src/sync/hashRouter.ts`, `src/sync/SyncContext.tsx` | **Client State & Routing audit:** cold deep links (`#/account`, `#/t/...`), Back/Forward history symmetry, async refresh/hydration race conditions, `?k=` secret stripping, offline/Demo Trip isolation |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
 
 3. **Classify blast-radius tier** *(by risk, never file count)*:
-   - **T0 (Trivial):** Isolated copy/formatting/comment tweak → deterministic gate only, skip cold review.
-   - **T1 (Standard):** Normal feature/bugfix/UI change → deterministic gate + **1** fresh read-only internal cold reviewer using triggered rubrics.
-   - **T2 (High Blast Radius):** Auth/rules, Cloud Functions, IAM/WIF, billing/scaling caps, CI/CD deploy pipelines, complex router/sync state, public-release docs, or first live deploy → deterministic gate + `.agents/skills/dual-model-cold-audit/SKILL.md` invoked **once** with all triggered L0 rubrics combined.
+   - **T0 (Trivial):** Isolated formatting, comment, or typo tweak → deterministic gate only, skip cold review.
+   - **T1 (Standard):** Normal feature/bugfix/UI change → deterministic gate + **dual-model cold review (default)** scoped to the triggered rubrics.
+   - **T2 (High Blast Radius):** Auth/rules, Cloud Functions, IAM/WIF, billing/scaling caps, CI/CD deploy pipelines, complex router/sync state, public-release docs, or first live deploy → deterministic gate + **dual-model cold review (default)** with full adversarial depth across all triggered L0 rubrics.
+   - *(Blast radius sizes scope/depth only — never drops the external Opus pass unless the user explicitly opts out upfront, e.g., `"internal only"`, `"single-model"`, or `"no Opus"`.)*
 
 ---
 
 ## Phase 2 — Single Deterministic Verification Gate
 
-Run sequentially so 16 GiB laptops stay comfortable and Docker containers never fight over ports. **Keep Phase 2 strictly read-only on tracked repo files** — complete two pre-gate commits during implementation *before* invoking `/pre-merge-gate`: (a) if screenshot-captured UI/styles changed visually, run `npm run screenshots`, visually inspect `docs/screenshots/*.webp` for clipping/contrast/copy parity, and commit them (or use `Screenshots-Impact: none (<reason>)`); (b) if shipped client inputs changed, run `npm run version:bump` and commit `chore(release): bump client version to X.Y.Z` (`check:docs` and `check:version` enforce both). **Do not** run `npm run emulator:up` + `npm run test:emulator` separately when running `npm run security:all` — `security:rules` inside `security:all` already builds, boots, tests, and tears down the Dockerized Firebase Emulator cleanly (use `.agents/skills/firebase-emulator-testing/SKILL.md` only when interactively debugging a failure).
+Run sequentially so 16 GiB laptops stay comfortable and Docker containers never fight over ports. **Keep Phase 2 strictly read-only on tracked repo files** — complete two pre-gate commits during implementation *before* invoking `/pre-merge-gate`: (a) if screenshot-captured UI/styles changed visually, run `npm run screenshots`, visually inspect `docs/screenshots/*.webp` for clipping/contrast/copy parity, and commit them (or use `Screenshots-Impact: none (<reason>)`); (b) if shipped client inputs changed, run `npm run version:bump` and commit `chore(release): bump client version to X.Y.Z` (`check:docs` and `check:version` enforce both). **Do not** run `npm run emulator:up` + `npm run test:emulator` separately when running `npm run security:all` — `security:rules` inside `security:all` already builds, boots, tests, and tears down the Dockerized Firebase Emulator cleanly (use `.agents/skills/firebase-emulator-testing/SKILL.md` for interactive debugging or live previews). **Before step 4 (`npm run security:all`), run the `firebase-emulator-testing` Section 2 pre-flight check:** if a live preview or another chat's emulator is running, ask the user before continuing since `security:all` wipes and tears down `rozdelmudro-firebase-emulator`.
 
 ```bash
 # 1. PII/secret hygiene (always required even if security:all is scoped),
@@ -83,15 +85,21 @@ VITE_BASE_PATH=/rozdelmudro/ npm run build
 VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 ```
 
-After step 4, confirm `docker ps` shows zero leftover emulator or scanner containers. *(Note: in `git worktree` sandboxes, `git`, `docker`, `security:*`, and multi-browser Playwright runs require host access outside the default read-only sandbox.)*
+After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftover emulator or scanner containers. *(Note: in `git worktree` sandboxes, `git`, `docker`, `security:*`, and multi-browser Playwright runs require host access outside the default read-only sandbox.)*
 
 ---
 
 ## Phase 3 — Cold Review & Commit Hygiene
 
-1. **Execute the tier-matched cold review (fresh context, strictly read-only):**
-   - Pass the exact Phase 1 git facts and Phase 2 gate results into the reviewer brief(s) upfront (prevents worktree/sandbox blind spots).
-   - For **T2**, follow `.agents/skills/dual-model-cold-audit/SKILL.md` **once** (including its `single-provider` fallback — 2 fresh internal read-only reviewers with **disjoint lens assignments** — when the user asks for internal-only or no second provider is available; label the verdict `single-provider` explicitly).
+1. **Execute the dual-model cold review (fresh context, strictly read-only, default for T1 & T2):**
+   - Follow `.agents/skills/dual-model-cold-audit/SKILL.md` (passing exact Phase 1 git facts, Phase 2 gate results, and the mandatory leaf-reviewer no-recursion rule into every brief upfront).
+   - **Split UX vs. Engineering/Security handovers when UI/UX paths are touched** *(sanitize `<ref-slug>` by replacing `/` with `-`, or use short SHA)*:
+     - **UI/UX/CSS/i18n/screenshots touched:** launch a dedicated internal UX reviewer (`ux-review` + `references/{onboarding,async-feedback}.md` + `.webp` inspection) **and** emit a **separate UX-focused external Opus handover** writing to `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md`.
+     - **Backend/rules/sync/routing/CI/governance touched** *(excluding version-only `package*.json` bumps)*: launch the internal engineering/security reviewer **and** emit the **code/security external Opus handover** writing to `/tmp/external-cold-audit-<repo>-<ref-slug>-r<N>.md`.
+     - *(If only one track is touched, emit only that track's handover; if both tracks are touched, emit both clearly labeled handovers in the same turn so the user can run either or both in parallel.)*
+   - **Non-hanging external checkpoint (`Done` / `Skipped`):** Immediately after spawning the internal reviewer(s) and printing the copy-ready Opus handover block(s), end your turn cleanly (never poll or block indefinitely) and ask the user to reply **`Done`** (once external report file(s) are written) or **`Skipped`**. Wait for any in-flight internal reviewer to finish if the user replies early.
+     - On **`Done`**: read & archive **only the exact report file path(s) issued in this round's handover** (never glob `/tmp/external-*.md`) into the session scratch archive, then reconcile against primary source truth.
+     - On **`Skipped`** or explicit upfront opt-out: follow `.agents/skills/dual-model-cold-audit/SKILL.md` Steps 2.3–2.4 (for T1 finalize immediately as `internal-only (external skipped)`; for T2 run a second disjoint internal reviewer as `single-provider` unless the user explicitly asked for 1-reviewer `internal-only`).
    - Reconcile any contested findings against primary source truth (code, installed package tarball, empirical emulator output, or official vendor docs) — never downgrade a finding without primary evidence.
 2. **Commit Hygiene & Phase-Closure Check (`AGENTS.md §1` & `§7`):**
    - Every commit on the branch is focused and independently green (`small-cls`) with an imperative *What* subject + *Why* body (`cl-descriptions`).
@@ -108,7 +116,7 @@ After step 4, confirm `docker ps` shows zero leftover emulator or scanner contai
 Present **one concise Pre-Merge Scorecard** covering:
 
 1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects).
-2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider`, reconciled `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
+2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
 4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.
 

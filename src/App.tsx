@@ -31,11 +31,7 @@ import {
 } from './components/home/WelcomeLandingView';
 import { InviteJoinView } from './components/InviteJoinView';
 import { NotificationInboxModal } from './components/NotificationInboxModal';
-import {
-  isInAppWebview,
-  isIosInstallGuideEligible,
-  PwaInstallBanner,
-} from './components/PwaInstallBanner';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { StatsView } from './components/StatsView';
 import { TripGroupView } from './components/TripGroupView';
 import { DEMO_TRIP_ID } from './domain/demoTrip';
@@ -1534,11 +1530,6 @@ function AppShellContent() {
       !pendingInvite.accountResolveError &&
       (!supportsAccountLinking || isNoSession || accountStatus !== 'unresolved'),
   );
-  const showIosGuestInstallGuard =
-    isIosInstallGuideEligible() &&
-    !isInAppWebview() &&
-    sessionMode === 'guest' &&
-    visibleTrips.length > 0;
   const isTunneledChrome =
     activeScreenKind === 'landing' ||
     activeScreenKind === 'booting' ||
@@ -1692,7 +1683,6 @@ function AppShellContent() {
 
       {/* Dismissible PWA Install Banner (Android/Desktop beforeinstallprompt + iOS Home Screen Guide) */}
       <PwaInstallBanner
-        showIosGuestInstallGuard={showIosGuestInstallGuard}
         suppressBanner={
           route === 'account' ||
           activeScreenKind === 'booting' ||
@@ -1827,7 +1817,6 @@ function AppShellContent() {
                 initialAuthTab={accountInitialAuthTab}
                 initialSection={accountInitialSection}
                 isUpdatingApp={appUpdateState.isReloading}
-                showIosGuestInstallGuard={showIosGuestInstallGuard}
                 headingRef={accountHeadingRef}
                 onAutoOpenHandled={handleAutoOpenEmailHandled}
                 onInitialSectionHandled={handleInitialAccountSectionHandled}

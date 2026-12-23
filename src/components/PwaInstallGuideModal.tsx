@@ -9,9 +9,8 @@
  */
 import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
-import { getOnboardingStrings } from '../i18n/onboardingStrings';
 import { getPwaPushStrings } from '../i18n/pwaPushStrings';
-import { Button, Callout, ModalSheet, SegmentedControl } from './ui';
+import { Button, ModalSheet, SegmentedControl } from './ui';
 
 export type PwaGuidePlatform = 'ios' | 'android';
 
@@ -22,7 +21,6 @@ export interface PwaInstallGuideModalProps {
   inAppWebview: boolean;
   canInstallPrompt: boolean;
   installing: boolean;
-  showIosGuestInstallGuard?: boolean;
   onTriggerInstallPrompt: () => Promise<void>;
   onClose: () => void;
 }
@@ -490,12 +488,10 @@ export function PwaInstallGuideModal({
   inAppWebview,
   canInstallPrompt,
   installing,
-  showIosGuestInstallGuard = false,
   onTriggerInstallPrompt,
   onClose,
 }: PwaInstallGuideModalProps) {
   const { locale } = useI18n();
-  const obs = getOnboardingStrings(locale);
   const pws = getPwaPushStrings(locale);
 
   const [activeTab, setActiveTab] = useState<PwaGuidePlatform>(initialPlatform);
@@ -621,17 +617,6 @@ export function PwaInstallGuideModal({
               </svg>
               <span>{pws.iosModalReqBadge}</span>
             </div>
-
-            {showIosGuestInstallGuard && (
-              <Callout
-                variant="warning"
-                size="xs"
-                title={obs.iosGuestPostJoinWarningTitle}
-                data-testid="pwa-guide-ios-guest-guard"
-              >
-                {obs.iosGuestPostJoinWarningBody}
-              </Callout>
-            )}
 
             <ol
               role="list"
