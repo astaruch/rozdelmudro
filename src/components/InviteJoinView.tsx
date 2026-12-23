@@ -1004,13 +1004,7 @@ export function InviteJoinView({
     setGuestStep1CompletedTripId(null);
     setCameFromStep1TripId(tripId);
     setPendingAutoEnterTripId(tripId);
-    const targetStep = outcome?.requiresMergeDecision ? 'step1b' : 'step2';
-    // Pre-auth wrappers already arm `shouldFocusStepHeadingRef = 'post-auth'` before `await`
-    // so the focus effect catches synchronous Step 1 -> Step 1b transitions; only arm here if
-    // not yet on the target step and not already armed.
-    if (currentVisualStep !== targetStep && !shouldFocusStepHeadingRef.current) {
-      shouldFocusStepHeadingRef.current = targetStep;
-    }
+    shouldFocusStepHeadingRef.current = outcome?.requiresMergeDecision ? 'step1b' : 'step2';
   }
 
   function handleReturnToStep1FromStep2() {
@@ -1469,24 +1463,8 @@ export function InviteJoinView({
               hideWhenPendingTransfer={Boolean(pendingAnonymousTransfer)}
               resetTrigger={wipeEventCount}
               disabled={authTransition}
-              onLinkEmailAccount={async (email, password, options) => {
-                shouldFocusStepHeadingRef.current = 'post-auth';
-                try {
-                  return await linkEmailAccount(email, password, options);
-                } catch (err) {
-                  shouldFocusStepHeadingRef.current = null;
-                  throw err;
-                }
-              }}
-              onSignInEmailAccount={async (email, password) => {
-                shouldFocusStepHeadingRef.current = 'post-auth';
-                try {
-                  return await signInEmailAccount(email, password);
-                } catch (err) {
-                  shouldFocusStepHeadingRef.current = null;
-                  throw err;
-                }
-              }}
+              onLinkEmailAccount={linkEmailAccount}
+              onSignInEmailAccount={signInEmailAccount}
               onSendPasswordReset={sendPasswordReset}
               onCreateSuccess={() => handleStep1AuthSuccess()}
               onSignInSuccess={(outcome) => handleStep1AuthSuccess(outcome)}
