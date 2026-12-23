@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "vitest.config.ts", "vitest.emulator.config.ts", "playwright.config.ts", "e2e", "functions/src"]
+  "include": ["vite.config.ts", "vitest.config.ts", "vitest.emulator.config.ts", "playwright.config.ts", "playwright.visual.config.ts", "e2e", "e2e-visual", "functions/src"]
 }
