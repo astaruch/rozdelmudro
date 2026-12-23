@@ -6,6 +6,7 @@ import { DegradedHomeView } from '../components/home/WelcomeLandingView';
 import type { Expense, TripMember, TripSummary } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import { getOutboxMutationsForTrip, wipeAllLocalData } from '../storage';
+import * as storage from '../storage';
 import { SyncProvider, useSync, type SyncContextValue } from '../sync/SyncContext';
 import {
   clearSyncStageDiagnostics,
@@ -659,5 +660,284 @@ describe('iOS async resilience (Group A)', () => {
 
     clearSyncStageDiagnostics();
     expect(getSyncStageDiagnostics()).toHaveLength(0);
+  });
+
+  it('keeps committed online expense visible when post-save getTripWorkspace times out or returns stale fromCache', async () => {
+    const { trip, workspace } = makeTripFixture('trip_expense_splice');
+    let wsMode: 'initial' | 'timeout' | 'stale-cache' = 'initial';
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: async () => {
+        if (wsMode === 'initial') {
+          return workspace;
+        }
+        if (wsMode === 'timeout') {
+          return new Promise<TripWorkspace>(() => undefined);
+        }
+        return { ...workspace, expenses: [], fromCache: true };
+      },
+      commitOutboxMutationTransaction: async (mut) => ({
+        status: 'committed',
+        expense: mut.proposedExpense,
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    // Scenario A: post-save refresh times out at 12s
+    wsMode = 'timeout';
+    vi.useFakeTimers();
+    const saveAPromise = syncCtx.submitExpenseMutation({
+      tripId: trip.id,
+      expenseId: 'exp_timeout',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: makeExpense(trip.id, 'exp_timeout', 'Lunch Timeout'),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_100);
+      await saveAPromise;
+    });
+    vi.useRealTimers();
+
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_timeout')).toBe(true);
+    expect(syncCtx.queuedCount).toBe(0);
+
+    // Scenario B: post-save refresh immediately returns stale fromCache snapshot
+    wsMode = 'stale-cache';
+    await act(async () => {
+      await syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_cached',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_cached', 'Dinner Cached'),
+      });
+    });
+
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_timeout')).toBe(true);
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_cached')).toBe(true);
+  });
+
+  it('does not let stale fromCache post-PIN refresh overwrite patched PIN state', async () => {
+    const { trip, workspace } = makeTripFixture('trip_pin_stale_cache');
+    const wsWithPayment: TripWorkspace = {
+      ...workspace,
+      paymentProfiles: {
+        m_guest: {
+          memberId: 'm_guest',
+          iban: 'SK8911000000002612345678',
+          holderName: 'Guest',
+          configuredByOwner: true,
+          updatedAtIso: '2026-12-23T10:00:00.000Z',
+        },
+      },
+    };
+    let getWorkspaceCalls = 0;
+
+    const repo = createBaseMockRepo(wsWithPayment, {
+      getTripWorkspace: async () => {
+        getWorkspaceCalls += 1;
+        if (getWorkspaceCalls <= 1) {
+          return wsWithPayment;
+        }
+        return {
+          ...wsWithPayment,
+          members: wsWithPayment.members.map((m) => ({
+            ...m,
+            isLocked: false,
+            protectionMode: 'open' as const,
+          })),
+          allMembers: wsWithPayment.members.map((m) => ({
+            ...m,
+            isLocked: false,
+            protectionMode: 'open' as const,
+          })),
+          fromCache: true,
+        };
+      },
+      setOrVerifyMemberPin: async () => ({
+        ok: true,
+        isLocked: true,
+        protectionMode: 'pin',
+        paymentProfileCleared: true,
+      }),
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    await act(async () => {
+      await syncCtx.setOrVerifyMemberPin({
+        tripId: trip.id,
+        memberId: 'm_guest',
+        mode: 'set',
+        pin: '4829',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(getWorkspaceCalls).toBeGreaterThanOrEqual(2));
+    const member = syncCtx.activeWorkspace?.members.find((m) => m.id === 'm_guest');
+    expect(member?.isLocked).toBe(true);
+    expect(member?.protectionMode).toBe('pin');
+    expect(syncCtx.activeWorkspace?.paymentProfiles.m_guest).toBeUndefined();
+  });
+
+  it('does not erase Expense B queued offline when Expense A slow post-save refresh resolves later', async () => {
+    const { trip, workspace } = makeTripFixture('trip_outbox_race');
+    let getWorkspaceCalls = 0;
+    let resolveSlowRefresh!: (ws: TripWorkspace) => void;
+
+    const repo = createBaseMockRepo(workspace, {
+      getTripWorkspace: () => {
+        getWorkspaceCalls += 1;
+        if (getWorkspaceCalls <= 1) {
+          return Promise.resolve(workspace);
+        }
+        return new Promise<TripWorkspace>((resolve) => {
+          resolveSlowRefresh = resolve;
+        });
+      },
+      commitOutboxMutationTransaction: async (mut) => {
+        if (mut.expenseId === 'exp_b') {
+          throw new Error('offline');
+        }
+        return { status: 'committed', expense: mut.proposedExpense };
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    let saveAPromise!: Promise<unknown>;
+    await act(async () => {
+      saveAPromise = syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_a',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_a', 'Coffee A'),
+      });
+    });
+
+    await waitFor(() => expect(typeof resolveSlowRefresh).toBe('function'));
+
+    await act(async () => {
+      await syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_b',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_b', 'Coffee B'),
+      });
+    });
+
+    await waitFor(() => expect(syncCtx.queuedCount).toBe(1));
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_b')).toBe(true);
+
+    // Resolve Expense A's slow refresh after Expense B is already queued
+    await act(async () => {
+      resolveSlowRefresh({ ...workspace, expenses: [makeExpense(trip.id, 'exp_a', 'Coffee A')] });
+      await saveAPromise;
+    });
+
+    expect(syncCtx.queuedCount).toBe(1);
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_b')).toBe(true);
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_a')).toBe(true);
+  });
+
+  it('preserves existing outbox state when outbox IndexedDB read times out', async () => {
+    const { trip, workspace } = makeTripFixture('trip_outbox_timeout');
+    const repo = createBaseMockRepo(workspace, {
+      commitOutboxMutationTransaction: async () => {
+        throw new Error('offline');
+      },
+    });
+
+    let syncCtx!: SyncContextValue;
+    render(
+      <I18nProvider initialLocale="sk">
+        <SyncProvider repository={repo}>
+          <CaptureSync onSync={(ctx) => (syncCtx = ctx)} />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => expect(syncCtx.trips.length).toBe(1));
+    await act(async () => {
+      await syncCtx.selectTrip(trip.id);
+    });
+
+    await act(async () => {
+      await syncCtx.submitExpenseMutation({
+        tripId: trip.id,
+        expenseId: 'exp_keep',
+        opType: 'create',
+        baseRevision: 0,
+        baseSnapshot: null,
+        proposedExpense: makeExpense(trip.id, 'exp_keep', 'Keep Me'),
+      });
+    });
+
+    await waitFor(() => expect(syncCtx.queuedCount).toBe(1));
+
+    const outboxSpy = vi
+      .spyOn(storage, 'getOutboxMutationsForTrip')
+      .mockImplementation(() => new Promise(() => undefined));
+
+    try {
+      vi.useFakeTimers();
+      const renamePromise = syncCtx.renameTrip(trip.id, 'Renamed Trip');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_500);
+        await renamePromise;
+      });
+      vi.useRealTimers();
+    } finally {
+      outboxSpy.mockRestore();
+    }
+
+    expect(syncCtx.queuedCount).toBe(1);
+    expect(syncCtx.activeExpenses.some((e) => e.id === 'exp_keep')).toBe(true);
   });
 });

@@ -965,6 +965,42 @@ function matchesNotificationCategoryPrefs(
   return prefs.editedInvolvingMe;
 }
 
+function applyCommittedExpensesToWorkspace(
+  ws: TripWorkspace,
+  committed: readonly Expense[],
+): TripWorkspace {
+  if (committed.length === 0) {
+    return ws;
+  }
+  const byId = new Map<string, Expense>();
+  for (const exp of ws.expenses) {
+    byId.set(exp.id, exp);
+  }
+  let latestUpdatedAt = ws.trip.updatedAtIso || '';
+  for (const exp of committed) {
+    const existing = byId.get(exp.id);
+    if (!existing || exp.revision >= existing.revision) {
+      byId.set(exp.id, exp);
+    }
+    if (exp.updatedAtIso && exp.updatedAtIso > latestUpdatedAt) {
+      latestUpdatedAt = exp.updatedAtIso;
+    }
+  }
+  const nextExpenses = Array.from(byId.values()).sort((a, b) => {
+    const dateDiff = (b.expenseDate || '').localeCompare(a.expenseDate || '');
+    if (dateDiff !== 0) return dateDiff;
+    return (b.createdAtIso || '').localeCompare(a.createdAtIso || '');
+  });
+  return {
+    ...ws,
+    trip:
+      latestUpdatedAt && latestUpdatedAt !== ws.trip.updatedAtIso
+        ? { ...ws.trip, updatedAtIso: latestUpdatedAt }
+        : ws.trip,
+    expenses: nextExpenses,
+  };
+}
+
 function buildOverviewFromWorkspace(ws: TripWorkspace): JoinedTripOverview {
   return {
     trip: ws.trip,
@@ -1401,6 +1437,7 @@ export function SyncProvider({
   const lastCommittedWorkspaceGenRef = useRef<number>(0);
   const tripsGenRef = useRef<number>(0);
   const lastCommittedTripsGenRef = useRef<number>(0);
+  const outboxReadSeqByTripRef = useRef<Map<string, number>>(new Map());
   const routeSeqRef = useRef<number>(0);
   const hydrateAttemptSeqRef = useRef<number>(0);
   const previewRefreshSeqRef = useRef<number>(0);
@@ -2445,55 +2482,101 @@ export function SyncProvider({
     }
   }, [isNoSessionNow, repository]);
 
+  const patchCommittedExpensesLocally = useCallback(
+    (tripId: string, committedExpenses: readonly Expense[]) => {
+      if (
+        !tripId ||
+        isDemoTripId(tripId) ||
+        committedExpenses.length === 0 ||
+        !isMountedRef.current ||
+        isNoSessionNow()
+      ) {
+        return;
+      }
+      const currentWs = activeWorkspaceRef.current;
+      if (!currentWs || currentWs.trip.id !== tripId) {
+        return;
+      }
+      const patchedWs = applyCommittedExpensesToWorkspace(currentWs, committedExpenses);
+      lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
+      activeWorkspaceRef.current = patchedWs;
+      setActiveWorkspace(patchedWs);
+      const updatedOverview = buildOverviewFromWorkspace(patchedWs);
+      const nextTrips = spliceTripOverviewList(rawTripsRef.current, updatedOverview);
+      lastCommittedTripsGenRef.current = ++tripsGenRef.current;
+      rawTripsRef.current = nextTrips;
+      setRawTrips(nextTrips);
+    },
+    [isNoSessionNow],
+  );
+
+  const readTripOutboxOrNull = useCallback(
+    async (tripId: string): Promise<OutboxMutation[] | null> => {
+      try {
+        return await withTimeout(
+          safeGetOutboxMutationsForTrip(tripId),
+          INBOX_IDB_TIMEOUT_MS,
+          'Outbox read timed out',
+        );
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const commitTripOutboxRead = useCallback(
+    async (tripId: string, wipeSeq: number, authEpoch: number): Promise<void> => {
+      const nextOutboxSeq = (outboxReadSeqByTripRef.current.get(tripId) ?? 0) + 1;
+      outboxReadSeqByTripRef.current.set(tripId, nextOutboxSeq);
+      const tripOutbox = await readTripOutboxOrNull(tripId);
+      if (
+        tripOutbox === null ||
+        !isMountedRef.current ||
+        wipeSeq !== wipeSeqRef.current ||
+        authEpoch !== authEpochRef.current ||
+        isNoSessionNow() ||
+        outboxReadSeqByTripRef.current.get(tripId) !== nextOutboxSeq
+      ) {
+        return;
+      }
+      setOutboxByTrip((prev) => ({
+        ...prev,
+        [tripId]: tripOutbox,
+      }));
+    },
+    [isNoSessionNow, readTripOutboxOrNull],
+  );
+
   const refreshTripScopedAfterSave = useCallback(
     async (
       tripId: string,
       options: { drainedOnline: boolean; timeoutMs?: number },
-    ): Promise<void> => {
+    ): Promise<{
+      status: 'ok' | 'cache' | 'timeout' | 'error' | 'skipped';
+      errorCode?: string;
+    }> => {
       if (!tripId || isDemoTripId(tripId) || isNoSessionNow()) {
-        return;
+        return { status: 'skipped' };
       }
       const wipeSeq = wipeSeqRef.current;
       const authEpoch = authEpochRef.current;
 
       if (!options.drainedOnline) {
-        const tripOutbox = await withTimeout(
-          safeGetOutboxMutationsForTrip(tripId),
-          INBOX_IDB_TIMEOUT_MS,
-          'Outbox read timed out',
-        ).catch((): OutboxMutation[] => []);
-        if (
-          !isMountedRef.current ||
-          wipeSeq !== wipeSeqRef.current ||
-          authEpoch !== authEpochRef.current ||
-          isNoSessionNow()
-        ) {
-          return;
-        }
-        setOutboxByTrip((prev) => ({
-          ...prev,
-          [tripId]: tripOutbox,
-        }));
-        return;
+        await commitTripOutboxRead(tripId, wipeSeq, authEpoch);
+        return { status: 'ok' };
       }
 
       const seq = ++refreshSeqRef.current;
       const tripsGen = ++tripsGenRef.current;
       const workspaceGen = ++workspaceGenRef.current;
-      const [workspaceOutcome, tripOutbox] = await Promise.all([
-        withTimeout(
-          repository.getTripWorkspace(tripId, { includeActivity: true }),
-          options.timeoutMs ?? TRIP_SCOPED_REFRESH_TIMEOUT_MS,
-          'Trip refresh timed out',
-        )
-          .then((ws) => ({ ok: true as const, ws }))
-          .catch((err: unknown) => ({ ok: false as const, err })),
-        withTimeout(
-          safeGetOutboxMutationsForTrip(tripId),
-          INBOX_IDB_TIMEOUT_MS,
-          'Outbox read timed out',
-        ).catch((): OutboxMutation[] => []),
-      ]);
+      const workspaceOutcome = await withTimeout(
+        repository.getTripWorkspace(tripId, { includeActivity: true }),
+        options.timeoutMs ?? TRIP_SCOPED_REFRESH_TIMEOUT_MS,
+        'Trip refresh timed out',
+      )
+        .then((ws) => ({ ok: true as const, ws }))
+        .catch((err: unknown) => ({ ok: false as const, err }));
 
       if (
         !isMountedRef.current ||
@@ -2501,14 +2584,21 @@ export function SyncProvider({
         authEpoch !== authEpochRef.current ||
         isNoSessionNow()
       ) {
-        return;
+        return { status: 'skipped' };
       }
 
-      // Always surface fresh outbox state (including newly marked conflicts) even if the workspace read failed.
-      setOutboxByTrip((prev) => ({
-        ...prev,
-        [tripId]: tripOutbox,
-      }));
+      // Read outbox ONLY after getTripWorkspace settles so a slow refresh can never overwrite
+      // a newer queued offline edit or conflict with a stale pre-stall snapshot.
+      await commitTripOutboxRead(tripId, wipeSeq, authEpoch);
+
+      if (
+        !isMountedRef.current ||
+        wipeSeq !== wipeSeqRef.current ||
+        authEpoch !== authEpochRef.current ||
+        isNoSessionNow()
+      ) {
+        return { status: 'skipped' };
+      }
 
       if (!workspaceOutcome.ok) {
         if (seq === refreshSeqRef.current && activeTripIdRef.current === tripId) {
@@ -2518,11 +2608,20 @@ export function SyncProvider({
             setWorkspaceError(workspaceOutcome.err);
           }
         }
-        return;
+        return {
+          status: classifyDiagnosticOutcome(workspaceOutcome.err),
+          errorCode: extractSafeDiagnosticErrorCode(workspaceOutcome.err),
+        };
+      }
+
+      // Never let a stale local-cache snapshot overwrite authoritative local PIN patches
+      // or freshly committed online expenses, and never mark a cached read as fresh.
+      if (workspaceOutcome.ws.fromCache === true) {
+        return { status: 'cache' };
       }
 
       if (seq !== refreshSeqRef.current) {
-        return;
+        return { status: 'ok' };
       }
 
       const nextWs = preserveActivityIfSkipped(workspaceOutcome.ws, activeWorkspaceRef.current);
@@ -2559,7 +2658,7 @@ export function SyncProvider({
         authEpoch !== authEpochRef.current ||
         isNoSessionNow()
       ) {
-        return;
+        return { status: 'skipped' };
       }
 
       if (tripsGen > lastCommittedTripsGenRef.current) {
@@ -2580,8 +2679,9 @@ export function SyncProvider({
         setWorkspaceError(null);
       }
       foregroundCoordinatorRef.current?.markFreshSync();
+      return { status: 'ok' };
     },
-    [isNoSessionNow, repository],
+    [commitTripOutboxRead, isNoSessionNow, repository],
   );
 
   // Never turn an already-committed server write into a thrown UI error when the follow-up read stalls.
@@ -4331,16 +4431,12 @@ export function SyncProvider({
       const hydrateAttemptSeq = ++hydrateAttemptSeqRef.current;
       const hydrateStart = Date.now();
       let ws: TripWorkspace;
-      let tripOutbox: OutboxMutation[];
+      let tripOutbox: OutboxMutation[] | null;
       try {
         [ws, tripOutbox] = await withTimeout(
           Promise.all([
             repository.getTripWorkspace(tripId),
-            withTimeout(
-              safeGetOutboxMutationsForTrip(tripId),
-              INBOX_IDB_TIMEOUT_MS,
-              'Outbox read timed out',
-            ).catch((): OutboxMutation[] => []),
+            readTripOutboxOrNull(tripId),
           ]),
           INVITE_HYDRATE_TIMEOUT_MS,
           'Trip workspace hydration timed out',
@@ -4384,7 +4480,9 @@ export function SyncProvider({
       clearPendingInviteSession();
       setPendingInvite(null);
       setWorkspaceError(null);
-      setOutboxByTrip((prev) => ({ ...prev, [tripId]: tripOutbox }));
+      if (tripOutbox !== null) {
+        setOutboxByTrip((prev) => ({ ...prev, [tripId]: tripOutbox }));
+      }
       activeTripIdRef.current = tripId;
       setActiveTripId(tripId);
       lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
@@ -4399,7 +4497,13 @@ export function SyncProvider({
       void refreshStateForTripIds(tripId).catch(() => undefined);
       return true;
     },
-    [dismissDeniedDeepLink, refreshStateForTripIds, repository, updateLastSyncTimestamp],
+    [
+      dismissDeniedDeepLink,
+      readTripOutboxOrNull,
+      refreshStateForTripIds,
+      repository,
+      updateLastSyncTimestamp,
+    ],
   );
 
   const retryInviteHydration = useCallback(async (): Promise<boolean> => {
@@ -6324,6 +6428,7 @@ export function SyncProvider({
         setWorkspaceError(null);
         setFocusedExpenseId(null);
         setOutboxByTrip({});
+        outboxReadSeqByTripRef.current.clear();
         setConflictModalOpen(false);
         setSavedPaymentTemplate({});
         const resetPrefs: NotificationPreferences = {
@@ -6553,6 +6658,7 @@ export function SyncProvider({
         setFocusedExpenseId(null);
         setPendingInvite(null);
         setOutboxByTrip({});
+        outboxReadSeqByTripRef.current.clear();
         setConflictModalOpen(false);
         setSavedPaymentTemplate({});
         const resetPrefs: NotificationPreferences = {
@@ -6936,7 +7042,13 @@ export function SyncProvider({
             drainReport.errors.length === 0 ? 'ok' : 'error',
             Date.now() - drainStart,
           );
-          drainedOnline = true;
+          if (drainReport.committedExpenses.length > 0) {
+            patchCommittedExpensesLocally(normalizedInput.tripId, drainReport.committedExpenses);
+          }
+          drainedOnline =
+            drainReport.committedCount > 0 ||
+            drainReport.conflictCount > 0 ||
+            drainReport.errors.length === 0;
           if (drainReport.errors.length === 0) {
             updateLastSyncTimestamp();
           }
@@ -6954,7 +7066,7 @@ export function SyncProvider({
       }
       return { mutation: queued, tripId: normalizedInput.tripId, drainedOnline };
     },
-    [account.uid, assertTripWritable, repository, updateLastSyncTimestamp],
+    [account.uid, assertTripWritable, patchCommittedExpensesLocally, repository, updateLastSyncTimestamp],
   );
 
   const submitExpenseMutation = useCallback(
