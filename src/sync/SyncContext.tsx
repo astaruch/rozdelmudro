@@ -71,6 +71,12 @@ import {
   PENDING_SYNC_ACCOUNT_CLAIM_STORAGE_KEY,
 } from './firebaseRepository';
 import {
+  classifyDiagnosticOutcome,
+  clearSyncStageDiagnostics,
+  extractSafeDiagnosticErrorCode,
+  recordSyncStage,
+} from './syncDiagnostics';
+import {
   ForegroundRefreshCoordinator,
   type PassiveRefreshOutcome,
 } from './foregroundRefreshCoordinator';
@@ -1854,11 +1860,22 @@ export function SyncProvider({
           | { ok: true; requests: TripCreationRequest[] }
           | { ok: false; error: unknown };
 
+        const accountStart = Date.now();
+        const tripsStart = Date.now();
         const [accountOutcome, tripsOutcome, myRequestsOutcome, allOutbox] = await Promise.all([
           repository
             .getAccountStatus()
-            .then((status): AccountOutcome => ({ ok: true, status }))
+            .then((status): AccountOutcome => {
+              recordSyncStage('account_status', 'ok', Date.now() - accountStart);
+              return { ok: true, status };
+            })
             .catch((err: unknown): AccountOutcome => {
+              recordSyncStage(
+                'account_status',
+                classifyDiagnosticOutcome(err),
+                Date.now() - accountStart,
+                extractSafeDiagnosticErrorCode(err),
+              );
               const isRevocationError =
                 err instanceof SyncEngineError &&
                 (err.code === 'AUTH_ERROR' || err.code === 'ACCOUNT_DISABLED');
@@ -1869,8 +1886,23 @@ export function SyncProvider({
               };
             }),
           readJoinedTripsWithMeta(refreshOptions)
-            .then((res): TripsOutcome => ({ ok: true, trips: res.trips, source: res.source }))
-            .catch((err: unknown): TripsOutcome => ({ ok: false, error: err })),
+            .then((res): TripsOutcome => {
+              recordSyncStage(
+                'trips_read',
+                res.source === 'cache' ? 'cache' : 'ok',
+                Date.now() - tripsStart,
+              );
+              return { ok: true, trips: res.trips, source: res.source };
+            })
+            .catch((err: unknown): TripsOutcome => {
+              recordSyncStage(
+                'trips_read',
+                classifyDiagnosticOutcome(err),
+                Date.now() - tripsStart,
+                extractSafeDiagnosticErrorCode(err),
+              );
+              return { ok: false, error: err };
+            }),
           typeof repository.listMyTripRequests === 'function'
             ? repository
                 .listMyTripRequests()
@@ -2563,12 +2595,14 @@ export function SyncProvider({
         return;
       }
       const effectiveTimeoutMs = options.timeoutMs ?? POST_MUTATION_REFRESH_TIMEOUT_MS;
+      const refreshStart = Date.now();
       try {
         if (options.scope === 'trip' && options.tripId && !isDemoTripId(options.tripId)) {
           await refreshTripScopedAfterSave(options.tripId, {
             drainedOnline: true,
             timeoutMs: effectiveTimeoutMs,
           });
+          recordSyncStage('mutation_refresh', 'ok', Date.now() - refreshStart);
           return;
         }
         await withTimeout(
@@ -2576,7 +2610,14 @@ export function SyncProvider({
           effectiveTimeoutMs,
           'Post-mutation refresh timed out',
         );
-      } catch {
+        recordSyncStage('mutation_refresh', 'ok', Date.now() - refreshStart);
+      } catch (err: unknown) {
+        recordSyncStage(
+          'mutation_refresh',
+          classifyDiagnosticOutcome(err),
+          Date.now() - refreshStart,
+          extractSafeDiagnosticErrorCode(err),
+        );
         // Non-fatal: the authoritative write already succeeded on the server
       }
     },
@@ -4288,6 +4329,7 @@ export function SyncProvider({
   const hydrateJoinedTrip = useCallback(
     async (tripId: string, wipeSeq: number, routeSeq: number): Promise<boolean> => {
       const hydrateAttemptSeq = ++hydrateAttemptSeqRef.current;
+      const hydrateStart = Date.now();
       let ws: TripWorkspace;
       let tripOutbox: OutboxMutation[];
       try {
@@ -4303,7 +4345,18 @@ export function SyncProvider({
           INVITE_HYDRATE_TIMEOUT_MS,
           'Trip workspace hydration timed out',
         );
+        recordSyncStage(
+          'workspace_hydrate',
+          ws.fromCache ? 'cache' : 'ok',
+          Date.now() - hydrateStart,
+        );
       } catch (err: unknown) {
+        recordSyncStage(
+          'workspace_hydrate',
+          classifyDiagnosticOutcome(err),
+          Date.now() - hydrateStart,
+          extractSafeDiagnosticErrorCode(err),
+        );
         if (hydrateAttemptSeq === hydrateAttemptSeqRef.current) {
           hydrateAttemptSeqRef.current += 1;
         }
@@ -4421,11 +4474,24 @@ export function SyncProvider({
         try {
           const wasWiped = wipedSessionRef.current;
           const wasRevoked = authRevokedNoSessionRef.current;
-          const joined = await repository.joinTrip({
-            tripId: currentInvite.tripId,
-            inviteSecret: currentInvite.inviteSecret,
-            ...input,
-          });
+          const joinStart = Date.now();
+          let joined: JoinTripResult;
+          try {
+            joined = await repository.joinTrip({
+              tripId: currentInvite.tripId,
+              inviteSecret: currentInvite.inviteSecret,
+              ...input,
+            });
+            recordSyncStage('join_rpc', 'ok', Date.now() - joinStart);
+          } catch (err: unknown) {
+            recordSyncStage(
+              'join_rpc',
+              classifyDiagnosticOutcome(err),
+              Date.now() - joinStart,
+              extractSafeDiagnosticErrorCode(err),
+            );
+            throw err;
+          }
           if (
             !isMountedRef.current ||
             wipeSeq !== wipeSeqRef.current ||
@@ -4470,8 +4536,10 @@ export function SyncProvider({
               ) {
                 return;
               }
+              const seedStart = Date.now();
               try {
                 await repository.setDisplayName(selfTypedNickname, { onlyIfBlank: true });
+                recordSyncStage('display_name_seed', 'ok', Date.now() - seedStart);
                 if (
                   !isMountedRef.current ||
                   wipeSeq !== wipeSeqRef.current ||
@@ -4491,7 +4559,13 @@ export function SyncProvider({
                 setAccount((prev) =>
                   prev.displayName.trim() ? prev : { ...prev, displayName: selfTypedNickname },
                 );
-              } catch {
+              } catch (err: unknown) {
+                recordSyncStage(
+                  'display_name_seed',
+                  classifyDiagnosticOutcome(err),
+                  Date.now() - seedStart,
+                  extractSafeDiagnosticErrorCode(err),
+                );
                 // Optional displayName auto-seed must never block or fail trip entry
               }
             })();
@@ -5186,7 +5260,20 @@ export function SyncProvider({
     (input: SetOrVerifyMemberPinInput) =>
       trackAsyncOp(async () => {
         assertTripWritable(input.tripId);
-        const res = await repository.setOrVerifyMemberPin(input);
+        const pinStart = Date.now();
+        let res: SetOrVerifyMemberPinResult;
+        try {
+          res = await repository.setOrVerifyMemberPin(input);
+          recordSyncStage('pin_rpc', 'ok', Date.now() - pinStart);
+        } catch (err: unknown) {
+          recordSyncStage(
+            'pin_rpc',
+            classifyDiagnosticOutcome(err),
+            Date.now() - pinStart,
+            extractSafeDiagnosticErrorCode(err),
+          );
+          throw err;
+        }
         // Immediately patch authoritative PIN state into memory so even if the post-RPC refresh
         // stalls or times out, the UI transitions to the saved state (never rejecting a 200 OK
         // and never inviting retries that trigger a 15-minute guest PIN lockout).
@@ -6201,6 +6288,7 @@ export function SyncProvider({
         clearPendingInviteSession();
         clearPendingGuestTripsMarker();
         clearOwnCommittedRecords();
+        clearSyncStageDiagnostics();
 
         let wipeResult: WipeAllLocalDataResult = { fullyCleared: false, remainingDbNames: [] };
         let switchErr: unknown = null;
@@ -6834,6 +6922,7 @@ export function SyncProvider({
         isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
       let drainedOnline = false;
       if (queued !== null && onlineNow) {
+        const drainStart = Date.now();
         try {
           const drainReport = await withTimeout(
             drainTripOutbox(normalizedInput.tripId, repository, {
@@ -6842,11 +6931,22 @@ export function SyncProvider({
             POST_SAVE_DRAIN_TIMEOUT_MS,
             'Outbox drain timed out',
           );
+          recordSyncStage(
+            'outbox_drain',
+            drainReport.errors.length === 0 ? 'ok' : 'error',
+            Date.now() - drainStart,
+          );
           drainedOnline = true;
           if (drainReport.errors.length === 0) {
             updateLastSyncTimestamp();
           }
-        } catch {
+        } catch (err: unknown) {
+          recordSyncStage(
+            'outbox_drain',
+            classifyDiagnosticOutcome(err),
+            Date.now() - drainStart,
+            extractSafeDiagnosticErrorCode(err),
+          );
           // Outbox mutation is already durably queued; keep drainedOnline = false so
           // mutationChainRef releases promptly and refresh surfaces the queued edit.
           drainedOnline = false;

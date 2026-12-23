@@ -125,6 +125,12 @@ import {
   writeLocalPushRegistrationState,
 } from './localRepository';
 import {
+  classifyDiagnosticOutcome,
+  clearSyncStageDiagnostics,
+  extractSafeDiagnosticErrorCode,
+  recordSyncStage,
+} from './syncDiagnostics';
+import {
   SyncEngineError,
   type AdminTripCreationRequest,
   type AdminTripRequestsListResult,
@@ -1013,7 +1019,19 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
   }): Promise<User> {
     const rt = getRuntime();
     if (typeof rt.auth.authStateReady === 'function') {
-      await rt.auth.authStateReady();
+      const authReadyStart = Date.now();
+      try {
+        await rt.auth.authStateReady();
+        recordSyncStage('auth_ready', 'ok', Date.now() - authReadyStart);
+      } catch (err: unknown) {
+        recordSyncStage(
+          'auth_ready',
+          classifyDiagnosticOutcome(err),
+          Date.now() - authReadyStart,
+          extractSafeDiagnosticErrorCode(err),
+        );
+        throw err;
+      }
     }
     if (rt.auth.currentUser) {
       if (!rt.auth.currentUser.isAnonymous) {
@@ -1748,6 +1766,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       userProfileCache = null;
       inFlightUserProfile = null;
       tripLedgerCache.clear();
+      clearSyncStageDiagnostics();
 
       const displayName = await readDisplayNameBestEffort(finalUser.uid);
       return {
@@ -3712,14 +3731,22 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       if (!rt) {
         return true;
       }
+      const recoverStart = Date.now();
       try {
         await withLocalTimeout(
           disableNetwork(rt.db).then(() => enableNetwork(rt.db)),
           NETWORK_RECOVERY_TIMEOUT_MS,
           'Firestore network recovery timed out',
         );
+        recordSyncStage('network_recover', 'ok', Date.now() - recoverStart);
         return true;
-      } catch {
+      } catch (err: unknown) {
+        recordSyncStage(
+          'network_recover',
+          classifyDiagnosticOutcome(err),
+          Date.now() - recoverStart,
+          extractSafeDiagnosticErrorCode(err),
+        );
         return false;
       }
     },
@@ -3830,6 +3857,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       userProfileCache = null;
       inFlightUserProfile = null;
       tripLedgerCache.clear();
+      clearSyncStageDiagnostics();
       await closeLocalRepositoryDb();
       return wipeAllLocalData({ firebaseProjectId: config.projectId });
     },

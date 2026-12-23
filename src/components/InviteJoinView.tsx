@@ -14,6 +14,7 @@ import {
   saveInviteGuestStep1TripId,
 } from '../sync/hashRouter';
 import { useSync, type CompleteAnonymousTransferOptions } from '../sync/SyncContext';
+import { formatSyncDiagnosticsSummary } from '../sync/syncDiagnostics';
 import { getSyncErrorDiagnosticCode, SyncEngineError, type PreviewInviteMember } from '../sync/types';
 import { AccountCompareDialog } from './AccountCompareDialog';
 import { WipeSessionConfirm } from './account/WipeSessionConfirm';
@@ -547,6 +548,7 @@ export function InviteJoinView({
 
   if (pendingInvite.phase === 'hydrate-failed') {
     const diagnosticCode = getSyncErrorDiagnosticCode(pendingInvite.hydrateError);
+    const stageSummary = formatSyncDiagnosticsSummary();
     return (
       <section data-testid="invite-hydrate-failed-card" className="max-w-2xl mx-auto">
         <Card padding="lg" className="space-y-3">
@@ -597,6 +599,14 @@ export function InviteJoinView({
             <p className="pt-1 font-mono break-all">
               {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
             </p>
+            {stageSummary && (
+              <p
+                data-testid="invite-hydrate-stage-diagnostics"
+                className="pt-1 font-mono break-all"
+              >
+                {stageSummary}
+              </p>
+            )}
           </details>
         </Card>
       </section>

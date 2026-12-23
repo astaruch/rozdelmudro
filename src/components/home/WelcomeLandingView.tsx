@@ -10,6 +10,7 @@ import type {
   DeniedDeepLinkState,
   PendingAnonymousTransferState,
 } from '../../sync/SyncContext';
+import { formatSyncDiagnosticsSummary } from '../../sync/syncDiagnostics';
 import type { SyncAccountStatus } from '../../sync/types';
 import { AccountCompareDialog } from '../AccountCompareDialog';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from '../auth/InlineAuthForm';
@@ -715,6 +716,7 @@ export function DegradedHomeView({
   const { locale } = useI18n();
   const obs = getOnboardingStrings(locale);
   const uxs = getUxLayerStrings(locale);
+  const stageSummary = formatSyncDiagnosticsSummary();
   const [retrying, setRetrying] = useState<boolean>(false);
   const retryInFlightRef = useRef<boolean>(false);
 
@@ -789,6 +791,20 @@ export function DegradedHomeView({
             </Button>
           )}
         </div>
+        <details
+          data-testid="degraded-home-diagnostic-details"
+          className="border-t border-[var(--rm-border)] pt-2 text-xs text-[var(--rm-muted)]"
+        >
+          <summary className="cursor-pointer min-h-[44px] py-2 inline-flex items-center font-medium text-[var(--rm-text)]">
+            {uxs.tripHydrationDiagnosticsSummary}
+          </summary>
+          <p
+            data-testid="degraded-home-stage-diagnostics"
+            className="pt-1 font-mono break-all"
+          >
+            {stageSummary || 'no-stages'}
+          </p>
+        </details>
       </Card>
 
       <DemoTripEntryCard onOpenDemoTrip={onOpenDemoTrip} />

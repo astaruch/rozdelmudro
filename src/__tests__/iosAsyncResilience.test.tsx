@@ -1,11 +1,18 @@
 import 'fake-indexeddb/auto';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DegradedHomeView } from '../components/home/WelcomeLandingView';
 import type { Expense, TripMember, TripSummary } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import { getOutboxMutationsForTrip, wipeAllLocalData } from '../storage';
 import { SyncProvider, useSync, type SyncContextValue } from '../sync/SyncContext';
+import {
+  clearSyncStageDiagnostics,
+  formatSyncDiagnosticsSummary,
+  getSyncStageDiagnostics,
+  recordSyncStage,
+} from '../sync/syncDiagnostics';
 import type { TripRepository, TripWorkspace } from '../sync/types';
 
 function makeTripFixture(tripId = 'trip_resilience'): {
@@ -596,5 +603,61 @@ describe('iOS async resilience (Group A)', () => {
     await waitFor(() => expect(syncCtx.bootPhase).toBe('degraded'));
     expect(syncCtx.lastSyncLabel).toBe('—');
     expect(window.localStorage.getItem('rm_last_sync_hhmm')).toBeNull();
+  });
+
+  it('bounds zero-PII stage diagnostics ring buffer, rejects free-text/email errorCodes, clears on wipe, and renders in DegradedHomeView', () => {
+    clearSyncStageDiagnostics();
+    for (let i = 0; i < 15; i += 1) {
+      recordSyncStage('trips_read', 'ok', i * 10);
+    }
+    const entries = getSyncStageDiagnostics();
+    expect(entries).toHaveLength(12);
+    expect(entries[0]?.durationMs).toBe(30);
+    expect(entries[11]?.durationMs).toBe(140);
+
+    // Zero-PII sanitization: emails, spaces, and free-text messages must be dropped
+    recordSyncStage('account_status', 'error', 25, 'user@example.com');
+    recordSyncStage('workspace_hydrate', 'timeout', 12000, 'NETWORK_ERROR');
+    recordSyncStage('pin_rpc', 'error', 500, 'secret message with spaces');
+    const latest = getSyncStageDiagnostics();
+    expect(latest[latest.length - 3]?.errorCode).toBeUndefined();
+    expect(latest[latest.length - 2]?.errorCode).toBe('NETWORK_ERROR');
+    expect(latest[latest.length - 1]?.errorCode).toBeUndefined();
+
+    const summary = formatSyncDiagnosticsSummary();
+    expect(summary).toContain('workspace_hydrate:timeout(12000ms,NETWORK_ERROR)');
+    expect(summary).not.toContain('user@example.com');
+    expect(summary).not.toContain('secret message');
+
+    render(
+      <I18nProvider initialLocale="sk">
+        <DegradedHomeView
+          headingRef={{ current: null }}
+          pasteInviteOpen={false}
+          pasteInviteValue=""
+          pasteInviteError={null}
+          isOpeningPastedInvite={false}
+          pasteInviteInputRef={{ current: null }}
+          pasteInviteToggleRef={{ current: null }}
+          onTogglePasteInvite={() => undefined}
+          onChangePasteInviteValue={() => undefined}
+          onSubmitPasteInvite={async (e) => {
+            e.preventDefault();
+          }}
+          onPasteInviteFromClipboard={async () => undefined}
+          onCancelPasteInvite={() => undefined}
+          onClearPasteInvite={() => undefined}
+          onRetryBoot={async () => undefined}
+          onOpenDemoTrip={() => undefined}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId('degraded-home-diagnostic-details')).toBeInTheDocument();
+    expect(screen.getByTestId('degraded-home-stage-diagnostics')).toHaveTextContent(
+      'workspace_hydrate:timeout(12000ms,NETWORK_ERROR)',
+    );
+
+    clearSyncStageDiagnostics();
+    expect(getSyncStageDiagnostics()).toHaveLength(0);
   });
 });
