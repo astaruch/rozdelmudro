@@ -385,9 +385,9 @@ erDiagram
 ## 7. Test Matrix, Autonomous Handover Ledger & Phased Execution
 
 ### 7.1 CI-Minutes-Optimized Testing (`Vitest` + `Playwright` + `axe-core` + Emulator)
-- **Parallelized Tier A PR Gate (~60–75s wall-clock via 2 parallel cached jobs: `unit-and-rules` + `e2e-tier-a`):**
-  - `Vitest` (AST math, `0`-decimal & Hamilton splits, QR/Revolut/TWINT/TSV sanitizers, Outbox coalescing) + `@firebase/rules-unit-testing` adversarial permission/tampering tests.
-  - 1 cached Playwright browser sweeping all 6 viewports (`344×882` Fold Cover, `884×1104` Fold Unfolded, `393×852` iPhone 15 Pro, `744×1133` iPad Mini, **`1920×1080` FullHD**, **`3840×2160` 4K UHD**) asserting `scrollWidth <= innerWidth`, Offline Outbox + Conflict Modal E2E, and `@axe-core/playwright` WCAG 2.2 AA scans.
+- **Parallelized Tier A PR Gate (3 parallel jobs: `unit-and-security` + `security-scanners` + `e2e-tier-a`):**
+  - `Vitest` (AST math, `0`-decimal & Hamilton splits, QR/Revolut/TWINT/TSV sanitizers, Outbox coalescing, Firestore rule evaluator) + PII/docs/version guards + Gitleaks & Trivy scans.
+  - Playwright Chromium headless shell (`--only-shell`) sweeping all 6 viewports (`344×882` Fold Cover, `884×1104` Fold Unfolded, `393×852` iPhone 15 Pro, `744×1133` iPad Mini, **`1920×1080` FullHD**, **`3840×2160` 4K UHD**) asserting `scrollWidth <= innerWidth`, Offline Outbox + Conflict Modal E2E, and `@axe-core/playwright` WCAG 2.2 AA scans.
 - **Tier B Full Cross-Engine Matrix (`Desktop Firefox` FullHD & 4K + `WebKit` + `Chromium`):** Runs **locally at every phase gate (`0` GitHub minutes)** and on `main` merges.
 
 ### 7.2 Context-Safe Handover Ledger (`docs/IMPLEMENTATION_STATUS.md`)

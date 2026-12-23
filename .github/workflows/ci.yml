@@ -113,20 +113,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Restore cached Playwright Chromium binary
-        id: playwright-cache-chromium
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Chromium system dependencies (cache hit)
-        if: steps.playwright-cache-chromium.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
-
-      - name: Install Chromium and system dependencies (cache miss)
-        if: steps.playwright-cache-chromium.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+      - name: Install Chromium headless shell and system dependencies
+        run: npx --no-install playwright install --with-deps --only-shell chromium
 
       - name: Build production PWA bundle under /rozdelmudro/ subpath
         run: npm run build
@@ -157,20 +145,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Restore cached Playwright Firefox and WebKit binaries
-        id: playwright-cache-ff-wk
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-ff-wk-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Firefox and WebKit system dependencies (cache hit)
-        if: steps.playwright-cache-ff-wk.outputs.cache-hit == 'true'
-        run: npx playwright install-deps firefox webkit
-
-      - name: Install Firefox and WebKit and system dependencies (cache miss)
-        if: steps.playwright-cache-ff-wk.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps firefox webkit
+      - name: Install Firefox and WebKit (Chromium already runs in e2e-tier-a)
+        run: npx --no-install playwright install --with-deps firefox webkit
 
       - name: Build production PWA bundle under /rozdelmudro/ subpath
         run: npm run build
