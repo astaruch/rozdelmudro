@@ -408,27 +408,39 @@ async function captureAllRawScreens(browser) {
     await paymentModal.waitFor({ state: 'visible' });
     await page.getByTestId('payment-qr-img').waitFor({ state: 'visible' });
 
-    // Gently compact modal vertical rhythm so PAY by square QR + Revolut + TWINT buttons all sit
-    // completely unclipped inside the 874px iPhone 18 Pro viewport
+    // Gently compact modal vertical rhythm so PAY by square QR, Revolut, and TWINT details
+    // (+41 number and payment note) sit cleanly visible above the sticky footer
     await page.addStyleTag({
       content: `
-        [data-testid="payment-modal"] > div { padding: 0.55rem 0.75rem !important; }
-        [data-testid="payment-modal"] .space-y-3\\.5 > :not(:last-child) { margin-bottom: 0.45rem !important; }
+        [data-testid="payment-modal"] > div { padding: 0.45rem 0.7rem !important; }
+        [data-testid="payment-modal"] .space-y-3\\.5 > :not(:last-child) { margin-bottom: 0.35rem !important; }
         [data-testid="payment-section-iban"], [data-testid="payment-section-revolut"], [data-testid="payment-section-twint"] {
-          padding: 0.5rem 0.6rem !important;
+          padding: 0.42rem 0.55rem !important;
         }
         [data-testid="payment-section-iban"] > :not(:last-child),
         [data-testid="payment-section-iban"] [role="tabpanel"] > :not(:last-child),
         [data-testid="payment-section-revolut"] > :not(:last-child),
         [data-testid="payment-section-twint"] > :not(:last-child) {
-          margin-bottom: 0.35rem !important;
+          margin-bottom: 0.25rem !important;
         }
-        [data-testid="payment-copy-iban"], [data-testid="payment-copy-amount"] {
-          padding-left: 0.55rem !important;
-          padding-right: 0.55rem !important;
-          min-height: 36px !important;
+        [data-testid="payment-section-iban"] dl,
+        [data-testid="payment-section-twint"] dl {
+          line-height: 1.25 !important;
         }
-        [data-testid="payment-qr-img"] { width: 100px !important; height: 100px !important; }
+        [data-testid="payment-copy-iban"],
+        [data-testid="payment-copy-amount"],
+        [data-testid="payment-copy-note"],
+        [data-testid="payment-twint-copy-phone"],
+        [data-testid="payment-twint-copy-amount"],
+        [data-testid="payment-twint-copy-note"],
+        [data-testid="payment-revolut-link"] {
+          padding-top: 0.25rem !important;
+          padding-bottom: 0.25rem !important;
+          padding-left: 0.5rem !important;
+          padding-right: 0.5rem !important;
+          min-height: 32px !important;
+        }
+        [data-testid="payment-qr-img"] { width: 84px !important; height: 84px !important; }
       `,
     });
 
