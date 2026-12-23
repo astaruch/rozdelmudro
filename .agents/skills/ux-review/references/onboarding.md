@@ -19,7 +19,7 @@ Companion checklist for `.agents/skills/ux-review/SKILL.md`. Apply whenever chan
    - Cold cloud boot shows a neutral skeleton + neutral header (`bootPhase === 'booting'`) with `PwaInstallBanner` and Update banner suppressed — never flash `W1` or `W2` before trips resolve.
    - Keep the current `W1` / `W1b` / `W2` view mounted in busy state during `authTransition` (never unmount `InlineAuthForm` mid-login).
    - Keep `adminCheckStatus` decoupled from `bootPhase`: slow or failed platform-admin checks must never trigger `Degraded Home` ("Couldn't load your trips") for healthy signed-in users.
-   - Post-wipe (`isWipedSession`) and revoked sessions (`authRevokedNoSession`) route to `W1` (or `W1b` when explicitly chosen) without auto-creating orphan anonymous accounts; on `W1`, `isNoSession` intentionally fails closed to Account-only defaults even if global `guestMode` was `ON` (avoiding silent anonymous creation post-wipe, while active invites preserve their confirmed snapshot across `D6-A` switches).
+   - Post-wipe (`isWipedSession`) and revoked sessions (`authRevokedNoSession`) route to `W1` (or `W1b` when explicitly chosen) without auto-creating orphan anonymous accounts; on `W1`, `isNoSession` without a confirmed snapshot falls back to the compiled flag defaults (`guestMode = true`, `allowUrlOverrides = false`, avoiding silent anonymous creation post-wipe), while active invites preserve their confirmed snapshot across `D6-A` switches.
 
 ---
 
