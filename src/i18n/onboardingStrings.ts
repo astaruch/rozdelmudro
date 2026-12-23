@@ -5,7 +5,7 @@
  * for Onboarding v2:
  * - Welcome Landing (`W1`), Guest Home (`W1b`), Signed-In Empty (`W2`), Degraded Home
  * - Cold denied-link notices, auth-revoked notice, tunneled header controls
- * - Invite Step 1 (`S1-B`), chat webview flow, 3-step iOS `nainštalujete` guide, post-join `iOS-1+` guard
+ * - Invite Step 1 (`S1-B`, 1-tap guest entry + compact 4-column `AccountCompareDialog`)
  * - Invite Step 1b (reload-safe merge consent with confirmed-trips gate)
  * - Invite Step 2 (`D6-A` account switch, `isClaimedByMe`, `M1` social proof, `C1` radio, `D2-A` `M2` list)
  *
