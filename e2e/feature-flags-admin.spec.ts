@@ -217,4 +217,48 @@ test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (S
     await expect(descInput).toBeVisible();
     await expect(descInput).toHaveValue('Večera D10 Draft');
   });
+
+  test('verifies #/?flag_snow=on behind-cards snowfall, one-time notice Turn off persistence, Profile switch, and reduced-motion override across engines (344px WCAG AA)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 344, height: 882 });
+    await page.addInitScript(() => {
+      window.localStorage.setItem('rm_locale', 'en');
+      // Dismiss PWA install guide so snow notice is deterministically visible across iOS WebKit & Chromium
+      window.localStorage.setItem('rm_pwa_install_dismissed', '1');
+    });
+
+    await page.goto('./#/?flag_snow=on');
+    await expect(page.getByTestId('christmas-snow-notice')).toBeVisible();
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toBeVisible();
+    // flag_snow MUST be stripped from the address bar immediately
+    await expect.poll(() => page.url()).not.toContain('flag_snow');
+    await assertNoOverflowAndTouchTargets(page, 'Christmas Snow Notice + Overlay (344x882 Light)');
+    await assertWcagAA(page, 'Christmas Snow Notice + Overlay (344x882 Light)');
+
+    // Clicking Turn off snow stops snow immediately, hides notice, and beats #/?flag_snow=on on reload
+    await page.getByTestId('snow-notice-turn-off-btn').click();
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toHaveCount(0);
+    await expect(page.getByTestId('christmas-snow-notice')).toHaveCount(0);
+
+    await page.goto('./#/?flag_snow=on');
+    await expect(page.getByTestId('header-account-btn')).toBeVisible();
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toHaveCount(0);
+    await expect(page.getByTestId('christmas-snow-notice')).toHaveCount(0);
+
+    // Open Profile -> Appearance & Language -> toggle Snowfall ON -> live reduced-motion disables it truthfully
+    await page.getByTestId('header-account-btn').click();
+    const snowSwitch = page.getByTestId('appearance-christmas-snow-switch');
+    await expect(snowSwitch).toBeVisible();
+    await expect(snowSwitch).toHaveAttribute('aria-checked', 'false');
+
+    await snowSwitch.click();
+    await expect(snowSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toBeVisible();
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toHaveCount(0);
+    await expect(snowSwitch).toBeDisabled();
+    await expect(snowSwitch).toHaveAttribute('aria-checked', 'false');
+  });
 });
