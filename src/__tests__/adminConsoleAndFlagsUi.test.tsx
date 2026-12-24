@@ -298,7 +298,7 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
               revision: 2,
               updatedAtIso: '2026-12-20T12:00:00.000Z',
               allowUrlOverrides: true,
-              flags: { guestMode: false },
+              flags: { guestMode: false, christmasSnow: false },
             },
           }
         : null,
@@ -417,7 +417,7 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
           revision: 3,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
       };
     });

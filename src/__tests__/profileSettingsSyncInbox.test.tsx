@@ -1364,7 +1364,7 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
                 revision: 1,
                 updatedAtIso: null,
                 allowUrlOverrides: true,
-                flags: { guestMode: true },
+                flags: { guestMode: true, christmasSnow: false },
               }}
             >
               <SyncProbe />

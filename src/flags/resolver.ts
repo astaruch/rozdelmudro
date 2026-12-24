@@ -300,9 +300,10 @@ export function resolveFeatureFlags(input: {
 
   const flags: FeatureFlagValues = { ...DEFAULT_FEATURE_FLAGS };
   const appliedOverrides: FeatureFlagOverrides = {};
-  const source: Record<FeatureFlagName, FeatureFlagResolutionSource> = {
-    guestMode: 'default',
-  };
+  const source = {} as Record<FeatureFlagName, FeatureFlagResolutionSource>;
+  for (const name of FEATURE_FLAG_NAMES) {
+    source[name] = 'default';
+  }
 
   for (const name of FEATURE_FLAG_NAMES) {
     const def = FEATURE_FLAG_REGISTRY[name];

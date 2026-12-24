@@ -179,7 +179,7 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
           revision: 1,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
         fromCache: false,
       })),

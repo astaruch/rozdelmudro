@@ -2211,7 +2211,7 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
     // Unverified email Platform Admin MUST be rejected by setFeatureFlags (live verified email/password gate)
     await expect(
       adminRepo.setFeatureFlags!({
-        flags: { guestMode: true },
+        flags: { guestMode: true, christmasSnow: false },
         allowUrlOverrides: true,
         expectedRevision: 0,
       }),
@@ -2223,12 +2223,12 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
     // Verify admin's email in Auth Emulator -> revision 0 -> 1 succeeds!
     await markEmailVerifiedInAuthEmulator(adminUid);
     const rev1 = await adminRepo.setFeatureFlags!({
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
       allowUrlOverrides: true,
       expectedRevision: 0,
     });
     expect(rev1.revision).toBe(1);
-    expect(rev1.flags.guestMode).toBe(true);
+    expect(rev1.flags).toEqual({ guestMode: true, christmasSnow: false });
     expect(rev1.allowUrlOverrides).toBe(true);
     expect(typeof rev1.updatedAtIso).toBe('string');
 
@@ -2257,7 +2257,7 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
     // Stale CAS expectedRevision: 0 when current is 1 -> FLAGS_REVISION_CONFLICT
     await expect(
       adminRepo.setFeatureFlags!({
-        flags: { guestMode: false },
+        flags: { guestMode: false, christmasSnow: false },
         allowUrlOverrides: true,
         expectedRevision: 0,
       }),
@@ -2265,12 +2265,12 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
 
     // Valid CAS expectedRevision: 1 -> revision 2 succeeds!
     const rev2 = await adminRepo.setFeatureFlags!({
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: true },
       allowUrlOverrides: true,
       expectedRevision: 1,
     });
     expect(rev2.revision).toBe(2);
-    expect(rev2.flags.guestMode).toBe(false);
+    expect(rev2.flags).toEqual({ guestMode: false, christmasSnow: true });
 
     // Sign out admin before switching to visitor on the shared default Firebase app instance
     await adminRepo.wipeAndSignOut();
@@ -2284,7 +2284,7 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
       expect(anonStatus.isAnonymous).toBe(true);
       await expect(
         visitorRepo.setFeatureFlags!({
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
           allowUrlOverrides: false,
           expectedRevision: 2,
         }),
@@ -2294,7 +2294,7 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
       const readByVisitor = await visitorRepo.getFeatureFlags!();
       expect(readByVisitor).not.toBeNull();
       expect(readByVisitor?.config.revision).toBe(2);
-      expect(readByVisitor?.config.flags.guestMode).toBe(false);
+      expect(readByVisitor?.config.flags).toEqual({ guestMode: false, christmasSnow: true });
 
       // Even a verified email/password non-admin MUST be rejected by _secrets/platformAdmin check
       await visitorRepo.linkEmailAccount('user@example.com', 'visitor-bezpecne-heslo-14', {
@@ -2303,7 +2303,7 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
       await markEmailVerifiedInAuthEmulator(visitorRepo.getCurrentUid());
       await expect(
         visitorRepo.setFeatureFlags!({
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
           allowUrlOverrides: false,
           expectedRevision: 2,
         }),

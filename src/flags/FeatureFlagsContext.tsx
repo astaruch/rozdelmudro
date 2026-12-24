@@ -521,6 +521,29 @@ export function FeatureFlagsProvider({
     };
   }, [refreshFlags]);
 
+  // Guarded `visibilitychange` TTL refresh so long-lived open PWAs pick up remote flag flips
+  // (e.g. turning seasonal christmasSnow OFF) once the 60-minute SWR cache expires.
+  // Strictly decoupled from ForegroundRefreshCoordinator and silent when cache is fresh.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+      return;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const guard = getSessionGuardRef.current();
+      if (guard.isNoSessionNow()) return;
+      const repo = repositoryRef.current;
+      if (!repo || typeof repo.getFeatureFlags !== 'function') return;
+      const hasUid = Boolean(lastAuthUidRef.current || repo.getCurrentUid?.());
+      if (!hasUid && repo.mode !== 'local') return;
+      void refreshFlags({ force: false });
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshFlags]);
+
   // Clear in-memory remote snapshot and overrides on non-invite Shared-PC wipe
   useEffect(() => {
     const noSession = isNoSessionProp ?? getSessionGuardRef.current().isNoSessionNow();

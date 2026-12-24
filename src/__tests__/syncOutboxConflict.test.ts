@@ -1853,29 +1853,30 @@ describe('Phase 2 — URL Secret Stripping, Local Sync Repository, PIN Lockout, 
     expect(initial?.config).toMatchObject({
       revision: 0,
       allowUrlOverrides: true,
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
     });
 
     await expect(
       nonAdminRepo.setFeatureFlags!({
         expectedRevision: 0,
         allowUrlOverrides: true,
-        flags: { guestMode: false },
+        flags: { guestMode: false, christmasSnow: false },
       }),
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 
     const saved = await adminRepo.setFeatureFlags!({
       expectedRevision: 0,
       allowUrlOverrides: false,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: true },
     });
     expect(saved.revision).toBe(1);
+    expect(saved.flags).toEqual({ guestMode: false, christmasSnow: true });
 
     await expect(
       adminRepo.setFeatureFlags!({
         expectedRevision: 0,
         allowUrlOverrides: true,
-        flags: { guestMode: true },
+        flags: { guestMode: true, christmasSnow: false },
       }),
     ).rejects.toMatchObject({ code: 'FLAGS_REVISION_CONFLICT' });
 
@@ -1884,7 +1885,7 @@ describe('Phase 2 — URL Secret Stripping, Local Sync Repository, PIN Lockout, 
     window.localStorage.clear();
     const afterPreserve = await adminRepo.getFeatureFlags!();
     expect(afterPreserve?.config.revision).toBe(1);
-    expect(afterPreserve?.config.flags.guestMode).toBe(false);
+    expect(afterPreserve?.config.flags).toEqual({ guestMode: false, christmasSnow: true });
 
     // Default close clears memoryLocalFeatureFlags cleanly
     await closeLocalRepositoryDb();

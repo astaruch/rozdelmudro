@@ -783,7 +783,7 @@ describe('firebaseRepository auth resilience', () => {
         revision: 3,
         updatedAtIso: '2026-12-20T10:00:00.000Z',
         allowUrlOverrides: false,
-        flags: { guestMode: true },
+        flags: { guestMode: true, christmasSnow: false },
       },
     });
 
@@ -795,7 +795,7 @@ describe('firebaseRepository auth resilience', () => {
       repo.setFeatureFlags!({
         expectedRevision: 3,
         allowUrlOverrides: true,
-        flags: { guestMode: false },
+        flags: { guestMode: false, christmasSnow: false },
       }),
     ).rejects.toMatchObject({ code: 'AUTH_ERROR' });
     expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);

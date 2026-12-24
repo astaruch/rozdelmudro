@@ -170,6 +170,7 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
             expectedRevision: seededConfig.revision,
             allowUrlOverrides: draftAllowUrlOverrides,
             flags: {
+              ...seededConfig.flags,
               guestMode: draftGuestMode,
             },
           }),
