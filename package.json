@@ -1,6 +1,6 @@
 {
   "name": "rozdel-mudro",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
   "description": "RozdelMúdro v3 — Privacy-first, offline-capable expense splitter PWA for friend groups and trips.",
