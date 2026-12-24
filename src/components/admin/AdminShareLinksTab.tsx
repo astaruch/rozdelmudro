@@ -45,7 +45,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
       return {
         valid: true,
         empty: false,
-        url: buildSiteVariantUrl(guestOverride, loc),
+        url: buildSiteVariantUrl({ guestMode: guestOverride }, loc),
       };
     }
     const trimmed = pastedInvite.trim();
@@ -59,7 +59,9 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     return {
       valid: true,
       empty: false,
-      url: buildInviteUrl(parsed.tripId, parsed.inviteSecret, loc, { guestOverride }),
+      url: buildInviteUrl(parsed.tripId, parsed.inviteSecret, loc, {
+        flagOverrides: { guestMode: guestOverride },
+      }),
     };
   }, [linkKind, pastedInvite, variant]);
 

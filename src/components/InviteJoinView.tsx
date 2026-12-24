@@ -257,12 +257,8 @@ export function InviteJoinView({
   const currentInviteHasAccountResolveError = Boolean(pendingInvite?.accountResolveError);
   const currentInviteHasPreviewRefreshError = Boolean(pendingInvite?.previewRefreshError);
   const currentInvitePreview = pendingInvite?.preview ?? null;
-  const { flags: featureFlags, isColdFlagsPending } = useFeatureFlags();
+  const { flags: featureFlags, allowUrlOverrides, isColdFlagsPending } = useFeatureFlags();
   const guestModeEnabled = featureFlags.guestMode;
-  const inviteGuestOverrideOpts =
-    typeof pendingInvite?.guestOverride === 'boolean'
-      ? { guestOverride: pendingInvite.guestOverride }
-      : undefined;
 
   const isWaitingForAccountResolution = Boolean(
     pendingInvite &&
@@ -740,15 +736,11 @@ export function InviteJoinView({
                     setRetryingPreview(true);
                     pendingGuestContinueTripIdRef.current = revokedTripId;
                     void openInviteFromLink(
-                      buildInviteUrl(
-                        revokedTripId,
-                        revokedInviteSecret,
-                        undefined,
-                        inviteGuestOverrideOpts,
-                      ),
+                      buildInviteUrl(revokedTripId, revokedInviteSecret),
                       {
                         allowAnonymousCreationAfterRevocation: true,
                         guestModeEnabled,
+                        allowUrlOverrides,
                       },
                     ).finally(() => {
                       retryPreviewInFlightRef.current = false;
@@ -811,13 +803,8 @@ export function InviteJoinView({
                 retryPreviewInFlightRef.current = true;
                 setRetryingPreview(true);
                 void openInviteFromLink(
-                  buildInviteUrl(
-                    pendingInvite.tripId,
-                    pendingInvite.inviteSecret,
-                    undefined,
-                    inviteGuestOverrideOpts,
-                  ),
-                  { guestModeEnabled },
+                  buildInviteUrl(pendingInvite.tripId, pendingInvite.inviteSecret),
+                  { guestModeEnabled, allowUrlOverrides },
                 ).finally(() => {
                   retryPreviewInFlightRef.current = false;
                   setRetryingPreview(false);

@@ -15,9 +15,8 @@
  */
 import { isForbiddenObjectKey } from '../domain/math';
 import {
-  FEATURE_FLAG_REGISTRY,
   extractFeatureFlagUrlOverrides,
-  formatFlagOverrideValue,
+  formatFlagOverridesQuery,
   stripFlagParamsFromSearchParams,
   writeSessionFlagOverrides,
   type FeatureFlagOverrides,
@@ -33,7 +32,7 @@ const SAFE_SECRET_REGEX = /^[A-Za-z0-9._~-]{6,256}$/;
 
 export type ParsedHashRoute =
   | { kind: 'home' }
-  | { kind: 'invite'; tripId: string; inviteSecret: string; guestOverride?: boolean }
+  | { kind: 'invite'; tripId: string; inviteSecret: string }
   | { kind: 'trip'; tripId: string }
   | { kind: 'expense'; tripId: string; expenseId: string };
 
@@ -45,7 +44,6 @@ export interface PendingExpenseDeepLink {
 export interface PendingInviteSession {
   tripId: string;
   inviteSecret: string;
-  guestOverride?: boolean;
 }
 
 export function isValidRouteEntityId(id: string | undefined | null): id is string {
@@ -110,10 +108,6 @@ export function parseHashAndSearch(hash: string, search = ''): {
   const hadFlagParamsInUrl =
     extractedFlags.hadFlagParamsInUrl || searchCheck.hadFlagParams || hashCheck.hadFlagParams;
   const candidateSecret = (hashCheck.extractedSecret ?? searchCheck.extractedSecret)?.trim() ?? null;
-  const guestOverrideProp =
-    typeof extractedFlags.overrides.guestMode === 'boolean'
-      ? { guestOverride: extractedFlags.overrides.guestMode }
-      : {};
 
   const sanitizedSearch = searchCheck.remainingQuery ? `?${searchCheck.remainingQuery}` : '';
   const hashQuerySuffix = hashCheck.remainingQuery ? `?${hashCheck.remainingQuery}` : '';
@@ -139,7 +133,7 @@ export function parseHashAndSearch(hash: string, search = ''): {
       if (isValidSecretToken(candidateSecret)) {
         // Persist deep-link expense intent while stripping ?k= secret from the URL bar
         return {
-          route: { kind: 'invite', tripId, inviteSecret: candidateSecret, ...guestOverrideProp },
+          route: { kind: 'invite', tripId, inviteSecret: candidateSecret },
           pendingExpenseId: expenseId,
           hadSecretInUrl: true,
           hadFlagParamsInUrl,
@@ -162,7 +156,7 @@ export function parseHashAndSearch(hash: string, search = ''): {
       const cleanTripHash = `#/t/${encodeURIComponent(tripId)}${hashQuerySuffix}`;
       if (isValidSecretToken(candidateSecret)) {
         return {
-          route: { kind: 'invite', tripId, inviteSecret: candidateSecret, ...guestOverrideProp },
+          route: { kind: 'invite', tripId, inviteSecret: candidateSecret },
           hadSecretInUrl: true,
           hadFlagParamsInUrl,
           flagOverrides: extractedFlags.overrides,
@@ -211,7 +205,6 @@ export function consumeLocationRoute(win: Window = window): ParsedHashRoute {
       parsed.route.tripId,
       parsed.route.inviteSecret,
       win.sessionStorage,
-      parsed.route.guestOverride,
     );
     if (parsed.pendingExpenseId) {
       savePendingExpenseDeepLink(
@@ -235,15 +228,15 @@ export function consumeLocationRoute(win: Window = window): ParsedHashRoute {
 }
 
 /**
- * Persists an unjoined `{ tripId, inviteSecret, guestOverride? }` in tab-scoped `sessionStorage` after
+ * Persists an unjoined `{ tripId, inviteSecret }` in tab-scoped `sessionStorage` after
  * stripping `?k=` from `window.location`, so `F5` refreshes and React `<StrictMode>`
  * double-mounts keep the Group Invitation screen alive until joined, cancelled, or wiped.
+ * Feature flag overrides live solely in `rm_flag_url_overrides_v1` (single source of truth).
  */
 export function savePendingInviteSession(
   tripId: string,
   inviteSecret: string,
   storage: Storage | undefined = typeof window !== 'undefined' ? window.sessionStorage : undefined,
-  guestOverride?: boolean,
 ): void {
   if (!storage || !isValidRouteEntityId(tripId) || !isValidSecretToken(inviteSecret)) {
     return;
@@ -252,7 +245,6 @@ export function savePendingInviteSession(
     const payload: PendingInviteSession = {
       tripId,
       inviteSecret: inviteSecret.trim(),
-      ...(typeof guestOverride === 'boolean' ? { guestOverride } : {}),
     };
     storage.setItem(PENDING_INVITE_SESSION_KEY, JSON.stringify(payload));
   } catch {
@@ -274,7 +266,6 @@ export function readPendingInviteSession(
     const parsed = JSON.parse(raw) as {
       tripId?: unknown;
       inviteSecret?: unknown;
-      guestOverride?: unknown;
     };
     if (
       typeof parsed.tripId === 'string' &&
@@ -288,9 +279,6 @@ export function readPendingInviteSession(
       return {
         tripId: parsed.tripId,
         inviteSecret: parsed.inviteSecret.trim(),
-        ...(typeof parsed.guestOverride === 'boolean'
-          ? { guestOverride: parsed.guestOverride }
-          : {}),
       };
     }
   } catch {
@@ -388,8 +376,14 @@ export function consumePendingExpenseDeepLink(
   return found.expenseId;
 }
 
+export interface BuildInviteUrlOptions {
+  flagOverrides?: FeatureFlagOverrides;
+  expenseId?: string;
+}
+
 /**
- * Builds a full shareable Invite Link (`<origin><pathname>#/t/<tripId>?k=<inviteSecret>[&flag_guest=on|off]`).
+ * Builds a full shareable Invite Link
+ * (`<origin><pathname>#/t/<tripId>[/e/<expenseId>]?k=<inviteSecret>[&flag_...=on|off]`).
  */
 export function buildInviteUrl(
   tripId: string,
@@ -397,15 +391,16 @@ export function buildInviteUrl(
   loc: Pick<Location, 'origin' | 'pathname'> | undefined = typeof window !== 'undefined'
     ? window.location
     : undefined,
-  options?: { guestOverride?: boolean },
+  options?: BuildInviteUrlOptions,
 ): string {
   const origin = loc?.origin && loc.origin !== 'null' ? loc.origin : 'https://astaruch.github.io';
   const pathname = loc?.pathname || '/';
-  const flagSuffix =
-    typeof options?.guestOverride === 'boolean'
-      ? `&${FEATURE_FLAG_REGISTRY.guestMode.urlKey}=${formatFlagOverrideValue(options.guestOverride)}`
-      : '';
-  return `${origin}${pathname}#/t/${encodeURIComponent(tripId)}?k=${encodeURIComponent(inviteSecret)}${flagSuffix}`;
+  const expenseSuffix = isValidRouteEntityId(options?.expenseId)
+    ? `/e/${encodeURIComponent(options.expenseId)}`
+    : '';
+  const flagQuery = formatFlagOverridesQuery(options?.flagOverrides);
+  const flagSuffix = flagQuery ? `&${flagQuery}` : '';
+  return `${origin}${pathname}#/t/${encodeURIComponent(tripId)}${expenseSuffix}?k=${encodeURIComponent(inviteSecret)}${flagSuffix}`;
 }
 
 /**
@@ -511,16 +506,51 @@ export function clearConsumedAccountHashGuard(): void {
   accountHashEchoCleanupScheduled = false;
 }
 
+const KNOWN_APP_BASE_PATHS = ['/rozdelmudro/', '/financesplit/'] as const;
+export type KnownAppBasePath = (typeof KNOWN_APP_BASE_PATHS)[number];
+
+/**
+ * Extracts a known RozdelMúdro / FinanceSplit base pathname (`/rozdelmudro/` or `/financesplit/`)
+ * from a pasted full invite URL so Admin → Links can preserve the original brand base path.
+ */
+export function extractKnownBrandBasePath(rawInput: string): KnownAppBasePath | null {
+  if (typeof rawInput !== 'string') return null;
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed.length > 4096) return null;
+  const stripTrailingPunct = (token: string): string => token.replace(/[.,;:!?)\]}>'"]+$/u, '');
+  const urlMatches = trimmed.match(/https?:\/\/[^\s<>"']+/gi);
+  if (!urlMatches) return null;
+  for (const rawMatch of urlMatches) {
+    const candidate = stripTrailingPunct(rawMatch);
+    try {
+      const parsedUrl = new URL(candidate);
+      const parsed = parseHashAndSearch(parsedUrl.hash, parsedUrl.search);
+      if (parsed.route.kind !== 'invite') continue;
+      const normalizedPath = parsedUrl.pathname.endsWith('/')
+        ? parsedUrl.pathname
+        : `${parsedUrl.pathname}/`;
+      for (const known of KNOWN_APP_BASE_PATHS) {
+        if (normalizedPath === known) {
+          return known;
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 /**
  * Pure in-memory parser for user-pasted invite links or chat messages (e.g. on iOS/iPadOS
  * standalone Home Screen PWAs where Safari storage is isolated and there is no URL bar).
- * Extracts `{ tripId, inviteSecret, pendingExpenseId }` without ever placing `?k=` into `window.location`.
+ * Extracts `{ tripId, inviteSecret, pendingExpenseId?, flagOverrides? }` without ever placing `?k=` into `window.location`.
  */
 export function parsePastedInviteInput(rawInput: string): {
   tripId: string;
   inviteSecret: string;
   pendingExpenseId?: string;
-  guestOverride?: boolean;
+  flagOverrides?: FeatureFlagOverrides;
 } | null {
   if (typeof rawInput !== 'string') return null;
   const trimmed = rawInput.trim();
@@ -566,13 +596,12 @@ export function parsePastedInviteInput(rawInput: string): {
 
     const parsed = parseHashAndSearch(hash, search);
     if (parsed.route.kind === 'invite') {
+      const hasFlagOverrides = Object.keys(parsed.flagOverrides).length > 0;
       return {
         tripId: parsed.route.tripId,
         inviteSecret: parsed.route.inviteSecret,
         ...(parsed.pendingExpenseId ? { pendingExpenseId: parsed.pendingExpenseId } : {}),
-        ...(typeof parsed.route.guestOverride === 'boolean'
-          ? { guestOverride: parsed.route.guestOverride }
-          : {}),
+        ...(hasFlagOverrides ? { flagOverrides: parsed.flagOverrides } : {}),
       };
     }
   }

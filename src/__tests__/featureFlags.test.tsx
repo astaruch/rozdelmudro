@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +9,7 @@ import {
   buildSiteVariantUrl,
   clearSessionFlagOverrides,
   extractFeatureFlagUrlOverrides,
+  formatFlagOverridesQuery,
   getFeatureFlagsCacheKey,
   getFlagUrlOverridesKey,
   getLocalFeatureFlagsKey,
@@ -24,16 +26,21 @@ import {
   type FeatureFlagsSessionGuard,
   type RemoteFeatureFlagsConfig,
 } from '../flags';
+import { I18nProvider } from '../i18n/I18nContext';
+import { wipeAllLocalData } from '../storage';
 import {
   buildInviteUrl,
   clearConsumedAccountHashGuard,
   consumeAccountHashRoute,
   consumeLocationRoute,
+  extractKnownBrandBasePath,
   parseHashAndSearch,
   parsePastedInviteInput,
   readPendingInviteSession,
   savePendingInviteSession,
 } from '../sync/hashRouter';
+import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
+import { SyncProvider, useSync } from '../sync/SyncContext';
 import { buildCleanProbeUrl } from '../pwa/appUpdateManager';
 
 function FlagProbe(): React.ReactElement {
@@ -151,9 +158,19 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       overrides: {},
       hadFlagParamsInUrl: true,
     });
-    expect(buildSiteVariantUrl(true, { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' })).toBe(
-      'https://astaruch.github.io/rozdelmudro/#/?flag_guest=on',
+    expect(formatFlagOverridesQuery({})).toBe('');
+    expect(formatFlagOverridesQuery({ christmasSnow: true, guestMode: false })).toBe(
+      'flag_guest=off&flag_snow=on',
     );
+    expect(
+      buildSiteVariantUrl({}, { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' }),
+    ).toBe('https://astaruch.github.io/rozdelmudro/#/');
+    expect(
+      buildSiteVariantUrl(
+        { christmasSnow: true, guestMode: true },
+        { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      ),
+    ).toBe('https://astaruch.github.io/rozdelmudro/#/?flag_guest=on&flag_snow=on');
   });
 
   it('resolves URL overrides strictly when allowUrlOverrides is true and fails closed in isNoSession', () => {
@@ -235,22 +252,27 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
     expect(route2).toEqual({ kind: 'home' });
     expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: true });
 
-    // Invite link with ?k= + flag_guest=off + lang=cs
-    window.history.replaceState(null, '', '/#/t/tatry-2026?k=secretToken99&flag_guest=off&lang=cs');
+    // Invite link with ?k= + flag_guest=off + flag_snow=on + lang=cs
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/tatry-2026?k=secretToken99&flag_guest=off&flag_snow=on&lang=cs',
+    );
     const inviteRoute = consumeLocationRoute(window);
     expect(inviteRoute).toEqual({
       kind: 'invite',
       tripId: 'tatry-2026',
       inviteSecret: 'secretToken99',
-      guestOverride: false,
     });
     expect(window.location.hash).toBe('#/t/tatry-2026?lang=cs');
     expect(readPendingInviteSession('tatry-2026', window.sessionStorage)).toEqual({
       tripId: 'tatry-2026',
       inviteSecret: 'secretToken99',
-      guestOverride: false,
     });
-    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: false });
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({
+      guestMode: false,
+      christmasSnow: true,
+    });
   });
 
   it('tolerates and strips flag_* query params on #/account in consumeAccountHashRoute', () => {
@@ -261,35 +283,56 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
     expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: true });
   });
 
-  it('preserves guestOverride across buildInviteUrl, PendingInviteSession, parsePastedInviteInput, and strips flag_* in buildCleanProbeUrl', () => {
-    const builtOn = buildInviteUrl(
+  it('preserves multi-flag overrides across buildInviteUrl, parsePastedInviteInput, extractKnownBrandBasePath, and strips flag_* in buildCleanProbeUrl', () => {
+    const builtMulti = buildInviteUrl(
       'trip_1',
       'sec_123456',
-      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
-      { guestOverride: true },
+      { origin: 'https://astaruch.github.io', pathname: '/financesplit/' },
+      {
+        expenseId: 'exp_42',
+        flagOverrides: { christmasSnow: true, guestMode: false },
+      },
     );
-    expect(builtOn).toBe('https://astaruch.github.io/rozdelmudro/#/t/trip_1?k=sec_123456&flag_guest=on');
+    expect(builtMulti).toBe(
+      'https://astaruch.github.io/financesplit/#/t/trip_1/e/exp_42?k=sec_123456&flag_guest=off&flag_snow=on',
+    );
 
     const builtPlain = buildInviteUrl(
       'trip_1',
       'sec_123456',
       { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      { flagOverrides: {} },
     );
     expect(builtPlain).toBe('https://astaruch.github.io/rozdelmudro/#/t/trip_1?k=sec_123456');
 
-    expect(parsePastedInviteInput(`Ahoj, pridaj sa sem: ${builtOn}.`)).toEqual({
+    expect(parsePastedInviteInput(`Ahoj, pridaj sa sem: ${builtMulti}.`)).toEqual({
       tripId: 'trip_1',
       inviteSecret: 'sec_123456',
-      guestOverride: true,
+      pendingExpenseId: 'exp_42',
+      flagOverrides: { guestMode: false, christmasSnow: true },
+    });
+    expect(parsePastedInviteInput(`Plain: ${builtPlain}`)).toEqual({
+      tripId: 'trip_1',
+      inviteSecret: 'sec_123456',
+    });
+    expect(
+      extractKnownBrandBasePath(
+        `Check https://example.com/photos and ${builtMulti}`,
+      ),
+    ).toBe('/financesplit/');
+    expect(extractKnownBrandBasePath(builtPlain)).toBe('/rozdelmudro/');
+    expect(extractKnownBrandBasePath('#/t/trip_1?k=sec_123456')).toBeNull();
+
+    savePendingInviteSession('trip_1', 'sec_123456', window.sessionStorage);
+    expect(readPendingInviteSession('trip_1', window.sessionStorage)).toEqual({
+      tripId: 'trip_1',
+      inviteSecret: 'sec_123456',
     });
 
-    savePendingInviteSession('trip_1', 'sec_123456', window.sessionStorage, true);
-    expect(readPendingInviteSession('trip_1', window.sessionStorage)?.guestOverride).toBe(true);
-
-    // Malformed non-boolean guestOverride in sessionStorage is ignored
+    // Legacy v1.3.0 sessionStorage payload with extra guestOverride field still parses cleanly
     window.sessionStorage.setItem(
       'rm_pending_invite_v1',
-      JSON.stringify({ tripId: 'trip_1', inviteSecret: 'sec_123456', guestOverride: 'yes' }),
+      JSON.stringify({ tripId: 'trip_1', inviteSecret: 'sec_123456', guestOverride: true }),
     );
     expect(readPendingInviteSession('trip_1', window.sessionStorage)).toEqual({
       tripId: 'trip_1',
@@ -934,5 +977,178 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
     });
     expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+  });
+
+  it('propagates multi-flag overrides through pasted invites, preserves them across D6-A account switch, clears on plain wipe, and respects flag_guest=off on paste', async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+
+    const repo = createLocalRepository({ uidOverride: 'uid_paste_test' });
+    const created = await repo.createTrip({
+      name: 'Alpy 2026',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Michal',
+      initialMemberNames: ['Zuzka'],
+    });
+    const inviteUrl = buildInviteUrl(
+      created.trip.id,
+      created.inviteSecret,
+      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      { flagOverrides: { guestMode: false, christmasSnow: true } },
+    );
+    const previewSpy = vi.spyOn(repo, 'previewInvite');
+
+    let latestSync: ReturnType<typeof useSync> | null = null;
+    function SyncAndFlagsHarness(): React.ReactElement {
+      const sync = useSync();
+      latestSync = sync;
+      return (
+        <FeatureFlagsProvider
+          repository={sync.repository}
+          getSessionGuard={sync.getSessionGuard}
+          authSubEpoch={sync.authSubEpoch}
+          isNoSession={sync.isNoSession}
+          hasActivePendingInvite={Boolean(sync.pendingInvite)}
+        >
+          <FlagProbe />
+          <span data-testid="pending-trip">{sync.pendingInvite?.tripId ?? 'none'}</span>
+        </FeatureFlagsProvider>
+      );
+    }
+
+    const { unmount } = render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={repo}>
+          <SyncAndFlagsHarness />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(latestSync?.bootPhase).toBe('ready');
+    });
+
+    // Enter Guest Home first, then paste a link with flag_guest=off&flag_snow=on (B3 check!)
+    await act(async () => {
+      latestSync!.enterGuestHome();
+      const ok = await latestSync!.openInviteFromLink(inviteUrl, {
+        guestModeEnabled: true,
+        allowUrlOverrides: true,
+      });
+      expect(ok).toBe(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-trip').textContent).toBe(created.trip.id);
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+
+    // URL bar has zero ?k= or flag_* params, and previewInvite was NOT passed allowAnonymousCreationAfterRevocation
+    expect(window.location.hash).toBe(`#/t/${created.trip.id}`);
+    expect(window.location.search).toBe('');
+    expect(previewSpy).toHaveBeenCalledWith(created.trip.id, created.inviteSecret);
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({
+      guestMode: false,
+      christmasSnow: true,
+    });
+
+    // D6-A account switch preserving active invite MUST preserve all overrides across storage & memory
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut({ preserveActiveInvite: true });
+    });
+
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({
+      guestMode: false,
+      christmasSnow: true,
+    });
+    expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+    expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+
+    // Plain wipe clears all overrides from both sessionStorage and React memory
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut();
+    });
+
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({});
+    await waitFor(() => {
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('false');
+    });
+
+    unmount();
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+  });
+
+  it('reconciles React memory overrides to empty on D6-A switch when preserved invite has no overrides and lets newer URL override beat stale session', async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+
+    // Seed a legacy pending invite + initial override, then navigate with a newer conflicting override
+    savePendingInviteSession('trip_override_check', 'secret_abc123', window.sessionStorage);
+    writeSessionFlagOverrides({ guestMode: true }, window.sessionStorage);
+    window.history.replaceState(null, '', '/#/t/trip_override_check?flag_guest=off');
+    consumeLocationRoute(window);
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({ guestMode: false });
+
+    const repo = createLocalRepository({ uidOverride: 'uid_d6a_empty_check' });
+    const created = await repo.createTrip({
+      name: 'Tatry 2026',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Michal',
+      initialMemberNames: ['Jana'],
+    });
+    clearSessionFlagOverrides(window.sessionStorage);
+
+    let latestSync: ReturnType<typeof useSync> | null = null;
+    function SyncAndFlagsHarness(): React.ReactElement {
+      const sync = useSync();
+      latestSync = sync;
+      return (
+        <FeatureFlagsProvider
+          repository={sync.repository}
+          getSessionGuard={sync.getSessionGuard}
+          authSubEpoch={sync.authSubEpoch}
+          isNoSession={sync.isNoSession}
+          hasActivePendingInvite={Boolean(sync.pendingInvite)}
+        >
+          <FlagProbe />
+        </FeatureFlagsProvider>
+      );
+    }
+
+    const { unmount } = render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={repo}>
+          <SyncAndFlagsHarness />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(latestSync?.bootPhase).toBe('ready');
+    });
+
+    const plainInvite = buildInviteUrl(created.trip.id, created.inviteSecret, {
+      origin: 'https://astaruch.github.io',
+      pathname: '/rozdelmudro/',
+    });
+    await act(async () => {
+      await latestSync!.openInviteFromLink(plainInvite, {
+        guestModeEnabled: true,
+        allowUrlOverrides: true,
+      });
+    });
+
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut({ preserveActiveInvite: true });
+    });
+    expect(readSessionFlagOverrides(window.sessionStorage)).toEqual({});
+    expect(screen.getByTestId('christmas-snow').textContent).toBe('false');
+
+    unmount();
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
   });
 });

@@ -974,7 +974,7 @@ function AppShellContent() {
   const hasAnyTripOrRequestOrAdmin =
     visibleTrips.length > 0 || myTripRequests.length > 0 || account.isPlatformAdmin === true;
 
-  const { flags: featureFlags, isColdFlagsPending } = useFeatureFlags();
+  const { flags: featureFlags, allowUrlOverrides, isColdFlagsPending } = useFeatureFlags();
   const isGuestHomeLatched = lastPreAuthEntryScreenRef.current === 'guest-home';
 
   const activeScreenKind: ActiveScreenKind = resolveActiveScreenKind({
@@ -1464,6 +1464,7 @@ function AppShellContent() {
     try {
       const ok = await openInviteFromLink(pasteInviteValue, {
         guestModeEnabled: featureFlags.guestMode,
+        allowUrlOverrides,
       });
       if (!ok) {
         setPasteInviteError(pws.pasteInviteInvalidError);
