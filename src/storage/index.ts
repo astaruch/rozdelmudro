@@ -66,16 +66,49 @@ export {
   type CacheFxRateInput,
 } from './fxCache';
 
-const FALLBACK_FIREBASE_INDEXEDDB_NAMES = [
-  'rozdelmudro_local_store',
-  INBOX_DB_NAME,
+/**
+ * Firebase Web SDK IndexedDB databases whose module-level or persistence-level connections
+ * remain open inside the current tab even after `signOut()`, `terminate()`, and `deleteApp()`
+ * (no `versionchange` close handler). Calling `deleteDB()` on them from the same tab always
+ * self-blocks and queues a pending delete that destroys the next user's session on page reload.
+ *
+ * Instead, `wipeAllLocalData()` opens each existing DB cooperatively (aborting `oldVersion === 0`
+ * so missing DBs are never created as broken 0-store v1 DBs) and clears all object stores via a
+ * `readwrite` transaction.
+ *
+ * - Required (fail-closed verified empty/absent): auth session & installation credentials.
+ * - Best-effort (cleared, not fail-closed on rewrite): non-PII SDK heartbeats & browser App Check cache.
+ */
+export const COOPERATIVE_CLEAR_REQUIRED_FIREBASE_DB_NAMES = [
   'firebaseLocalStorageDb',
-  'firebase-heartbeat-database',
   'firebase-installations-database',
+] as const;
+
+export const COOPERATIVE_CLEAR_BEST_EFFORT_FIREBASE_DB_NAMES = [
+  'firebase-heartbeat-database',
   'firebase-app-check-database',
+] as const;
+
+const COOPERATIVE_CLEAR_FIREBASE_DB_NAME_SET = new Set<string>([
+  ...COOPERATIVE_CLEAR_REQUIRED_FIREBASE_DB_NAMES,
+  ...COOPERATIVE_CLEAR_BEST_EFFORT_FIREBASE_DB_NAMES,
+]);
+
+const FALLBACK_DELETABLE_INDEXEDDB_NAMES = [
+  'rozdelmudro_local_store',
   'firebase-messaging-database',
   'fcm_token_details_db',
   'fcm_vapid_details_db',
+] as const;
+
+const FIRESTORE_WEB_STORAGE_PREFIXES = [
+  'firestore_clients_',
+  'firestore_mutations_',
+  'firestore_targets_',
+  'firestore_online_state_',
+  'firestore_sequence_number_',
+  'firestore_zombie_',
+  'firestore_bundle_loaded_v2_',
 ] as const;
 
 const DEFAULT_DB_DELETE_TIMEOUT_MS = 1_500;
@@ -103,7 +136,25 @@ export interface WipeAllLocalDataResult {
   remainingDbNames: string[];
 }
 
-export function clearMatchingWebStorage(storage: Storage | undefined): void {
+export interface ClearMatchingWebStorageOptions {
+  /** Optional Firebase projectId to scope `firestore_*` Web Storage cleanup away from sibling apps on shared origins */
+  firebaseProjectId?: string;
+}
+
+function isProjectScopedFirestoreStorageKey(key: string, firebaseProjectId?: string): boolean {
+  if (!firebaseProjectId) {
+    return false;
+  }
+  return (
+    FIRESTORE_WEB_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix)) &&
+    key.includes(`/${firebaseProjectId}/`)
+  );
+}
+
+export function clearMatchingWebStorage(
+  storage: Storage | undefined,
+  options?: ClearMatchingWebStorageOptions,
+): void {
   if (!storage) return;
   try {
     const keysToRemove: string[] = [];
@@ -114,7 +165,8 @@ export function clearMatchingWebStorage(storage: Storage | undefined): void {
         (key.startsWith('rm_') ||
           key.startsWith('firebase:') ||
           key.startsWith('fcm') ||
-          key === 'pendingExpenseId')
+          key === 'pendingExpenseId' ||
+          isProjectScopedFirestoreStorageKey(key, options?.firebaseProjectId))
       ) {
         keysToRemove.push(key);
       }
@@ -145,18 +197,207 @@ function withBoundedTimeout(promise: Promise<unknown>, timeoutMs: number): Promi
   });
 }
 
-function deleteDbBounded(name: string, timeoutMs: number): Promise<void> {
+function withBoundedResult(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    }, timeoutMs);
+
+    promise
+      .then(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(true);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(false);
+        }
+      });
+  });
+}
+
+function deleteDbBounded(name: string, timeoutMs: number): Promise<boolean> {
   if (typeof indexedDB === 'undefined') {
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
-  return withBoundedTimeout(
+  return withBoundedResult(
     deleteDB(name, {
       blocked() {
-        // Bounded timeout resolves if an external SDK connection refuses to close immediately
+        // Bounded timeout returns false if an external connection refuses to close immediately
       },
     }),
     timeoutMs,
   );
+}
+
+/**
+ * Cooperatively clears all object stores of an existing IndexedDB database without calling
+ * `deleteDatabase()`, and verifies every store is empty (`count() === 0`) within `timeoutMs`.
+ *
+ * Safety invariants:
+ *  - Aborts `onupgradeneeded` when `oldVersion === 0` so a missing database is never created
+ *    as an empty version-1 zombie (which would permanently break Firebase SDK `NotFoundError`).
+ *  - Attaches `db.onversionchange = () => db.close()` and closes any connection that opens
+ *    after `timeoutMs` has already elapsed.
+ *  - Fails closed (`false`) on timeout, open/transaction error, or non-zero post-clear count.
+ */
+function clearAndVerifyDbStores(name: string, timeoutMs: number): Promise<boolean> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.open !== 'function') {
+    return Promise.resolve(true);
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let createdOnOpen = false;
+    let openedDb: IDBDatabase | null = null;
+
+    const closeOpenedDb = () => {
+      if (!openedDb) return;
+      const dbToClose = openedDb;
+      openedDb = null;
+      try {
+        dbToClose.close();
+      } catch {
+        // Ignore close errors
+      }
+    };
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      closeOpenedDb();
+      resolve(ok);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      finish(false);
+    }, timeoutMs);
+
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(name);
+    } catch {
+      finish(false);
+      return;
+    }
+
+    req.onupgradeneeded = (ev) => {
+      if (ev.oldVersion === 0) {
+        createdOnOpen = true;
+        try {
+          req.transaction?.abort();
+        } catch {
+          // Ignore abort errors; browser rolls back DB creation
+        }
+      }
+    };
+
+    req.onblocked = () => {
+      // Wait for timeoutMs; if still blocked when timer fires, finish(false) fails closed
+    };
+
+    req.onerror = () => {
+      // Aborting `oldVersion === 0` creation fires AbortError -> DB did not exist, nothing to clear
+      finish(createdOnOpen);
+    };
+
+    req.onsuccess = () => {
+      const db = req.result;
+      if (timedOut || settled) {
+        try {
+          db.close();
+        } catch {
+          // Ignore late-open close errors
+        }
+        return;
+      }
+
+      openedDb = db;
+      db.onversionchange = () => {
+        closeOpenedDb();
+      };
+
+      const storeNames = Array.from(db.objectStoreNames);
+      if (storeNames.length === 0) {
+        finish(true);
+        return;
+      }
+
+      let clearTx: IDBTransaction;
+      try {
+        clearTx = db.transaction(storeNames, 'readwrite');
+      } catch {
+        finish(false);
+        return;
+      }
+
+      clearTx.onerror = () => finish(false);
+      clearTx.onabort = () => finish(false);
+
+      for (const storeName of storeNames) {
+        try {
+          clearTx.objectStore(storeName).clear();
+        } catch {
+          finish(false);
+          return;
+        }
+      }
+
+      clearTx.oncomplete = () => {
+        if (timedOut || settled) {
+          closeOpenedDb();
+          return;
+        }
+
+        let verifyTx: IDBTransaction;
+        try {
+          verifyTx = db.transaction(storeNames, 'readonly');
+        } catch {
+          finish(false);
+          return;
+        }
+
+        let anyNonEmpty = false;
+        let pendingCounts = storeNames.length;
+        verifyTx.onerror = () => finish(false);
+        verifyTx.onabort = () => finish(false);
+
+        for (const storeName of storeNames) {
+          try {
+            const countReq = verifyTx.objectStore(storeName).count();
+            countReq.onsuccess = () => {
+              if (countReq.result !== 0) {
+                anyNonEmpty = true;
+              }
+              pendingCounts -= 1;
+            };
+            countReq.onerror = () => {
+              anyNonEmpty = true;
+            };
+          } catch {
+            finish(false);
+            return;
+          }
+        }
+
+        verifyTx.oncomplete = () => {
+          finish(!anyNonEmpty && pendingCounts === 0);
+        };
+      };
+    };
+  });
 }
 
 function resolveAppScopeHref(explicitBasePath?: string): string | null {
@@ -203,7 +444,7 @@ function isRegistrationWithinAppScope(regScope: string | undefined, appScopeHref
   }
 }
 
-function notifySiblingTabsToReleaseHandles(senderTabId: string): void {
+export function notifySiblingTabsToReleaseHandles(senderTabId: string = LOCAL_TAB_ID): void {
   if (typeof globalThis === 'undefined' || typeof globalThis.BroadcastChannel !== 'function') {
     return;
   }
@@ -264,42 +505,59 @@ async function cleanupServiceWorkerPushAndNotificationsInner(basePath?: string):
 
 /**
  * Shared-PC safety helper ("Sign Out & Wipe Device Cache"):
- *  1. Synchronously removes all `rm_*`, `firebase:*`, `fcm*`, and `pendingExpenseId` keys
- *     from `localStorage` and `sessionStorage` FIRST so blocked IndexedDB handles can never
- *     prevent token/preference cleanup, and notifies sibling app tabs via `BroadcastChannel`
- *     to release open Firestore/IndexedDB handles.
+ *  1. Synchronously removes all `rm_*`, `firebase:*`, `fcm*`, `pendingExpenseId`, and
+ *     project-scoped `firestore_*` keys from `localStorage` and `sessionStorage` FIRST so
+ *     blocked IndexedDB handles can never prevent token/preference cleanup, and notifies
+ *     sibling app tabs via `BroadcastChannel` to sign out and release open handles.
  *  2. Closes active notifications & unsubscribes push ONLY for this app's Service Worker scope
- *     (never touching sibling sites on the same origin), and closes/deletes Outbox + FX Cache DBs.
- *  3. Deletes known & enumerable Firebase / Firestore / FCM / RozdelMúdro IndexedDB databases
- *     with bounded per-DB timeouts and verifies whether any target databases remain blocked.
+ *     (never touching sibling sites on the same origin), and closes/deletes Outbox + FX Cache + Inbox DBs.
+ *  3. Deletes closeable RozdelMúdro / Firestore / Messaging / legacy FCM IndexedDB databases
+ *     with bounded per-DB timeouts, and cooperatively clears (without `deleteDatabase()`) the
+ *     4 uncloseable Firebase Web SDK singleton DBs (`firebaseLocalStorageDb`,
+ *     `firebase-installations-database`, `firebase-heartbeat-database`, `firebase-app-check-database`).
+ *  4. Verifies fail-closed that no deletable DB remains blocked and that required Firebase SDK
+ *     credential stores (`firebaseLocalStorageDb`, `firebase-installations-database`) are empty or absent.
  */
 export async function wipeAllLocalData(
   options: WipeAllLocalDataOptions = {},
 ): Promise<WipeAllLocalDataResult> {
   const timeoutMs = options.dbDeleteTimeoutMs ?? DEFAULT_DB_DELETE_TIMEOUT_MS;
+  const webStorageOpts = options.firebaseProjectId
+    ? { firebaseProjectId: options.firebaseProjectId }
+    : undefined;
 
-  // Step 1: Synchronous Web Storage wipe FIRST + signal other tabs to close IndexedDB handles
+  // Step 1: Synchronous Web Storage wipe FIRST + signal other tabs to sign out & release handles
   if (typeof globalThis !== 'undefined') {
-    clearMatchingWebStorage(globalThis.localStorage);
-    clearMatchingWebStorage(globalThis.sessionStorage);
+    clearMatchingWebStorage(globalThis.localStorage, webStorageOpts);
+    clearMatchingWebStorage(globalThis.sessionStorage, webStorageOpts);
   }
   notifySiblingTabsToReleaseHandles(options.senderTabId ?? LOCAL_TAB_ID);
 
-  // Step 2: Unsubscribe W3C PushManager FIRST (so in-flight SW pushes stop writing pointers), then close/delete Outbox + FX Cache + Inbox IndexedDBs
+  // Step 2: Unsubscribe W3C PushManager FIRST (so in-flight SW pushes stop writing pointers),
+  // then close/delete Outbox + FX Cache + Inbox IndexedDBs
   await withBoundedTimeout(
     cleanupServiceWorkerPushAndNotificationsInner(options.basePath),
     timeoutMs,
   );
-  await Promise.all([
-    withBoundedTimeout(closeAndDeleteOutboxDb(), timeoutMs),
-    withBoundedTimeout(closeAndDeleteFxCacheDb(), timeoutMs),
-    withBoundedTimeout(closeAndDeleteInboxDb(), timeoutMs),
+  const [outboxCleared, fxCleared, inboxCleared] = await Promise.all([
+    withBoundedResult(closeAndDeleteOutboxDb(), timeoutMs),
+    withBoundedResult(closeAndDeleteFxCacheDb(), timeoutMs),
+    withBoundedResult(closeAndDeleteInboxDb(), timeoutMs),
   ]);
 
-  // Step 3: Collect both explicit fallback Firebase/FCM DB names and any enumerable DBs
-  const targetDbNames = new Set<string>(FALLBACK_FIREBASE_INDEXEDDB_NAMES);
+  const step2FailedDbNames = new Set<string>();
+  if (!outboxCleared) step2FailedDbNames.add(OUTBOX_DB_NAME);
+  if (!fxCleared) step2FailedDbNames.add(FX_CACHE_DB_NAME);
+  if (!inboxCleared) step2FailedDbNames.add(INBOX_DB_NAME);
+
+  // Step 3: Collect closeable DBs to delete (explicit fallbacks + any failed Step 2 retries + enumerable DBs),
+  // strictly excluding the 4 uncloseable Firebase SDK singleton DBs
+  const deletableDbNames = new Set<string>(FALLBACK_DELETABLE_INDEXEDDB_NAMES);
+  for (const failedName of step2FailedDbNames) {
+    deletableDbNames.add(failedName);
+  }
   if (options.firebaseProjectId) {
-    targetDbNames.add(`firestore/[DEFAULT]/${options.firebaseProjectId}/main`);
+    deletableDbNames.add(`firestore/[DEFAULT]/${options.firebaseProjectId}/main`);
   }
 
   if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
@@ -307,48 +565,94 @@ export async function wipeAllLocalData(
       const dbs = await indexedDB.databases();
       for (const info of dbs) {
         const name = info.name;
+        const isMatchingFirestoreDb =
+          Boolean(name) &&
+          name!.startsWith('firestore/') &&
+          (!options.firebaseProjectId || name!.includes(`/${options.firebaseProjectId}/`));
         if (
           name &&
-          name !== OUTBOX_DB_NAME &&
-          name !== FX_CACHE_DB_NAME &&
+          !COOPERATIVE_CLEAR_FIREBASE_DB_NAME_SET.has(name) &&
           (name.startsWith('rozdelmudro_') ||
-            name.startsWith('firestore/') ||
+            isMatchingFirestoreDb ||
             name.startsWith('firebase') ||
             name.startsWith('fcm_'))
         ) {
-          targetDbNames.add(name);
+          deletableDbNames.add(name);
         }
       }
     } catch {
-      // Fall back to explicit FALLBACK_FIREBASE_INDEXEDDB_NAMES when databases() is unsupported
+      // Fall back to explicit FALLBACK_DELETABLE_INDEXEDDB_NAMES when databases() is unsupported
     }
   }
 
-  if (typeof indexedDB !== 'undefined' && targetDbNames.size > 0) {
-    await Promise.allSettled(
-      Array.from(targetDbNames, (dbName) => deleteDbBounded(dbName, timeoutMs)),
+  const failedDeleteDbNames = new Set<string>();
+  const failedCooperativeDbNames = new Set<string>();
+
+  if (typeof indexedDB !== 'undefined') {
+    const deleteTasks = Array.from(deletableDbNames, async (dbName) => {
+      const ok = await deleteDbBounded(dbName, timeoutMs);
+      if (!ok) {
+        failedDeleteDbNames.add(dbName);
+      }
+    });
+
+    const requiredClearTasks = COOPERATIVE_CLEAR_REQUIRED_FIREBASE_DB_NAMES.map(async (dbName) => {
+      const ok = await clearAndVerifyDbStores(dbName, timeoutMs);
+      if (!ok) {
+        failedCooperativeDbNames.add(dbName);
+      }
+    });
+
+    const bestEffortClearTasks = COOPERATIVE_CLEAR_BEST_EFFORT_FIREBASE_DB_NAMES.map(
+      async (dbName) => {
+        await clearAndVerifyDbStores(dbName, timeoutMs);
+      },
     );
+
+    await Promise.allSettled([...deleteTasks, ...requiredClearTasks, ...bestEffortClearTasks]);
   }
 
-  // Step 4: Verify whether any targeted IndexedDB remained blocked by another open tab
-  const remainingDbNames: string[] = [];
+  // Step 4: Verify fail-closed whether any deletable DB remained blocked OR any required
+  // cooperative-clear Firebase SDK DB could not be confirmed empty/absent
+  const remainingDbNameSet = new Set<string>(failedCooperativeDbNames);
+  let verifiedViaDatabases = false;
   if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
     try {
       const afterDbs = await indexedDB.databases();
+      verifiedViaDatabases = true;
       for (const info of afterDbs) {
         if (
           info.name &&
+          !COOPERATIVE_CLEAR_FIREBASE_DB_NAME_SET.has(info.name) &&
           (info.name === OUTBOX_DB_NAME ||
             info.name === FX_CACHE_DB_NAME ||
-            targetDbNames.has(info.name))
+            info.name === INBOX_DB_NAME ||
+            deletableDbNames.has(info.name))
         ) {
-          remainingDbNames.push(info.name);
+          remainingDbNameSet.add(info.name);
         }
       }
     } catch {
-      // Ignore verification errors when databases() is unsupported
+      verifiedViaDatabases = false;
     }
   }
+
+  // When `indexedDB.databases()` is unavailable or throws, fail closed on any timed-out/failed
+  // deletion rather than falsely claiming `fullyCleared: true`
+  if (!verifiedViaDatabases && typeof indexedDB !== 'undefined') {
+    for (const dbName of failedDeleteDbNames) {
+      remainingDbNameSet.add(dbName);
+    }
+  }
+
+  // Step 5: Final Web Storage sweep to clear any `firestore_zombie_*` / `firestore_clients_*`
+  // keys emitted by a shutting-down sibling tab while IndexedDBs were being cleared.
+  if (typeof globalThis !== 'undefined') {
+    clearMatchingWebStorage(globalThis.localStorage, webStorageOpts);
+    clearMatchingWebStorage(globalThis.sessionStorage, webStorageOpts);
+  }
+
+  const remainingDbNames = Array.from(remainingDbNameSet);
 
   return {
     fullyCleared: remainingDbNames.length === 0,
