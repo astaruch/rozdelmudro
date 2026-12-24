@@ -4116,6 +4116,25 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       expect(res3.config.revision).toBe(3);
       expect(res3.config.flags).toEqual({ guestMode: false, christmasSnow: true });
 
+      // Legacy Firestore doc omitting christmasSnow merges cleanly on both snow-only and guest-only subsets
+      const legacyStore = new InMemoryBackendStore();
+      legacyStore.seedPlatformAdminUids(['u_admin']);
+      legacyStore.seedFeatureFlags({
+        revision: 4,
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+        allowUrlOverrides: true,
+        flags: { guestMode: false } as unknown as { guestMode: boolean; christmasSnow: boolean },
+      });
+      const legacyRes1 = await handleSetFeatureFlags(legacyStore, {
+        uid: 'u_admin',
+        callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+        expectedRevision: 4,
+        allowUrlOverrides: true,
+        flags: { christmasSnow: true },
+      });
+      expect(legacyRes1.config.revision).toBe(5);
+      expect(legacyRes1.config.flags).toEqual({ guestMode: false, christmasSnow: true });
+
       // Stale expectedRevision throws CAS conflict
       await expect(
         handleSetFeatureFlags(store, {

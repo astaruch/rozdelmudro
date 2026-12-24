@@ -11,7 +11,8 @@
  *   `allowUrlOverrides`, non-empty own-property boolean `flags` subset of
  *   `['guestMode', 'christmasSnow']`) BEFORE any Firestore transaction reads (zero read amplification).
  *   Omitted known keys preserve their existing stored value (falling back to compiled defaults) so
- *   frontend/backend deploy skew or stale cached admin PWAs never fail saves or clobber new flags.
+ *   older cached Admin PWAs (`old client -> new backend`) never fail saves or clobber new flags
+ *   (new clients still require Cloud Functions to deploy before saving new keys).
  * - Optimistic CAS (`expectedRevision`) throwing `RpcError('failed-precondition', 'feature_flags_revision_conflict')`.
  * - Zero actor/UID/email fields in public `appConfig/featureFlags` (< 2 KB); bounded server-only
  *   `_secrets/featureFlagsAudit` ring buffer capped at 30 entries (< 8 KB).
