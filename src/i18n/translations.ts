@@ -409,7 +409,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsWipeBtn: 'Odhlásiť sa a vyčistiť tento prehliadač',
     settingsWipeDoneNotice: 'Dáta z tohto prehliadača boli vymazané.',
     settingsWipePartialWarning:
-      'Niektoré lokálne databázy zostali zamknuté v inej karte prehliadača. Zatvorte ostatné karty s touto aplikáciou a kliknite znova.',
+      'Časť lokálnych dát v prehliadači sa nepodarilo úplne vymazať. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
     settingsLanguageLabel: 'Jazyk rozhrania',
     settingsThemeLabel: 'Farebný režim',
     themeLight: 'Svetlý',
@@ -681,7 +681,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsWipeBtn: 'Odhlásit se a vyčistit tento prohlížeč',
     settingsWipeDoneNotice: 'Data z tohoto prohlížeče byla vymazána.',
     settingsWipePartialWarning:
-      'Některé lokální databáze zůstaly zamčené v jiné kartě prohlížeče. Zavřete ostatní karty s touto aplikací a klikněte znovu.',
+      'Část lokálních dat v prohlížeči se nepodařilo úplně vymazat. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
     settingsLanguageLabel: 'Jazyk rozhraní',
     settingsThemeLabel: 'Barevný režim',
     themeLight: 'Světlý',
@@ -946,7 +946,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsWipeBtn: `${GLOSSARY.en.logOut} & clear this browser`,
     settingsWipeDoneNotice: 'Browser data cleared.',
     settingsWipePartialWarning:
-      'Some local browser databases remained locked by another open tab. Close other tabs running this app and click again to finish wiping.',
+      'Some local browser data could not be fully cleared. Close any other tabs or windows running this app and try again.',
     settingsLanguageLabel: 'Interface language',
     settingsThemeLabel: 'Color theme',
     themeLight: 'Light',

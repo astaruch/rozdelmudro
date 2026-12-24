@@ -305,6 +305,9 @@ export interface UxLayerDictionary {
   accountIdLabel: string;
   copyAccountIdBtn: string;
   accountIdCopiedNotice: string;
+  wipeBlockedDbsLabel: string;
+  inviteSwitchContinueBtn: string;
+  busyClearingLabel: string;
 
   adminPanelHeading: (count: number) => string;
   adminPanelDesc: string;
@@ -844,6 +847,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'ID účtu (UID)',
   copyAccountIdBtn: 'Kopírovať ID',
   accountIdCopiedNotice: 'ID účtu bolo skopírované do schránky.',
+  wipeBlockedDbsLabel: 'Nevymazané lokálne databázy',
+  inviteSwitchContinueBtn: 'Pokračovať aj tak',
+  busyClearingLabel: 'Vymazávam…',
 
   adminPanelHeading: (count) => `Schvaľovanie nových výletov (${count})`,
   adminPanelDesc:
@@ -1434,6 +1440,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'ID účtu (UID)',
   copyAccountIdBtn: 'Kopírovat ID',
   accountIdCopiedNotice: 'ID účtu bylo zkopírováno do schránky.',
+  wipeBlockedDbsLabel: 'Nevymazané lokální databáze',
+  inviteSwitchContinueBtn: 'Pokračovat i tak',
+  busyClearingLabel: 'Mažu…',
 
   adminPanelHeading: (count) => `Schvalování nových výletů (${count})`,
   adminPanelDesc:
@@ -2009,6 +2018,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'Account ID (UID)',
   copyAccountIdBtn: 'Copy ID',
   accountIdCopiedNotice: 'Account ID copied to clipboard.',
+  wipeBlockedDbsLabel: 'Local databases not fully cleared',
+  inviteSwitchContinueBtn: 'Continue anyway',
+  busyClearingLabel: 'Clearing…',
 
   adminPanelHeading: (count) => `Pending Trip Approvals (${count})`,
   adminPanelDesc:

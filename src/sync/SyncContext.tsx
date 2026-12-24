@@ -285,6 +285,7 @@ export const POST_SAVE_DRAIN_TIMEOUT_MS = 12_000;
 export const TRIP_SCOPED_REFRESH_TIMEOUT_MS = 12_000;
 export const POST_MUTATION_REFRESH_TIMEOUT_MS = 12_000;
 export const POST_PIN_REFRESH_TIMEOUT_MS = 5_000;
+export const JOIN_TRIP_TIMEOUT_MS = 30_000;
 export const INVITE_HYDRATE_TIMEOUT_MS = 12_000;
 export const INBOX_IDB_TIMEOUT_MS = 4_000;
 export const GUEST_HOME_ENTERED_SESSION_KEY = 'rm_guest_home_entered_v1';
@@ -1446,6 +1447,7 @@ export function SyncProvider({
   const pendingInviteRef = useRef<PendingInviteState | null>(null);
   pendingInviteRef.current = pendingInvite;
   const inviteJoinInFlightRef = useRef<boolean>(false);
+  const refreshPendingInvitePreviewRef = useRef<() => Promise<boolean>>(async () => false);
   const isOnlineRef = useRef<boolean>(isOnline);
   isOnlineRef.current = isOnline;
   const isSyncingRef = useRef<boolean>(false);
@@ -5246,20 +5248,42 @@ export function SyncProvider({
           const wasRevoked = authRevokedNoSessionRef.current;
           const joinStart = Date.now();
           let joined: JoinTripResult;
+          const rawJoinPromise = repository.joinTrip({
+            tripId: currentInvite.tripId,
+            inviteSecret: currentInvite.inviteSecret,
+            ...input,
+          });
           try {
-            joined = await repository.joinTrip({
-              tripId: currentInvite.tripId,
-              inviteSecret: currentInvite.inviteSecret,
-              ...input,
-            });
+            joined = await withTimeout(
+              rawJoinPromise,
+              JOIN_TRIP_TIMEOUT_MS,
+              'Joining trip timed out',
+            );
             recordSyncStage('join_rpc', 'ok', Date.now() - joinStart);
           } catch (err: unknown) {
+            const outcome = classifyDiagnosticOutcome(err);
             recordSyncStage(
               'join_rpc',
-              classifyDiagnosticOutcome(err),
+              outcome,
               Date.now() - joinStart,
               extractSafeDiagnosticErrorCode(err),
             );
+            if (outcome === 'timeout') {
+              // If the server commits late after client timeout, reconcile the invite preview
+              // automatically so the user flips to the 1-tap "Open Trip" card instead of hitting a dead end.
+              void rawJoinPromise.then(
+                () => {
+                  if (
+                    isMountedRef.current &&
+                    wipeSeq === wipeSeqRef.current &&
+                    routeSeq === routeSeqRef.current
+                  ) {
+                    void refreshPendingInvitePreviewRef.current().catch(() => undefined);
+                  }
+                },
+                () => undefined,
+              );
+            }
             throw err;
           }
           if (
@@ -5283,6 +5307,8 @@ export function SyncProvider({
                   phase: 'hydrating',
                   joinedTripId: joined.tripId,
                   joinedMemberId: joined.memberId,
+                  accountSwitchError: null,
+                  accountSwitchPartialWipe: false,
                   hydrateError: null,
                 }
               : null,
@@ -6171,6 +6197,9 @@ export function SyncProvider({
               previewRefreshError: null,
               phase: cur.phase === 'session-revoked' ? 'preview' : cur.phase,
               ...(accountStatusRef.current === 'resolved' ? { accountResolveError: null } : {}),
+              ...(Boolean(accountRef.current.uid) && !wipedSessionRef.current
+                ? { accountSwitchError: null, accountSwitchPartialWipe: false }
+                : {}),
             }
           : cur,
       );
@@ -6210,6 +6239,7 @@ export function SyncProvider({
   const retryPendingInvitePreviewRefresh = useCallback(async (): Promise<boolean> => {
     return refreshPendingInvitePreviewIfAny();
   }, [refreshPendingInvitePreviewIfAny]);
+  refreshPendingInvitePreviewRef.current = refreshPendingInvitePreviewIfAny;
 
   const clearPendingInviteSwitchError = useCallback(() => {
     setPendingInvite((cur) =>
@@ -6300,6 +6330,7 @@ export function SyncProvider({
           accountRef.current = next;
           setAccount(next);
           markAccountStatusResolved();
+          clearPendingInviteSwitchError();
           clearPendingGuestTripsMarker();
           pendingAnonymousTransferRef.current = null;
           setPendingAnonymousTransfer(null);
@@ -6332,6 +6363,7 @@ export function SyncProvider({
         }
       }),
     [
+      clearPendingInviteSwitchError,
       leaveGuestHome,
       refreshPendingInvitePreviewIfAny,
       refreshStateForTripIds,
@@ -6457,6 +6489,7 @@ export function SyncProvider({
           accountRef.current = signedInAccount;
           setAccount(signedInAccount);
           markAccountStatusResolved();
+          clearPendingInviteSwitchError();
 
           const requiresMergeDecision = Boolean(
             prevIdToken && guestTrips.length > 0 && signedInAccount.uid !== prevUid,
@@ -6534,6 +6567,7 @@ export function SyncProvider({
         }
       }),
     [
+      clearPendingInviteSwitchError,
       dismissDeniedDeepLink,
       isNoSessionNow,
       leaveGuestHome,
@@ -6930,6 +6964,7 @@ export function SyncProvider({
       if (hasActiveUid) {
         updateWipedSession(false);
         updateAuthRevokedNoSession(false);
+        clearPendingInviteSwitchError();
       }
       void refreshStateForTripIds().catch(() => undefined);
       if (hasActiveUid) {
@@ -6938,6 +6973,7 @@ export function SyncProvider({
     });
   }, [
     authSubEpoch,
+    clearPendingInviteSwitchError,
     refreshPendingInvitePreviewIfAny,
     refreshStateForTripIds,
     repository,
