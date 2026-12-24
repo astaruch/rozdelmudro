@@ -479,12 +479,21 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     expect(snowSwitch).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(screen.getByTestId('admin-flags-save-btn'));
     expect(screen.getByText('Turn Christmas snowfall ON for all users?')).toBeInTheDocument();
-    expect(screen.queryByText(/link overrides/i, { selector: 'p' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Enable link overrides|Disable link overrides/i),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('admin-flags-confirm-save-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('admin-console-live-snow-badge')).toHaveTextContent('Snow: ON');
+      const snowBadge = screen.getByTestId('admin-console-live-snow-badge');
+      expect(snowBadge).toHaveTextContent('Snow: ON');
+      // Badge icon MUST be a direct child of the inline-flex Badge wrapper (never nested inside the text <span>)
+      expect(snowBadge.querySelector(':scope > svg')).not.toBeNull();
+      expect(snowBadge.querySelector(':scope > span > svg')).toBeNull();
     });
+    const guestBadge = screen.getByTestId('admin-flag-guest-mode-badge');
+    expect(guestBadge.querySelector(':scope > svg')).not.toBeNull();
+    expect(guestBadge.querySelector(':scope > span > svg')).toBeNull();
 
     // Toggle BOTH guestMode and christmasSnow -> combined multi-change bullet list
     fireEvent.click(screen.getByTestId('admin-flag-guest-mode-switch'));

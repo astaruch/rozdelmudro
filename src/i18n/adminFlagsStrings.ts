@@ -28,6 +28,8 @@ export interface AdminFlagsDictionary {
   guestFlagDesc: string;
   snowFlagTitle: string;
   snowFlagDesc: string;
+  snowPreviewNotePrefix: string;
+  snowPreviewNoteSuffix: string;
   allowUrlTitle: string;
   allowUrlDesc: string;
   badgeOn: string;
@@ -93,7 +95,10 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
     'Predvolene zapnuté (režim bez účtu — platí, keď parameter chýba; prepnite na VYP pre režim len s účtom). Existujúci hostia nestratia prístup.',
   snowFlagTitle: 'Vianočné sneženie',
   snowFlagDesc:
-    'Predvolene vypnuté. Po zapnutí jemne sneží na pozadí; každý si ho môže vypnúť (automaticky vypnuté pri obmedzení pohybu). Náhľad v jednej karte: #/?flag_snow=on (nezobrazí sa, ak máte sneženie vypnuté v časti Profil).',
+    'Predvolene vypnuté. Po zapnutí jemne sneží na pozadí; každý si sneženie môže vypnúť (automaticky vypnuté pri obmedzení pohybu).',
+  snowPreviewNotePrefix: 'Náhľad v jednej karte:',
+  snowPreviewNoteSuffix:
+    '(vyžaduje povolené prepísanie cez odkazy a nezobrazí sa, ak máte sneženie vypnuté v časti Profil).',
   allowUrlTitle: 'Povoliť prepísanie cez odkazy (flag_*)',
   allowUrlDesc:
     'Zdieľaný odkaz s flag_guest alebo flag_snow má prednosť pre danú kartu prehliadača (len pre zobrazenie — prístupové práva výletov zostávajú nezmenené).',
@@ -169,7 +174,10 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
     'Výchozí zapnuto (režim bez účtu — platí, když parametr chybí; přepněte na VYP pro režim jen s účtem). Stávající hosté neztratí přístup.',
   snowFlagTitle: 'Vánoční sněžení',
   snowFlagDesc:
-    'Výchozí vypnuto. Po zapnutí jemně sněží na pozadí; každý si ho může vypnout (automaticky vypnuto při omezení pohybu). Náhled v jedné kartě: #/?flag_snow=on (nezobrazí se, pokud máte sněžení vypnuté v části Profil).',
+    'Výchozí vypnuto. Po zapnutí jemně sněží na pozadí; každý si sněžení může vypnout (automaticky vypnuto při omezení pohybu).',
+  snowPreviewNotePrefix: 'Náhled v jedné kartě:',
+  snowPreviewNoteSuffix:
+    '(vyžaduje povolené přepsání přes odkazy a nezobrazí se, pokud máte sněžení vypnuté v části Profil).',
   allowUrlTitle: 'Povolit přepsání přes odkazy (flag_*)',
   allowUrlDesc:
     'Sdílený odkaz s flag_guest nebo flag_snow má přednost pro danou kartu prohlížeče (pouze pro zobrazení — oprávnění výletů zůstávají beze změny).',
@@ -243,7 +251,10 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
     'Default ON (guest mode enabled when flag_guest is omitted; toggle OFF for Account-only). Existing guests keep full access.',
   snowFlagTitle: 'Christmas snowfall',
   snowFlagDesc:
-    'Default OFF. When on, gentle snow falls in the background; anyone can turn it off (automatically off when reduced motion is enabled). Preview in one tab: #/?flag_snow=on (hidden if turned off in Profile).',
+    'Default OFF. When on, gentle snow falls in the background; anyone can turn it off (automatically off when reduced motion is enabled).',
+  snowPreviewNotePrefix: 'Preview in one tab:',
+  snowPreviewNoteSuffix:
+    '(requires link overrides ON and stays hidden if turned off in Profile).',
   allowUrlTitle: 'Allow link overrides (flag_*)',
   allowUrlDesc:
     'Lets shared flag_guest or flag_snow links override the global setting for that browser tab (display preference only — trip security rules are unchanged).',

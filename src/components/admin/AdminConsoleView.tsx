@@ -56,22 +56,24 @@ export function AdminConsoleView({
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge
             variant={liveGuestOn ? 'primary' : 'neutral'}
+            icon={
+              liveGuestOn ? (
+                <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CloseIcon className="h-3.5 w-3.5 shrink-0" />
+              )
+            }
             data-testid="admin-console-live-status-badge"
           >
-            {liveGuestOn ? (
-              <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <CloseIcon className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span>{liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}</span>
+            {liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}
           </Badge>
           {liveSnowOn && (
             <Badge
               variant="neutral"
+              icon={<SnowflakeIcon className="h-3.5 w-3.5 shrink-0" />}
               data-testid="admin-console-live-snow-badge"
             >
-              <SnowflakeIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>{s.liveSnowOnBadge}</span>
+              {s.liveSnowOnBadge}
             </Badge>
           )}
         </div>

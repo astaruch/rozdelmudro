@@ -375,14 +375,16 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
               <span>{s.guestFlagTitle}</span>
               <Badge
                 variant={draftFlags.guestMode ? 'primary' : 'neutral'}
+                icon={
+                  draftFlags.guestMode ? (
+                    <CheckIcon className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <CloseIcon className="h-3 w-3 shrink-0" />
+                  )
+                }
                 data-testid="admin-flag-guest-mode-badge"
               >
-                {draftFlags.guestMode ? (
-                  <CheckIcon className="h-3 w-3 shrink-0" />
-                ) : (
-                  <CloseIcon className="h-3 w-3 shrink-0" />
-                )}
-                <span>{draftFlags.guestMode ? s.badgeOn : s.badgeOff}</span>
+                {draftFlags.guestMode ? s.badgeOn : s.badgeOff}
               </Badge>
             </span>
           }
@@ -405,18 +407,26 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
               <span>{s.snowFlagTitle}</span>
               <Badge
                 variant={draftFlags.christmasSnow ? 'primary' : 'neutral'}
+                icon={
+                  draftFlags.christmasSnow ? (
+                    <CheckIcon className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <CloseIcon className="h-3 w-3 shrink-0" />
+                  )
+                }
                 data-testid="admin-flag-christmas-snow-badge"
               >
-                {draftFlags.christmasSnow ? (
-                  <CheckIcon className="h-3 w-3 shrink-0" />
-                ) : (
-                  <CloseIcon className="h-3 w-3 shrink-0" />
-                )}
-                <span>{draftFlags.christmasSnow ? s.badgeOn : s.badgeOff}</span>
+                {draftFlags.christmasSnow ? s.badgeOn : s.badgeOff}
               </Badge>
             </span>
           }
-          description={s.snowFlagDesc}
+          description={
+            <>
+              {s.snowFlagDesc} {s.snowPreviewNotePrefix}{' '}
+              <code className="whitespace-nowrap font-mono">#/?flag_snow=on</code>{' '}
+              {s.snowPreviewNoteSuffix}
+            </>
+          }
         />
 
         <SwitchRow
@@ -434,14 +444,16 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
               <span>{s.allowUrlTitle}</span>
               <Badge
                 variant={draftAllowUrlOverrides ? 'primary' : 'neutral'}
+                icon={
+                  draftAllowUrlOverrides ? (
+                    <CheckIcon className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <CloseIcon className="h-3 w-3 shrink-0" />
+                  )
+                }
                 data-testid="admin-flag-allow-url-badge"
               >
-                {draftAllowUrlOverrides ? (
-                  <CheckIcon className="h-3 w-3 shrink-0" />
-                ) : (
-                  <CloseIcon className="h-3 w-3 shrink-0" />
-                )}
-                <span>{draftAllowUrlOverrides ? s.badgeOn : s.badgeOff}</span>
+                {draftAllowUrlOverrides ? s.badgeOn : s.badgeOff}
               </Badge>
             </span>
           }
