@@ -147,13 +147,21 @@ test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (S
     expect(page.url()).not.toContain('flag_guest');
     expect(page.url()).not.toContain('flag_snow');
     await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
-    await expect(page.getByTestId('christmas-snow-layer')).toBeVisible();
+    // Snowfall stays suppressed on tunneled Invite Step 1 (no Profile toggle), while both overrides persist in sessionStorage
+    await expect(page.getByTestId('christmas-snowfall-overlay')).toHaveCount(0);
+    const storedAfterOpen = await page.evaluate(() =>
+      JSON.parse(window.sessionStorage.getItem('rm_flag_url_overrides_v1:/rozdelmudro/') ?? '{}'),
+    );
+    expect(storedAfterOpen).toEqual({ guestMode: true, christmasSnow: true });
 
     // Reloading the page preserves both session-scoped overrides without ?k= or flag_* in URL
     await page.reload();
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
     await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
-    await expect(page.getByTestId('christmas-snow-layer')).toBeVisible();
+    const storedAfterReload = await page.evaluate(() =>
+      JSON.parse(window.sessionStorage.getItem('rm_flag_url_overrides_v1:/rozdelmudro/') ?? '{}'),
+    );
+    expect(storedAfterReload).toEqual({ guestMode: true, christmasSnow: true });
     await assertNoOverflowAndTouchTargets(
       page,
       'Fresh Visitor Invite Step 1 via &flag_guest=on&flag_snow=on (344x882)',
