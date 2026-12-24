@@ -5,6 +5,7 @@ import {
   enablePinForCurrentMember,
   getOwnTripInviteUrl,
   gotoApp,
+  markLocalMembersClaimedInIdb,
   switchToFreshVisitor,
 } from '../driver';
 import type { FlowMeta, VisualScenario } from '../types';
@@ -50,6 +51,7 @@ export const FLOW_2_SCENARIOS: VisualScenario[] = [
     nodeKind: 'start',
     next: [
       { to: 'I08', label: 'Continue as guest', kind: 'primary' },
+      { to: 'I07', label: 'Sign in (merge)', kind: 'branch' },
       { to: 'M05', label: 'Compare options', kind: 'branch' },
     ],
     phase: 'P1',
@@ -103,6 +105,8 @@ export const FLOW_2_SCENARIOS: VisualScenario[] = [
     next: [
       { to: 'I09', label: 'Select member', kind: 'primary' },
       { to: 'I10', label: 'Type existing name', kind: 'branch' },
+      { to: 'I11', label: 'Expand taken (>5)', kind: 'branch' },
+      { to: 'I14', label: 'All taken', kind: 'branch' },
       { to: 'I12', label: 'Tap PIN-locked', kind: 'error' },
     ],
     phase: 'P1',
@@ -189,6 +193,130 @@ export const FLOW_2_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('invite-pin-input').fill('0000');
       await page.getByTestId('invite-submit-pin').click();
       await expect(page.getByTestId('invite-pin-error')).toBeVisible();
+    },
+  },
+  {
+    id: 'I07',
+    flow: 2,
+    flowTitle: FLOW_TITLE,
+    title: 'Step 1b: Shared-PC merge consent',
+    shortLabel: 'Step 1b: Merge',
+    summary: 'Signing into an existing account while holding anonymous guest trips asks for merge consent.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/InviteJoinView.tsx',
+    routeHint: '#/t/<tripId>?k=... (Step 1b merge)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await enableApprovalGateAsAdmin(page, 'uid_visual_admin');
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Prvý', creator: 'Adam', members: 'Martin' });
+      const inviteUrl1 = await getOwnTripInviteUrl(page);
+      await page.goto('./');
+      await createOwnTrip(page, { name: 'Alpy Druhý', creator: 'Adam', members: 'Lucia' });
+      const inviteUrl2 = await getOwnTripInviteUrl(page);
+
+      await page.evaluate(() => {
+        const bridge = (
+          window as Window & {
+            __RM_LOCAL_SYNC_BRIDGE__?: {
+              seedSimulatedCloudAccount?: (input: {
+                uid: string;
+                email: string;
+                password: string;
+                emailVerified?: boolean;
+                displayName?: string;
+              }) => void;
+            };
+          }
+        ).__RM_LOCAL_SYNC_BRIDGE__;
+        if (!bridge?.seedSimulatedCloudAccount) {
+          throw new Error('Missing __RM_LOCAL_SYNC_BRIDGE__.seedSimulatedCloudAccount');
+        }
+        bridge.seedSimulatedCloudAccount({
+          uid: 'uid_visual_cloud_user',
+          email: 'cloud@example.com',
+          password: 'velmi-bezpecne-heslo-14',
+          emailVerified: true,
+          displayName: 'Martin',
+        });
+      });
+
+      await switchToFreshVisitor(page, 'uid_visual_guest_merge');
+      await page.goto(`${inviteUrl1}&flag_guest=on`);
+      await expect(page.getByTestId('invite-step1-card')).toBeVisible();
+      await page.getByTestId('invite-continue-as-guest-btn').click();
+      await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+      await page.locator('[data-testid^="invite-member-"]').filter({ hasText: 'Martin' }).click();
+      await page.getByTestId('invite-step2-submit-btn').click();
+      await expect(page.getByTestId('invite-join-view')).toHaveCount(0);
+
+      await page.goto(`${inviteUrl2}&flag_guest=on`);
+      await expect(page.getByTestId('invite-step1-card')).toBeVisible();
+      await page.getByTestId('auth-tab-signin').click();
+      await page.getByTestId('account-email-input').fill('cloud@example.com');
+      await page.getByTestId('account-password-input').fill('velmi-bezpecne-heslo-14');
+      await page.getByTestId('auth-email-submit-btn').click();
+      await expect(page.getByTestId('invite-step1b-merge-card')).toBeVisible();
+      await expect(page.getByTestId('invite-merge-summary-callout')).toBeVisible();
+    },
+  },
+  {
+    id: 'I11',
+    flow: 2,
+    flowTitle: FLOW_TITLE,
+    title: 'Taken members (>5 expanded)',
+    shortLabel: 'Taken list (>5)',
+    summary: 'Step 2 with more than 5 claimed members expanded after clicking Show all.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/InviteJoinView.tsx',
+    routeHint: '#/t/<tripId>?k=... (taken expanded)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, {
+        name: 'Tatry Skupina',
+        creator: 'Adam',
+        members: 'Petra, Eva, Marek, Lucia, Jana, Filip, Peter',
+      });
+      const inviteUrl = await getOwnTripInviteUrl(page);
+      const updated = await markLocalMembersClaimedInIdb(page, [
+        'Petra',
+        'Eva',
+        'Marek',
+        'Lucia',
+        'Jana',
+      ]);
+      expect(updated).toBe(5);
+      await switchToFreshVisitor(page, 'uid_visual_taken_list');
+      await page.goto(inviteUrl);
+      await expect(page.getByTestId('invite-taken-toggle-all-btn')).toBeVisible();
+      await page.getByTestId('invite-taken-toggle-all-btn').click();
+      await expect(page.getByTestId('invite-taken-list')).toBeVisible();
+    },
+  },
+  {
+    id: 'I14',
+    flow: 2,
+    flowTitle: FLOW_TITLE,
+    title: 'All members claimed (new member only)',
+    shortLabel: 'New member only',
+    summary: 'Fallback Step 2 view when every existing slot is taken so visitors add a new name.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/InviteJoinView.tsx',
+    routeHint: '#/t/<tripId>?k=... (all taken)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Plný', creator: 'Adam', members: 'Martin, Lucia' });
+      const inviteUrl = await getOwnTripInviteUrl(page);
+      const updated = await markLocalMembersClaimedInIdb(page, ['Martin', 'Lucia']);
+      expect(updated).toBe(2);
+      await switchToFreshVisitor(page, 'uid_visual_all_taken');
+      await page.goto(inviteUrl);
+      await expect(page.getByTestId('invite-empty-available-new-member')).toBeVisible();
     },
   },
 ];
