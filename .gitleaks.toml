@@ -13,12 +13,14 @@ paths = [
   '''^dist-financesplit/''',
   '''^dist-visual-base/''',
   '''^dist-visual-head/''',
+  '''^dist-visual-coverage/''',
   '''^functions/lib/''',
   '''^test-results-visual/''',
   '''^\.visual-baselines/''',
   '''^\.visual-worktree-base/''',
   '''^visual-gallery/''',
   '''^coverage/''',
+  '''^coverage-visual/''',
   '''^\.security-reports/''',
 ]
 regexTarget = "line"

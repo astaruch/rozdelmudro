@@ -6,9 +6,11 @@ dist/
 dist-financesplit/
 dist-visual-base/
 dist-visual-head/
+dist-visual-coverage/
 visual-gallery/
 functions/lib/
 coverage/
+coverage-visual/
 playwright-report/
 test-results/
 blob-report/

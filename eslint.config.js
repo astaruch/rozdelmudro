@@ -9,6 +9,7 @@ export default tseslint.config(
       'dist-financesplit/**',
       'dist-visual-base/**',
       'dist-visual-head/**',
+      'dist-visual-coverage/**',
       'dev-dist/**',
       'node_modules/**',
       'functions/lib/**',
@@ -21,6 +22,7 @@ export default tseslint.config(
       '.visual-worktree-base/**',
       'visual-gallery/**',
       'coverage/**',
+      'coverage-visual/**',
     ],
   },
   {

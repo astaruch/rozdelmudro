@@ -3,7 +3,12 @@ node_modules
 functions/node_modules
 dist
 dist-financesplit
+dist-visual-base
+dist-visual-head
+dist-visual-coverage
+visual-gallery
 dev-dist
 playwright-report
 test-results
 coverage
+coverage-visual

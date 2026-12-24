@@ -42,6 +42,7 @@
     "visual:gallery": "node scripts/run-visual-diff.mjs --mode=gallery",
     "visual:self-test": "node scripts/run-visual-diff.mjs --mode=self-test",
     "visual:diff": "node scripts/run-visual-diff.mjs --mode=diff",
+    "visual:coverage": "node scripts/run-visual-diff.mjs --mode=coverage",
     "verify:phase": "npm run check:pii && npm run check:docs && npm run check:version && npm run typecheck && npm run lint && npm test && npm run build && npm run test:e2e:all"
   },
   "dependencies": {
@@ -65,6 +66,9 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "5.1.2",
+    "@vitest/istanbul-lib-coverage": "2.2.0",
+    "@vitest/istanbul-lib-report": "2.2.0",
+    "ast-v8-to-istanbul": "1.1.1",
     "eslint": "^10.16.0",
     "fake-indexeddb": "^6.0.0",
     "globals": "^16.0.0",

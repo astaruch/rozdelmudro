@@ -6,6 +6,7 @@
  *   --mode=gallery    Build HEAD -> capture gallery -> generate manifest.json + index.html
  *   --mode=self-test  Build HEAD -> baseline vs same HEAD -> assert 0 differing pixels
  *   --mode=diff       Build merge-base (in temp worktree) + HEAD -> diff -> generate gallery
+ *   --mode=coverage   Build unminified+sourcemap HEAD -> Fiber visible-DOM + V8 JS coverage
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -19,10 +20,12 @@ const SERVER_URL = `http://127.0.0.1:${PORT}${BASE_PATH}`;
 
 const DIST_HEAD = resolve(ROOT_DIR, 'dist-visual-head');
 const DIST_BASE = resolve(ROOT_DIR, 'dist-visual-base');
+const DIST_COVERAGE = resolve(ROOT_DIR, 'dist-visual-coverage');
 const BASE_WORKTREE = resolve(ROOT_DIR, '.visual-worktree-base');
 const BASELINES_DIR = resolve(ROOT_DIR, '.visual-baselines');
 const RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
+const COVERAGE_VISUAL_DIR = resolve(ROOT_DIR, 'coverage-visual');
 
 const VISUAL_BUILD_ENV = {
   VITE_BASE_PATH: BASE_PATH,
@@ -47,6 +50,7 @@ const MIME_TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -64,9 +68,12 @@ function parseArgs(argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
     else if (arg.startsWith('--base=')) opts.base = arg.slice('--base='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
+    else {
+      throw new Error(`Unknown argument: ${arg}. Allowed: --mode=, --base=, --scenarios=`);
+    }
   }
-  if (!['gallery', 'self-test', 'diff'].includes(opts.mode)) {
-    throw new Error(`Invalid --mode=${opts.mode}. Expected gallery, self-test, or diff.`);
+  if (!['gallery', 'self-test', 'diff', 'coverage'].includes(opts.mode)) {
+    throw new Error(`Invalid --mode=${opts.mode}. Expected gallery, self-test, diff, or coverage.`);
   }
   return opts;
 }
@@ -94,13 +101,13 @@ function readBuildId(distDir) {
   return match ? match[1] : '';
 }
 
-function buildBundle(sourceDir, outDir) {
+function buildBundle(sourceDir, outDir, extraArgs = []) {
   console.log(`[visual] Building ${sourceDir} -> ${outDir}`);
   rmSync(outDir, { recursive: true, force: true });
   const viteBin = resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
   const status = runSync(
     process.execPath,
-    [viteBin, 'build', '--outDir', outDir, '--emptyOutDir'],
+    [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs],
     { cwd: sourceDir, env: VISUAL_BUILD_ENV },
   );
   if (status !== 0) {
@@ -184,11 +191,20 @@ async function main() {
   let server = null;
   let exitCode = 0;
 
-  rmSync(GALLERY_DIR, { recursive: true, force: true });
-  mkdirSync(GALLERY_DIR, { recursive: true });
+  if (opts.mode === 'coverage') {
+    rmSync(COVERAGE_VISUAL_DIR, { recursive: true, force: true });
+    mkdirSync(COVERAGE_VISUAL_DIR, { recursive: true });
+  } else {
+    rmSync(GALLERY_DIR, { recursive: true, force: true });
+    mkdirSync(GALLERY_DIR, { recursive: true });
+  }
 
   try {
-    if (opts.mode === 'gallery') {
+    if (opts.mode === 'coverage') {
+      headBuildId = buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
+      server = await startStaticServer(DIST_COVERAGE);
+      exitCode = await runPlaywright('coverage', opts.scenarios, false);
+    } else if (opts.mode === 'gallery') {
       headBuildId = buildBundle(ROOT_DIR, DIST_HEAD);
       server = await startStaticServer(DIST_HEAD);
       exitCode = await runPlaywright('gallery', opts.scenarios, false);
@@ -252,14 +268,33 @@ async function main() {
     }
   }
 
-  runSync(process.execPath, [
+  if (opts.mode === 'coverage') {
+    const covStatus = runSync(process.execPath, [
+      resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
+      `--head-sha=${headSha}`,
+      `--scenarios=${opts.scenarios}`,
+      `--playwright-exit=${exitCode}`,
+    ]);
+    if (exitCode === 0 && covStatus !== 0) {
+      exitCode = covStatus;
+    }
+    console.log(`[visual] Coverage HTML:    file://${resolve(COVERAGE_VISUAL_DIR, 'html/index.html')}`);
+    console.log(`[visual] Coverage summary: file://${resolve(COVERAGE_VISUAL_DIR, 'summary.json')}`);
+    process.exit(exitCode);
+  }
+
+  const genStatus = runSync(process.execPath, [
     resolve(ROOT_DIR, 'scripts/generate-visual-gallery.mjs'),
     `--mode=${opts.mode}`,
     `--base-ref=${baseRef}`,
     `--head-sha=${headSha}`,
     `--base-build-id=${baseBuildId}`,
     `--head-build-id=${headBuildId}`,
+    `--scenarios=${opts.scenarios}`,
   ]);
+  if (exitCode === 0 && genStatus !== 0) {
+    exitCode = genStatus;
+  }
 
   console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
   console.log(`[visual] Manifest JSON:  file://${resolve(GALLERY_DIR, 'manifest.json')}`);
