@@ -108,6 +108,8 @@ interface E2eLocalSyncBridge {
   getActiveMemberId: () => string | null;
   seedServerExpenseForSync: (expense: Record<string, unknown>) => Promise<void>;
   enqueueOutboxMutation: (input: Record<string, unknown>) => Promise<unknown>;
+  simulateEmailVerificationClick?: () => Promise<void>;
+  pushInboxPointerForTest?: (input: Record<string, unknown>) => Promise<void>;
   syncNow: () => Promise<void>;
 }
 
@@ -265,4 +267,99 @@ export async function seedExpenseConflictViaBridge(
     await expect(page.getByTestId('open-conflict-review')).toBeVisible();
   }
   await waitForVisualReady(page);
+}
+
+export async function seedMemberJoinedUnderApprovalGate(
+  page: Page,
+  opts?: {
+    adminUid?: string;
+    visitorUid?: string;
+    tripName?: string;
+    memberName?: string;
+  },
+): Promise<{ inviteUrl: string }> {
+  const adminUid = opts?.adminUid ?? 'uid_visual_admin';
+  const visitorUid = opts?.visitorUid ?? 'uid_visual_martin';
+  const tripName = opts?.tripName ?? 'Tatry Brána';
+  const memberName = opts?.memberName ?? 'Martin';
+
+  await enableApprovalGateAsAdmin(page, adminUid);
+  await gotoApp(page);
+  await createOwnTrip(page, { name: tripName, creator: 'Adam', members: 'Martin, Lucia' });
+  const inviteUrl = await getOwnTripInviteUrl(page);
+  await switchToFreshVisitor(page, visitorUid);
+  await page.goto(`${inviteUrl}&flag_guest=on`);
+  await expect(page.getByTestId('invite-step1-card')).toBeVisible();
+  await page.getByTestId('invite-continue-as-guest-btn').click();
+  await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+  await page.locator('[data-testid^="invite-member-"]').filter({ hasText: memberName }).click();
+  await page.getByTestId('invite-step2-submit-btn').click();
+  await expect(page.getByTestId('invite-join-view')).toHaveCount(0);
+  await waitForVisualReady(page);
+  return { inviteUrl };
+}
+
+export async function linkEmailInAccount(
+  page: Page,
+  opts: { email: string; password: string },
+): Promise<void> {
+  await expect(page.getByTestId('account-settings-view')).toBeVisible();
+  await page.locator('#account-email-input').fill(opts.email);
+  await page.locator('#account-password-input').fill(opts.password);
+  await page.getByTestId('auth-email-submit-btn').click();
+  await expect(page.getByTestId('account-email-unverified-box')).toBeVisible();
+  await waitForVisualReady(page);
+}
+
+export async function verifyCurrentEmailViaBridge(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const bridge = (window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: E2eLocalSyncBridge })
+      .__RM_LOCAL_SYNC_BRIDGE__;
+    if (!bridge?.simulateEmailVerificationClick) {
+      throw new Error('Missing __RM_LOCAL_SYNC_BRIDGE__.simulateEmailVerificationClick');
+    }
+    await bridge.simulateEmailVerificationClick();
+  });
+}
+
+export async function submitPendingTripRequestAsMartin(page: Page): Promise<{ inviteUrl: string }> {
+  const { inviteUrl } = await seedMemberJoinedUnderApprovalGate(page);
+  await page.goto('./');
+  await page.getByTestId('toggle-create-trip').click();
+  await expect(page.getByTestId('create-trip-stage-link-email')).toBeVisible();
+  await page.getByTestId('stage-link-email-btn').click();
+  await linkEmailInAccount(page, {
+    email: 'martin@example.com',
+    password: 'velmi-bezpecne-heslo-14',
+  });
+  await page.getByTestId('account-continue-to-trip-request-btn').click();
+  await expect(page.getByTestId('create-trip-stage-verify-email')).toBeVisible();
+  await verifyCurrentEmailViaBridge(page);
+  await page.getByTestId('stage-check-email-verified-btn').click();
+  await expect(page.getByTestId('request-trip-admin-note')).toBeVisible();
+  await page.locator('#trip-name-input').fill('Chata Orava');
+  await page.locator('#trip-creator-input').fill('Martin');
+  await page.locator('#trip-members-input').fill('Eva, Filip');
+  await page.getByTestId('submit-create-trip').click();
+  await expect(page.getByTestId('my-pending-trip-requests')).toBeVisible();
+  await waitForVisualReady(page);
+  return { inviteUrl };
+}
+
+export async function normalizeBuildIdForVisual(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.querySelector('meta[name="rm-build-id"]')?.setAttribute('content', 'visual-fixed');
+  });
+}
+
+export async function enableIosInstallBanner(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.removeItem('rm_pwa_install_dismissed');
+      (window as Window & { __RM_FORCE_IOS_INSTALL_GUIDE__?: boolean }).__RM_FORCE_IOS_INSTALL_GUIDE__ =
+        true;
+    } catch {
+      // Ignore storage errors
+    }
+  });
 }

@@ -1,3 +1,4 @@
+import { FLOW_1_META, FLOW_1_SCENARIOS } from './flows/flow1EntryHome';
 import { FLOW_2_META, FLOW_2_SCENARIOS } from './flows/flow2Invite';
 import { FLOW_3_META, FLOW_3_SCENARIOS } from './flows/flow3ExpensesFeed';
 import { FLOW_4_META, FLOW_4_SCENARIOS } from './flows/flow4ExpenseForm';
@@ -14,6 +15,7 @@ export type { FlowMeta, VisualScenario };
  * inline-SVG flowcharts in the Visual Review Workbench.
  */
 export const VISUAL_FLOWS: FlowMeta[] = [
+  FLOW_1_META,
   FLOW_2_META,
   FLOW_3_META,
   FLOW_4_META,
@@ -25,9 +27,10 @@ export const VISUAL_FLOWS: FlowMeta[] = [
 
 /**
  * Ordered visual scenario registry (iPhone 15 · Light).
- * PR 1 added the 5 smoke scenarios; PR 2 covers Flows 2-8 (47 total).
+ * Covers Flows 1-8 (58 total).
  */
 export const VISUAL_SCENARIOS: VisualScenario[] = [
+  ...FLOW_1_SCENARIOS,
   ...FLOW_2_SCENARIOS,
   ...FLOW_3_SCENARIOS,
   ...FLOW_4_SCENARIOS,
