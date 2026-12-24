@@ -73,4 +73,30 @@ export const FLOW_6_SCENARIOS: VisualScenario[] = [
       await expect(page.getByTestId('stats-empty-state')).toBeVisible();
     },
   },
+  {
+    id: 'S04',
+    flow: 6,
+    flowTitle: FLOW_TITLE,
+    title: 'Solo-only expenses excluded notice',
+    shortLabel: 'Solo-only notice',
+    summary: 'Notice shown when all expenses are personal (Solo) and the Solo toggle is turned off.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/StatsView.tsx',
+    routeHint: '#/t/<tripId> (Stats solo excluded)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Len Ja', creator: 'Adam', members: 'Martin' });
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await page.getByTestId('expense-description-input').fill('Káva');
+      await page.getByTestId('expense-amount-input').fill('6');
+      await page.getByTestId('participants-solo').click();
+      await page.getByTestId('submit-expense-btn').click();
+      await expect(page.getByTestId('expenses-view')).toBeVisible();
+      await goToMobileTab(page, 'stats');
+      await page.getByTestId('stats-include-solo-switch').click();
+      await expect(page.getByTestId('stats-only-solo-excluded-notice')).toBeVisible();
+    },
+  },
 ];

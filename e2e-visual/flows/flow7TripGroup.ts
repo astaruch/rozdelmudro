@@ -4,6 +4,7 @@ import {
   addSharedExpense,
   configureMyPaymentProfile,
   createOwnTrip,
+  enablePinForCurrentMember,
   goToMobileTab,
   gotoApp,
 } from '../driver';
@@ -129,6 +130,47 @@ export const FLOW_7_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('toggle-trip-settled').click();
       await expect(page.getByTestId('confirm-settle-warning')).toBeVisible();
       await expect(page.getByTestId('confirm-settle-trip-btn')).toBeVisible();
+    },
+  },
+  {
+    id: 'G04',
+    flow: 7,
+    flowTitle: FLOW_TITLE,
+    title: 'Group tab: Admin member tools open',
+    shortLabel: 'Admin tools',
+    summary: 'Expanded Trip Admin disclosure for merging duplicate members and managing claims.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/trip/TripMembersCard.tsx',
+    routeHint: '#/t/<tripId> (Admin tools)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Správa', creator: 'Adam', members: 'Martin, Lucia' });
+      await goToMobileTab(page, 'group');
+      await page.getByTestId('toggle-admin-tools-btn').click();
+      await expect(page.getByTestId('admin-merge-source-select')).toBeVisible();
+      await expect(page.getByTestId('admin-merge-target-select')).toBeVisible();
+    },
+  },
+  {
+    id: 'G07',
+    flow: 7,
+    flowTitle: FLOW_TITLE,
+    title: 'Group tab: Active PIN protection controls',
+    shortLabel: 'PIN enabled',
+    summary: 'My Settings PIN disclosure after enabling a 4-digit PIN (Update & Remove buttons).',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/trip/TripMySettingsCard.tsx',
+    routeHint: '#/t/<tripId> (PIN enabled)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry PIN', creator: 'Adam', members: 'Martin' });
+      await enablePinForCurrentMember(page, '1234');
+      await expect(page.getByTestId('update-pin-btn')).toBeVisible();
+      await expect(page.getByTestId('disable-pin-btn')).toBeVisible();
     },
   },
 ];
