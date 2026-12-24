@@ -4,6 +4,9 @@ functions/node_modules/
 tools/firebase-cli/node_modules/
 dist/
 dist-financesplit/
+dist-visual-base/
+dist-visual-head/
+visual-gallery/
 functions/lib/
 coverage/
 playwright-report/

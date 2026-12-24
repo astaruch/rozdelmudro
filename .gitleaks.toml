@@ -18,6 +18,7 @@ paths = [
   '''^\.visual-baselines/''',
   '''^\.visual-worktree-base/''',
   '''^visual-gallery/''',
+  '''^coverage/''',
   '''^\.security-reports/''',
 ]
 regexTarget = "line"
