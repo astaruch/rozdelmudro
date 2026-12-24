@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import {
   AccountSettingsView,
   type AccountAuthOrigin,
@@ -975,7 +983,7 @@ function AppShellContent() {
     guestModeEnabled: featureFlags.guestMode || isGuestHomeLatched,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (authTransition) return;
     if (
       activeScreenKind === 'landing' ||
@@ -988,7 +996,7 @@ function AppShellContent() {
     }
   }, [activeScreenKind, authTransition]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldFocusEntryHeadingRef.current) return;
     if (
       activeScreenKind === 'landing' ||
