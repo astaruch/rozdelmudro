@@ -6,6 +6,7 @@ import { FLOW_5_META, FLOW_5_SCENARIOS } from './flows/flow5BalancesPayments';
 import { FLOW_6_META, FLOW_6_SCENARIOS } from './flows/flow6Stats';
 import { FLOW_7_META, FLOW_7_SCENARIOS } from './flows/flow7TripGroup';
 import { FLOW_8_META, FLOW_8_SCENARIOS } from './flows/flow8SyncConflicts';
+import { FLOW_9_META, FLOW_9_SCENARIOS } from './flows/flow9AccountSettings';
 import type { FlowMeta, VisualScenario } from './types';
 
 export type { FlowMeta, VisualScenario };
@@ -23,11 +24,12 @@ export const VISUAL_FLOWS: FlowMeta[] = [
   FLOW_6_META,
   FLOW_7_META,
   FLOW_8_META,
+  FLOW_9_META,
 ];
 
 /**
  * Ordered visual scenario registry (iPhone 15 · Light).
- * Covers Flows 1-8 (58 total).
+ * Covers Flows 1-9 (65 total).
  */
 export const VISUAL_SCENARIOS: VisualScenario[] = [
   ...FLOW_1_SCENARIOS,
@@ -38,4 +40,5 @@ export const VISUAL_SCENARIOS: VisualScenario[] = [
   ...FLOW_6_SCENARIOS,
   ...FLOW_7_SCENARIOS,
   ...FLOW_8_SCENARIOS,
+  ...FLOW_9_SCENARIOS,
 ];
