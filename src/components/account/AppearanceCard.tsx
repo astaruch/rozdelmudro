@@ -1,8 +1,10 @@
 import type { Locale, ThemePreference } from '../../domain/types';
+import { useFeatureFlags } from '../../flags';
 import { useI18n } from '../../i18n/I18nContext';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
+import { usePrefersReducedMotion, useSnowPreference } from '../../theme/snowPreference';
 import { useTheme } from '../../theme/ThemeContext';
-import { Card, SegmentedControl } from '../ui';
+import { Card, SegmentedControl, SnowflakeIcon, SwitchRow } from '../ui';
 
 const LOCALE_OPTIONS: ReadonlyArray<{ code: Locale; shortLabel: string; fullName: string }> = [
   { code: 'sk', shortLabel: 'SK', fullName: 'Slovenčina' },
@@ -14,6 +16,10 @@ export function AppearanceCard() {
   const { locale, setLocale, t } = useI18n();
   const uxs = getUxLayerStrings(locale);
   const { preference, setPreference } = useTheme();
+  const { flags } = useFeatureFlags();
+  const [snowPref, setSnowPref] = useSnowPreference();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const snowSwitchChecked = !prefersReducedMotion && snowPref !== 'off';
 
   return (
     <Card data-testid="appearance-settings-card" padding="md" className="space-y-4">
@@ -79,6 +85,26 @@ export function AppearanceCard() {
           ]}
         />
       </div>
+
+      {flags.christmasSnow && (
+        <div className="pt-3 border-t border-[var(--rm-border)]">
+          <SwitchRow
+            testId="appearance-christmas-snow-switch"
+            checked={snowSwitchChecked}
+            disabled={prefersReducedMotion}
+            onChange={(next) => setSnowPref(next ? 'on' : 'off')}
+            label={
+              <span className="inline-flex items-center gap-1.5">
+                <SnowflakeIcon className="h-4 w-4 shrink-0 text-[var(--rm-muted)]" />
+                <span>{uxs.snowSwitchLabel}</span>
+              </span>
+            }
+            description={
+              prefersReducedMotion ? uxs.snowReducedMotionDesc : uxs.snowSwitchDesc
+            }
+          />
+        </div>
+      )}
     </Card>
   );
 }

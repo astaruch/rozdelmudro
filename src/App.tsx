@@ -40,6 +40,7 @@ import {
 import { InviteJoinView } from './components/InviteJoinView';
 import { NotificationInboxModal } from './components/NotificationInboxModal';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
+import { SnowfallOverlay } from './components/shared/SnowfallOverlay';
 import { StatsView } from './components/StatsView';
 import { TripGroupView } from './components/TripGroupView';
 import { DEMO_TRIP_ID } from './domain/demoTrip';
@@ -50,6 +51,12 @@ import {
   useFeatureFlags,
   useHasFeatureFlagsProvider,
 } from './flags';
+import {
+  resetSnowPreferenceMemory,
+  resolveSnowPresentation,
+  usePrefersReducedMotion,
+  useSnowPreference,
+} from './theme/snowPreference';
 import { isFinanceSplitBrand, resolveBrandName } from './i18n/brandName';
 import { getAdminFlagsStrings } from './i18n/adminFlagsStrings';
 import { formatLocalizedError } from './i18n/errorMessages';
@@ -731,6 +738,7 @@ function AppShellContent() {
       setPendingAdminDeepLink(null);
       setAccountSubView('profile');
       mountedAdminNavSeqRef.current = null;
+      resetSnowPreferenceMemory();
     }
   }, [wipeEventCount]);
 
@@ -964,7 +972,7 @@ function AppShellContent() {
   const hasAnyTripOrRequestOrAdmin =
     visibleTrips.length > 0 || myTripRequests.length > 0 || account.isPlatformAdmin === true;
 
-  const { flags: featureFlags } = useFeatureFlags();
+  const { flags: featureFlags, isColdFlagsPending } = useFeatureFlags();
   const isGuestHomeLatched = lastPreAuthEntryScreenRef.current === 'guest-home';
 
   const activeScreenKind: ActiveScreenKind = resolveActiveScreenKind({
@@ -1643,8 +1651,70 @@ function AppShellContent() {
   const effectiveAccountSubView =
     accountSubView === 'admin' && showPlatformAdminNav ? 'admin' : 'profile';
 
+  const [snowPreference, setSnowPreference] = useSnowPreference();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const [snowAnnouncement, setSnowAnnouncement] = useState<string>('');
+  const mainContainerRef = useRef<HTMLElement | null>(null);
+
+  const hasHigherPriorityBanner = Boolean(
+    showAppUpdateBanner ||
+      pendingUnsavedNav ||
+      isReadOnlyDemo ||
+      showTopMissingPaymentBanner ||
+      showGuestWelcomeStrip ||
+      (pendingAnonymousTransfer && !isInviteStep1bRendered && route !== 'account') ||
+      (autoReturnBanner && route !== 'account'),
+  );
+
+  const snowPresentation = resolveSnowPresentation({
+    flagEnabled: featureFlags.christmasSnow,
+    isColdFlagsPending,
+    prefersReducedMotion,
+    preference: snowPreference,
+    activeScreenKind,
+    route,
+    accountSubView: effectiveAccountSubView,
+    hasActiveTrip: Boolean(activeTrip),
+    hasHigherPriorityBanner,
+  });
+
+  const recoverFocusAfterSnowNotice = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (homeHeadingRef.current) {
+        homeHeadingRef.current.focus();
+        return;
+      }
+      const fallbackHeading = mainContainerRef.current?.querySelector<HTMLElement>('h1, h2');
+      if (fallbackHeading) {
+        if (!fallbackHeading.hasAttribute('tabindex')) {
+          fallbackHeading.setAttribute('tabindex', '-1');
+        }
+        fallbackHeading.focus();
+      }
+    });
+  }, []);
+
+  const handleTurnOffSnowFromNotice = useCallback(() => {
+    setSnowPreference('off');
+    setSnowAnnouncement(uxs.snowTurnedOffAnnouncement);
+    recoverFocusAfterSnowNotice();
+  }, [recoverFocusAfterSnowNotice, setSnowPreference, uxs.snowTurnedOffAnnouncement]);
+
+  const handleKeepSnowOnFromNotice = useCallback(() => {
+    setSnowPreference('on');
+    setSnowAnnouncement(uxs.snowKeptOnAnnouncement);
+    recoverFocusAfterSnowNotice();
+  }, [recoverFocusAfterSnowNotice, setSnowPreference, uxs.snowKeptOnAnnouncement]);
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--rm-bg)] text-[var(--rm-text)]">
+    <div className="isolate min-h-screen flex flex-col bg-[var(--rm-bg)] text-[var(--rm-text)]">
+      {snowPresentation.showSnow && <SnowfallOverlay />}
+
+      {/* Pre-mounted polite live region for snowfall notice state changes */}
+      <div role="status" aria-live="polite" className="sr-only" data-testid="snow-status-live-region">
+        {snowAnnouncement}
+      </div>
+
       {/* Top Header — Mobile (<680px) 2-row w/ Segmented Control vs Tablet/Desktop (>=680px incl. 744px iPad Mini) */}
       <AppHeader
         route={route}
@@ -1713,6 +1783,7 @@ function AppShellContent() {
 
       {/* Centered Responsive Main Content (Unified W3 1152px `max-w-6xl` flush with header!) */}
       <main
+        ref={mainContainerRef}
         aria-busy={isAsyncBusy || isSyncing}
         className={`flex-1 w-full max-w-6xl mx-auto rm-safe-x py-4 ${
           hasFloatingFab
@@ -1783,6 +1854,9 @@ function AppShellContent() {
             onDismissGuestWelcome={handleDismissGuestWelcome}
             onGlobalMergeDecision={handleGlobalMergeDecision}
             onDismissAutoReturnBanner={() => setAutoReturnBanner(null)}
+            showChristmasSnowNotice={snowPresentation.showNotice}
+            onTurnOffSnow={handleTurnOffSnowFromNotice}
+            onKeepSnowOn={handleKeepSnowOnFromNotice}
           />
         </div>
 
