@@ -33,6 +33,7 @@ export const FLOW_11_SCENARIOS: VisualScenario[] = [
     routeHint: '#/?flag_snow=on',
     captureMode: 'fullPage',
     run: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.goto('./#/?flag_snow=on');
       await expect(page.getByTestId('christmas-snowfall-overlay')).toBeVisible();
       await expect(page.getByTestId('christmas-snow-notice')).toBeVisible();
@@ -163,7 +164,7 @@ export const FLOW_11_SCENARIOS: VisualScenario[] = [
           scope: 'push',
         });
       }, tripId);
-      await expect(page.getByTestId('header-inbox-btn-badge')).toHaveText('1');
+      await expect(page.getByTestId('header-inbox-btn-badge')).toHaveText('2');
       await page.getByTestId('header-inbox-btn').click();
       await expect(page.getByTestId('notification-inbox-modal')).toBeVisible();
       await expect(page.getByTestId('inbox-pinned-admin-section')).toBeVisible();

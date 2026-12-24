@@ -146,10 +146,12 @@ export const FLOW_9_SCENARIOS: VisualScenario[] = [
     routeHint: '#/account (flag_snow=on)',
     captureMode: 'fullPage',
     run: async (page) => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.goto('./#/?flag_snow=on');
       await expect(page.getByTestId('header-account-btn')).toBeVisible();
       await page.getByTestId('header-account-btn').click();
       await expect(page.getByTestId('appearance-christmas-snow-switch')).toBeVisible();
+      await expect(page.getByTestId('appearance-christmas-snow-switch')).toBeEnabled();
     },
   },
   {
