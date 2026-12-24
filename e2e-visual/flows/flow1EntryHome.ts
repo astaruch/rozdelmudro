@@ -164,6 +164,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       await createOwnTrip(page, { name: 'Leto Chorvátsko', creator: 'Adam', members: 'Eva' });
       await goToMobileTab(page, 'group');
       await page.getByTestId('toggle-trip-settled').click();
+      await expect(page.getByTestId('trip-admin-notice')).toBeVisible();
       await page.goto('./');
       await expect(page.getByTestId('active-trips-list')).toBeVisible();
       await expect(page.getByTestId('settled-trips-list')).toBeVisible();
