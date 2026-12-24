@@ -232,12 +232,12 @@
     - *What landed:* Zero-new-dep Playwright visual regression & human review suite (`playwright.visual.config.ts`, `e2e-visual/determinism.ts`, `e2e-visual/driver.ts`, `e2e-visual/types.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`) with deterministic clock/PRNG/FX stubs, Base-vs-Head 0-pixel diffing (zero PNGs committed to Git), `7` single-source-of-truth Flow Maps covering `47` iPhone 15 (`393×852` + `393×2400` tall modals) Light-mode scenarios (`Flows 2–8`: Invite, Expenses Feed, Expense Form, Balances/Payments, Stats, Trip/Group, Sync/Conflicts), and the self-contained zero-CDN Option A Flow-Scoped Review Workbench (inline SVG Flow Maps with collision-free edge labels, `Grid | Focus` spotlight, progressive triage, Markdown/JSON feedback export). Verified `47 / 47` `visual:self-test` (`0 px` diff, `0` `axe`/overflow) and `623 / 623` Vitest tests; zero `src/` edits (`package.json` stays `1.2.0`).
     - *Explicitly deferred follow-ups & milestones (agreed right after this branch):*
       1. **Test & Visual Coverage Instrumentation:**
-         - ~~Install `@vitest/coverage-v8` (`npm run test:coverage`) to collect per-file/per-folder unit & component coverage data ahead of architecture refactoring.~~ *(Landed in `feat/vitest-coverage`, baseline recorded in item #17 below.)*
-         - **Next — PR 2 (`feat/visual-coverage`):** unified `visual:coverage` mode combining a React Fiber visible-DOM inventory (`primaryIn`, `visibleIn`, `executed`) with Playwright V8 JS coverage (`--sourcemap --minify false` into `dist-visual-coverage/`, `ast-v8-to-istanbul`, output to `coverage-visual/`) and the Workbench Coverage panel.
-      2. **PR 3 — Remaining Visual Flows & Hardening:**
+         - ~~Install `@vitest/coverage-v8` (`npm run test:coverage`) to collect per-file/per-folder unit & component coverage data ahead of architecture refactoring.~~ *(Landed in PR 1 `feat/vitest-coverage`, baseline recorded in item #17 below.)*
+         - ~~PR 2 (`feat/visual-coverage`): unified `visual:coverage` mode combining a React Fiber visible-DOM inventory with Playwright V8 JS coverage (`ast-v8-to-istanbul`, `coverage-visual/`) and the Workbench Coverage panel.~~ *(Landed in `feat/visual-coverage`, baseline recorded in item #19 below.)*
+      2. **PR 3 — Remaining Visual Flows & CI:**
          - Flows 1 (Welcome Landing, Home Dashboard, Create Trip, Paste Invite, Approval Gate), 9 (Account Settings), 10 (Platform Admin Console & Feature Flags), and 11 (Global Banners, PWA Install/Guide & Notification Inbox).
          - Vitest contract test pinning `window.__RM_LOCAL_SYNC_BRIDGE__`.
-         - Optional non-blocking CI artifact job in `.github/workflows/ci.yml`.
+         - Optional non-blocking CI artifact job in `.github/workflows/ci.yml` + live `README.md` CI / Coverage badge follow-up.
          - Dedicated feature-completeness reviewer pass auditing all user-facing features/controls against captured screens.
       3. **Phase 3 (post-`SyncContext` refactor):** ~16 server/network fault-injection states via injectable `TripRepository`.
       4. **Separate `fix/` PRs for UX Bugs Surfaced by the Visual Gallery:**
@@ -262,6 +262,19 @@
     | `Total (all)` | 122 | 80.6% (16171/20069) | 78.6% (2811/3578) | 74.0% (14485/19587) | 5102 |
 18. **Flag-Guarded Christmas Snowfall UI (`christmas_snowflakes_ui_flag`):**
     - *What landed:* Deploy-skew-safe non-empty subset merge contract in `functions/src/featureFlags.ts` (`ALLOWED_FEATURE_FLAG_KEYS = ['guestMode', 'christmasSnow']`, preserving omitted keys from `existing` inside the transaction); `christmasSnow` (`defaultValue: false`, `flag_snow=on|off`) in `src/flags/{registry,resolver,FeatureFlagsContext}` with a 60-minute TTL-gated `visibilitychange` refresh and dynamic `FEATURE_FLAG_NAMES` serialization in `firebaseRepository.ts` / `localRepository.ts`; generalized multi-flag `AdminFeatureFlagsTab` draft/confirm builder + secondary `Snow: ON` live badge in `AdminConsoleView` + monochrome `SnowflakeIcon` UI primitive; `src/theme/snowPreference.ts` (shared `useSyncExternalStore` `rm_christmas_snow` preference store with storage-error fallback, cross-tab sync, Shared-PC wipe reset, live `prefers-reduced-motion` hook, and pure WCAG 2.2 SC 2.2.2 `resolveSnowPresentation` gate); `src/components/shared/SnowfallOverlay.tsx` (branched 6-point monochrome SVG snowflakes behind opaque cards via `isolate` + `-z-10` using WCAG-verified `--rm-snow` hex tokens, hidden under `prefers-reduced-motion` / `forced-colors` / `print`); lowest-priority one-time neutral `<Callout>` notice in `AppStatusBanners.tsx` with focus recovery + polite `role="status"` announcements; conditional `AppearanceCard` `<SwitchRow>`; full SK/CS/EN copy + guardrails (`--rm-snow` contrast pairs, `christmasSnow` default parity, Czech `snežen`/`vianoč` checks) and `christmasSnow.test.tsx`. *(Production rollout note: both `deploy-pages.yml` and `deploy-firebase.yml` run automatically on push to `main`; wait for `deploy-firebase.yml` to finish before saving changes in Admin → Flags.)*
+19. **Visual Coverage Baseline — React Fiber Visible DOM + V8 JS Executed (`feat/visual-coverage`, `7a73970` / `v1.2.2`):**
+    - *Tooling:* Direct devDeps `ast-v8-to-istanbul@1.1.1`, `@vitest/istanbul-lib-coverage@2.2.0`, `@vitest/istanbul-lib-report@2.2.0` (`0` new transitive packages, `0` shipped changes); `e2e-visual/coverageProbe.ts` + `scripts/build-visual-coverage.mjs` (+ `.d.mts` + Vitest tests); `--mode=coverage` (`npm run visual:coverage`) writing isolated `dist-visual-coverage/` and `coverage-visual/`; unknown-flag rejection & generator exit-code propagation in `scripts/run-visual-diff.mjs`; ignore updates across `.gitignore`, `eslint.config.js`, `.gitleaks.toml`, `.semgrepignore`, `.dockerignore`; and the **◎ Coverage** Smart View in `scripts/generate-visual-gallery.mjs`.
+    - *Headline (`47 / 47` scenarios, `selfCheck=PASS`, `COMPLETE`):* **Feature components visible at capture `24 / 43`** (primary targeted: `18 / 43`; `TripSettingsPanel.tsx` classified `test-compat-shim`), **UI primitives visible `11 / 12`** (only `SelectableRow.tsx` not visible). `5` of the `19` uncaptured feature components execute only in transit (`HomeView`, `CreateTripPanel`, `TripHydrationCard`, `PwaInstallBanner`, `NotificationInboxModal`).
+
+    | Area (JS Executed, incl. setup) | Files | Lines | Functions | Branches | Uncovered Branches |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | `src/components` | 45 | 41.8% (1951/4672) | 43.3% (431/996) | 29.2% (1618/5541) | 3923 |
+    | `src/components/ui` | 12 | 44.0% (151/343) | 64.0% (48/75) | 40.5% (195/482) | 287 |
+    | `src/sync` | 9 | 30.0% (2317/7725) | 34.3% (379/1104) | 18.9% (1348/7122) | 5774 |
+    | `src/App.tsx` | 1 | 38.9% (337/867) | 40.8% (58/142) | 36.5% (280/767) | 487 |
+    | `Total (visual scope)` | 67 | 35.0% (4756/13607) | 39.5% (916/2317) | 24.7% (3441/13912) | 10471 |
+
+    *Key monoliths (V8 executed, never merged with Vitest):* `SyncContext.tsx` `23.5%` branches (`742/3152`), `App.tsx` `36.5%` (`280/767`), `localRepository.ts` `24.8%` (`356/1434`), `firebaseRepository.ts` `0.7%` (`9/1282`, local-mode build).
 
 ---
 
