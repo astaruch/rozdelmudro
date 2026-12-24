@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_REMOTE_FEATURE_FLAGS_CONFIG,
+  FEATURE_FLAG_NAMES,
   useFeatureFlags,
+  type FeatureFlagValues,
   type RemoteFeatureFlagsConfig,
 } from '../../flags';
 import { useAsyncAction } from '../../hooks/useAsyncAction';
@@ -20,9 +22,22 @@ import {
   CheckIcon,
   CloseIcon,
   InlineConfirm,
+  SnowflakeIcon,
   SpinnerIcon,
   SwitchRow,
 } from '../ui';
+
+function areFlagsEqual(a: FeatureFlagValues, b: FeatureFlagValues): boolean {
+  return FEATURE_FLAG_NAMES.every((name) => a[name] === b[name]);
+}
+
+function cloneFlags(flags: FeatureFlagValues): FeatureFlagValues {
+  const copy = {} as FeatureFlagValues;
+  for (const name of FEATURE_FLAG_NAMES) {
+    copy[name] = flags[name] === true;
+  }
+  return copy;
+}
 
 export interface AdminFeatureFlagsTabProps {
   onDirtyChange?: (dirty: boolean) => void;
@@ -55,7 +70,9 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
   const [initialFetchSettled, setInitialFetchSettled] = useState<boolean>(
     remoteConfig !== null || typeof repository.getFeatureFlags !== 'function',
   );
-  const [draftGuestMode, setDraftGuestMode] = useState<boolean>(initialSeed.flags.guestMode);
+  const [draftFlags, setDraftFlags] = useState<FeatureFlagValues>(() =>
+    cloneFlags(initialSeed.flags),
+  );
   const [draftAllowUrlOverrides, setDraftAllowUrlOverrides] = useState<boolean>(
     initialSeed.allowUrlOverrides,
   );
@@ -67,7 +84,7 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
 
   const isDirty =
     hasSeededRemote &&
-    (draftGuestMode !== seededConfig.flags.guestMode ||
+    (!areFlagsEqual(draftFlags, seededConfig.flags) ||
       draftAllowUrlOverrides !== seededConfig.allowUrlOverrides);
 
   const isDirtyRef = useRef<boolean>(isDirty);
@@ -98,14 +115,14 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
     if (!hasSeededRemote) {
       setSeededConfig(remoteConfig);
       setHasSeededRemote(true);
-      setDraftGuestMode(remoteConfig.flags.guestMode);
+      setDraftFlags(cloneFlags(remoteConfig.flags));
       setDraftAllowUrlOverrides(remoteConfig.allowUrlOverrides);
       setRemoteUpdatedRevision(null);
       return;
     }
     if (
       remoteConfig.revision !== seededConfig.revision ||
-      remoteConfig.flags.guestMode !== seededConfig.flags.guestMode ||
+      !areFlagsEqual(remoteConfig.flags, seededConfig.flags) ||
       remoteConfig.allowUrlOverrides !== seededConfig.allowUrlOverrides
     ) {
       if (isDirtyRef.current) {
@@ -114,7 +131,7 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
         }
       } else {
         setSeededConfig(remoteConfig);
-        setDraftGuestMode(remoteConfig.flags.guestMode);
+        setDraftFlags(cloneFlags(remoteConfig.flags));
         setDraftAllowUrlOverrides(remoteConfig.allowUrlOverrides);
         setRemoteUpdatedRevision(null);
       }
@@ -135,7 +152,7 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
       if (latest) {
         setSeededConfig(latest);
         setHasSeededRemote(true);
-        setDraftGuestMode(latest.flags.guestMode);
+        setDraftFlags(cloneFlags(latest.flags));
         setDraftAllowUrlOverrides(latest.allowUrlOverrides);
         setCasConflict(false);
         setRemoteUpdatedRevision(null);
@@ -147,7 +164,7 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
 
   function handleResetDraft() {
     if (saveAction.isBusy || loadAction.isBusy) return;
-    setDraftGuestMode(seededConfig.flags.guestMode);
+    setDraftFlags(cloneFlags(seededConfig.flags));
     setDraftAllowUrlOverrides(seededConfig.allowUrlOverrides);
     setConfirmOpen(false);
     setSaveError(null);
@@ -169,17 +186,14 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
           repository.setFeatureFlags!({
             expectedRevision: seededConfig.revision,
             allowUrlOverrides: draftAllowUrlOverrides,
-            flags: {
-              ...seededConfig.flags,
-              guestMode: draftGuestMode,
-            },
+            flags: cloneFlags(draftFlags),
           }),
         );
         if (!isCurrent()) return;
         applySavedRemoteConfig(updated);
         setSeededConfig(updated);
         setHasSeededRemote(true);
-        setDraftGuestMode(updated.flags.guestMode);
+        setDraftFlags(cloneFlags(updated.flags));
         setDraftAllowUrlOverrides(updated.allowUrlOverrides);
         setRemoteUpdatedRevision(null);
         setCasConflict(false);
@@ -203,28 +217,53 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
     }
   }
 
-  const guestChanged = draftGuestMode !== seededConfig.flags.guestMode;
-  const urlChanged = draftAllowUrlOverrides !== seededConfig.allowUrlOverrides;
+  const changedItems: Array<{
+    key: string;
+    label: string;
+    nextOn: boolean;
+    singlePrompt: string;
+  }> = [];
+  if (draftFlags.guestMode !== seededConfig.flags.guestMode) {
+    changedItems.push({
+      key: 'guestMode',
+      label: s.guestFlagTitle,
+      nextOn: draftFlags.guestMode,
+      singlePrompt: s.confirmGuestOnly(draftFlags.guestMode),
+    });
+  }
+  if (draftFlags.christmasSnow !== seededConfig.flags.christmasSnow) {
+    changedItems.push({
+      key: 'christmasSnow',
+      label: s.snowFlagTitle,
+      nextOn: draftFlags.christmasSnow,
+      singlePrompt: s.confirmSnowOnly(draftFlags.christmasSnow),
+    });
+  }
+  if (draftAllowUrlOverrides !== seededConfig.allowUrlOverrides) {
+    changedItems.push({
+      key: 'allowUrlOverrides',
+      label: s.allowUrlTitle,
+      nextOn: draftAllowUrlOverrides,
+      singlePrompt: s.confirmUrlOnly(draftAllowUrlOverrides),
+    });
+  }
 
   const confirmMessage =
-    guestChanged && urlChanged ? (
+    changedItems.length > 1 ? (
       <div className="space-y-1.5">
         <p className="font-semibold">{s.confirmBothTitle}</p>
         <ul className="list-disc list-inside space-y-0.5 text-xs">
-          <li>
-            {s.guestFlagTitle}:{' '}
-            <strong>{draftGuestMode ? s.badgeOn : s.badgeOff}</strong>
-          </li>
-          <li>
-            {s.allowUrlTitle}:{' '}
-            <strong>{draftAllowUrlOverrides ? s.badgeOn : s.badgeOff}</strong>
-          </li>
+          {changedItems.map((item) => (
+            <li key={item.key}>
+              {item.label}: <strong>{item.nextOn ? s.badgeOn : s.badgeOff}</strong>
+            </li>
+          ))}
         </ul>
       </div>
-    ) : guestChanged ? (
-      <p className="font-semibold">{s.confirmGuestOnly(draftGuestMode)}</p>
+    ) : changedItems.length === 1 ? (
+      <p className="font-semibold">{changedItems[0]!.singlePrompt}</p>
     ) : (
-      <p className="font-semibold">{s.confirmUrlOnly(draftAllowUrlOverrides)}</p>
+      <p className="font-semibold">{s.confirmBothTitle}</p>
     );
 
   return (
@@ -323,10 +362,10 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
       <div className="space-y-3">
         <SwitchRow
           testId="admin-flag-guest-mode-switch"
-          checked={draftGuestMode}
+          checked={draftFlags.guestMode}
           disabled={switchesDisabled}
           onChange={(next) => {
-            setDraftGuestMode(next);
+            setDraftFlags((prev) => ({ ...prev, guestMode: next }));
             setConfirmOpen(false);
             setSavedRevisionNotice(null);
             setSaveError(null);
@@ -335,19 +374,49 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
             <span className="inline-flex flex-wrap items-center gap-1.5">
               <span>{s.guestFlagTitle}</span>
               <Badge
-                variant={draftGuestMode ? 'primary' : 'neutral'}
+                variant={draftFlags.guestMode ? 'primary' : 'neutral'}
                 data-testid="admin-flag-guest-mode-badge"
               >
-                {draftGuestMode ? (
+                {draftFlags.guestMode ? (
                   <CheckIcon className="h-3 w-3 shrink-0" />
                 ) : (
                   <CloseIcon className="h-3 w-3 shrink-0" />
                 )}
-                <span>{draftGuestMode ? s.badgeOn : s.badgeOff}</span>
+                <span>{draftFlags.guestMode ? s.badgeOn : s.badgeOff}</span>
               </Badge>
             </span>
           }
           description={s.guestFlagDesc}
+        />
+
+        <SwitchRow
+          testId="admin-flag-christmas-snow-switch"
+          checked={draftFlags.christmasSnow}
+          disabled={switchesDisabled}
+          onChange={(next) => {
+            setDraftFlags((prev) => ({ ...prev, christmasSnow: next }));
+            setConfirmOpen(false);
+            setSavedRevisionNotice(null);
+            setSaveError(null);
+          }}
+          label={
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <SnowflakeIcon className="h-4 w-4 shrink-0 text-[var(--rm-muted)]" />
+              <span>{s.snowFlagTitle}</span>
+              <Badge
+                variant={draftFlags.christmasSnow ? 'primary' : 'neutral'}
+                data-testid="admin-flag-christmas-snow-badge"
+              >
+                {draftFlags.christmasSnow ? (
+                  <CheckIcon className="h-3 w-3 shrink-0" />
+                ) : (
+                  <CloseIcon className="h-3 w-3 shrink-0" />
+                )}
+                <span>{draftFlags.christmasSnow ? s.badgeOn : s.badgeOff}</span>
+              </Badge>
+            </span>
+          }
+          description={s.snowFlagDesc}
         />
 
         <SwitchRow

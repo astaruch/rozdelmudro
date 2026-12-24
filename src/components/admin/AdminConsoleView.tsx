@@ -4,7 +4,7 @@ import { getAdminFlagsStrings } from '../../i18n/adminFlagsStrings';
 import { useI18n } from '../../i18n/I18nContext';
 import { useSync } from '../../sync/SyncContext';
 import { AdminApprovalQueueCard } from '../account/AdminApprovalQueueCard';
-import { Badge, CheckIcon, CloseIcon, SegmentedControl } from '../ui';
+import { Badge, CheckIcon, CloseIcon, SegmentedControl, SnowflakeIcon } from '../ui';
 import { AdminFeatureFlagsTab } from './AdminFeatureFlagsTab';
 import { AdminShareLinksTab } from './AdminShareLinksTab';
 
@@ -41,6 +41,7 @@ export function AdminConsoleView({
   }, [activeTabOverride]);
 
   const liveGuestOn = remoteConfig?.flags.guestMode === true;
+  const liveSnowOn = remoteConfig?.flags.christmasSnow === true;
 
   return (
     <section data-testid="admin-console-view" className="w-full space-y-5">
@@ -52,17 +53,28 @@ export function AdminConsoleView({
         >
           {s.consoleHeading}
         </h2>
-        <Badge
-          variant={liveGuestOn ? 'primary' : 'neutral'}
-          data-testid="admin-console-live-status-badge"
-        >
-          {liveGuestOn ? (
-            <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <CloseIcon className="h-3.5 w-3.5 shrink-0" />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge
+            variant={liveGuestOn ? 'primary' : 'neutral'}
+            data-testid="admin-console-live-status-badge"
+          >
+            {liveGuestOn ? (
+              <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <CloseIcon className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}</span>
+          </Badge>
+          {liveSnowOn && (
+            <Badge
+              variant="neutral"
+              data-testid="admin-console-live-snow-badge"
+            >
+              <SnowflakeIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>{s.liveSnowOnBadge}</span>
+            </Badge>
           )}
-          <span>{liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}</span>
-        </Badge>
+        </div>
       </div>
 
       <SegmentedControl<AdminConsoleTab>
