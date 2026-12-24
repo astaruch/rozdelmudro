@@ -25,6 +25,7 @@ const META_DIR = resolve(GALLERY_DIR, '.meta');
 const FLOWS_META_PATH = resolve(GALLERY_DIR, '.flows.json');
 const TEST_RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const RESULTS_JSON_PATH = resolve(GALLERY_DIR, 'playwright-results.json');
+const COVERAGE_SUMMARY_PATH = resolve(ROOT_DIR, 'coverage-visual', 'summary.json');
 
 function parseArgs(argv) {
   const opts = {
@@ -33,6 +34,7 @@ function parseArgs(argv) {
     headSha: '',
     baseBuildId: '',
     headBuildId: '',
+    scenarios: '',
   };
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
@@ -40,8 +42,21 @@ function parseArgs(argv) {
     else if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
     else if (arg.startsWith('--base-build-id=')) opts.baseBuildId = arg.slice('--base-build-id='.length);
     else if (arg.startsWith('--head-build-id=')) opts.headBuildId = arg.slice('--head-build-id='.length);
+    else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
   }
   return opts;
+}
+
+function loadVisualCoverage(headSha) {
+  if (!existsSync(COVERAGE_SUMMARY_PATH)) return null;
+  try {
+    const cov = JSON.parse(readFileSync(COVERAGE_SUMMARY_PATH, 'utf8'));
+    const shaMismatch = Boolean(headSha && cov.headSha && cov.headSha !== headSha);
+    const stale = !cov.complete || shaMismatch;
+    return { ...cov, shaMismatch, stale };
+  } catch {
+    return null;
+  }
 }
 
 function walkFiles(dir, out = []) {
@@ -640,6 +655,36 @@ function buildHtml(manifest) {
   .modal-caption { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
   .modal-content img { display: block; max-width: 90vw; height: auto; cursor: zoom-out; border-radius: 6px; }
 
+  /* Coverage View */
+  .cov-banner { border: 1px solid #d97706; border-left: 4px solid #b45309; background: #fef3c7; color: #78350f; border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; }
+  .cov-banner.info { border-color: #0284c7; border-left-color: #0369a1; background: #e0f2fe; color: #0c4a6e; }
+  .cov-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .cov-kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .cov-kpi-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .cov-kpi-val { font-size: 22px; font-weight: 800; margin: 4px 0 2px; color: var(--text); }
+  .cov-kpi-sub { font-size: 11px; color: var(--muted); }
+  .cov-section-title { font-size: 14px; font-weight: 700; margin: 18px 0 8px; }
+  .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; margin-bottom: 16px; }
+  .cov-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .cov-table th { text-align: left; padding: 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: #f8fafc; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .cov-table td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+  .cov-table tr:last-child td { border-bottom: none; }
+  .cov-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-word; }
+  .cov-file-cell { white-space: nowrap; }
+  .cov-file-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .cov-file-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
+  .cov-num-sub { font-size: 10px; color: var(--muted); }
+  .cov-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+  .cov-pill.primary { background: #dcfce7; color: #14532d; border-color: #15803d; }
+  .cov-pill.visible-only { background: #e0f2fe; color: #0c4a6e; border-color: #0284c7; }
+  .cov-pill.transit-only { background: #fef3c7; color: #78350f; border-color: #d97706; border-style: dashed; }
+  .cov-pill.uncovered { background: #ffe4e6; color: #9f1239; border-color: #be123c; }
+  .cov-pill.test-compat-shim { background: #e2e8f0; color: #334155; border-color: #64748b; }
+  .cov-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .cov-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid #64748b; background: #fff; color: var(--text); cursor: pointer; }
+  .cov-chip:hover { background: #e0f2fe; border-color: #0284c7; }
+  .cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+
   @media (max-width: 960px) {
     .shell { grid-template-columns: 1fr; }
     .rail { display: none; }
@@ -968,6 +1013,7 @@ function buildHtml(manifest) {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (zoomModal.classList.contains('open')) return;
+    if (activeScope === 'smart:coverage') return;
     if (viewMode !== 'focus' || !focusedId) return;
     const list = getVisibleScenarios();
     const idx = list.findIndex((s) => s.id === focusedId);
@@ -1053,6 +1099,10 @@ function buildHtml(manifest) {
     };
     addSmart('smart:flagged', '⚑ Flagged', flaggedCount, 'flag');
     addSmart('smart:issues', '≠ Changed / Warnings', issuesCount, 'warn');
+    const covBadge = MANIFEST.coverage && MANIFEST.coverage.headline
+      ? MANIFEST.coverage.headline.featureVisible + '/' + MANIFEST.coverage.headline.featureTotal
+      : '—';
+    addSmart('smart:coverage', '◎ Coverage', covBadge, '');
 
     const railFlows = document.getElementById('rail-flows');
     railFlows.replaceChildren();
@@ -1060,6 +1110,7 @@ function buildHtml(manifest) {
     mobileSel.replaceChildren();
     mobileSel.appendChild(el('option', { value: 'smart:flagged', text: '⚑ Flagged (' + flaggedCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:issues', text: '≠ Issues (' + issuesCount + ')' }));
+    mobileSel.appendChild(el('option', { value: 'smart:coverage', text: '◎ Coverage (' + covBadge + ')' }));
 
     for (const fId of orderedFlowIds) {
       const fMeta = flowMap.get(fId);
@@ -1845,9 +1896,256 @@ function buildHtml(manifest) {
     return el('div', { className: 'focus-shell' }, [spotlight, inspector]);
   };
 
+  let covFilter = 'all';
+
+  const formatCovCell = (m) => {
+    if (!m || !m.total) {
+      return el('td', { className: 'cov-num' }, [el('div', { text: '—' }), el('div', { className: 'cov-num-sub', text: '0/0' })]);
+    }
+    return el('td', { className: 'cov-num' }, [
+      el('div', { style: 'font-weight:600;', text: m.pct.toFixed(1) + '%' }),
+      el('div', { className: 'cov-num-sub', text: m.covered + '/' + m.total }),
+    ]);
+  };
+
+  const formatCovMetric = (m) => {
+    if (!m || !m.total) return '— (0/0)';
+    return m.pct.toFixed(1) + '% (' + m.covered + '/' + m.total + ')';
+  };
+
+  const covStatusMeta = (status) => {
+    if (status === 'primary') return { symbol: '✓', label: 'Primary' };
+    if (status === 'visible-only') return { symbol: '◐', label: 'Visible only' };
+    if (status === 'transit-only') return { symbol: '↦', label: 'Transit only' };
+    if (status === 'test-compat-shim') return { symbol: '○', label: 'Test shim' };
+    return { symbol: '✕', label: 'Uncovered' };
+  };
+
+  const buildFileCell = (fullPath) => {
+    const slash = fullPath.lastIndexOf('/');
+    const fileName = slash >= 0 ? fullPath.slice(slash + 1) : fullPath;
+    const rawDir = slash >= 0 ? fullPath.slice(0, slash) : '';
+    let dirLabel = rawDir ? rawDir + '/' : '';
+    if (rawDir === 'src/components') dirLabel = 'components/';
+    else if (rawDir.startsWith('src/components/')) dirLabel = rawDir.slice('src/components/'.length) + '/';
+    return el('td', { className: 'cov-file-cell', title: fullPath }, [
+      el('div', { className: 'cov-file-name', text: fileName }),
+      dirLabel ? el('div', { className: 'cov-file-dir', text: dirLabel }) : null,
+    ]);
+  };
+
+  const jumpToScenarioFocus = (scenarioRef) => {
+    activeScope = 'flow:' + scenarioRef.flow;
+    localFilter = 'all';
+    viewMode = 'focus';
+    focusedId = scenarioRef.id;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderAll();
+  };
+
+  const renderCoverageWorkspace = (ws) => {
+    const cov = MANIFEST.coverage;
+    ws.appendChild(el('div', { className: 'flow-header' }, [
+      el('div', {}, [
+        el('h2', { text: 'Visual & JS Coverage' }),
+        el('p', {
+          className: 'flow-summary',
+          text: 'Visible at Capture (React Fiber DOM) is tracked strictly separately from JS Executed (Playwright V8, incl. driver setup).',
+        }),
+      ]),
+    ]));
+
+    if (!cov) {
+      ws.appendChild(el('div', {
+        className: 'cov-banner info',
+        text: 'No visual coverage report found yet. Run "npm run visual:coverage" and then "npm run visual:gallery" to populate this panel.',
+      }));
+      return;
+    }
+
+    if (cov.stale || !cov.complete || MANIFEST.filtered) {
+      const reasons = [];
+      if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios)');
+      if (!cov.complete) reasons.push('coverage run was partial (' + cov.capturedCount + '/' + cov.totalScenarios + ' scenarios, failed=' + (cov.failedCount || 0) + ')');
+      if (cov.shaMismatch) reasons.push('coverage SHA (' + cov.headSha + ') differs from gallery SHA (' + MANIFEST.headSha + ')');
+      ws.appendChild(el('div', {
+        className: 'cov-banner',
+        text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
+      }));
+    }
+
+    const totalArea = (cov.areas || []).find((a) => a.area === 'Total (visual scope)');
+    const kpis = el('div', { className: 'cov-kpis' }, [
+      el('div', { className: 'cov-kpi' }, [
+        el('div', { className: 'cov-kpi-label', text: 'Visible at Capture (Features)' }),
+        el('div', { className: 'cov-kpi-val', text: cov.headline.featureVisible + ' / ' + cov.headline.featureTotal }),
+        el('div', { className: 'cov-kpi-sub', text: 'Live non-UI components (excl. test shim)' }),
+      ]),
+      el('div', { className: 'cov-kpi' }, [
+        el('div', { className: 'cov-kpi-label', text: 'Primary Targeted' }),
+        el('div', { className: 'cov-kpi-val', text: cov.headline.featurePrimary + ' / ' + cov.headline.featureTotal }),
+        el('div', { className: 'cov-kpi-sub', text: 'Explicit scenario componentFile targets' }),
+      ]),
+      el('div', { className: 'cov-kpi' }, [
+        el('div', { className: 'cov-kpi-label', text: 'UI Primitives Visible' }),
+        el('div', { className: 'cov-kpi-val', text: cov.headline.uiVisible + ' / ' + cov.headline.uiTotal }),
+        el('div', { className: 'cov-kpi-sub', text: 'src/components/ui/*.tsx' }),
+      ]),
+      el('div', { className: 'cov-kpi' }, [
+        el('div', { className: 'cov-kpi-label', text: 'JS Executed Branches (incl. setup)' }),
+        el('div', { className: 'cov-kpi-val', text: totalArea && totalArea.branches ? totalArea.branches.pct.toFixed(1) + '%' : '—' }),
+        el('div', { className: 'cov-kpi-sub', text: totalArea && totalArea.branches ? totalArea.branches.covered + ' / ' + totalArea.branches.total + ' (separate from capture)' : '' }),
+      ]),
+    ]);
+    ws.appendChild(kpis);
+
+    // Filter pills
+    const filterDefs = [
+      ['all', 'All'],
+      ['uncovered', 'Uncovered'],
+      ['transit-only', 'Transit-Only'],
+      ['visible-only', 'Visible Only'],
+      ['primary', 'Primary'],
+      ['ui', 'UI Primitives'],
+      ['sync', 'Sync & App'],
+    ];
+    const filterGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Filter coverage items' });
+    for (const [key, label] of filterDefs) {
+      filterGroup.appendChild(el('button', {
+        type: 'button',
+        className: covFilter === key ? 'active' : '',
+        'aria-pressed': String(covFilter === key),
+        text: label,
+        onclick: () => { covFilter = key; renderWorkspace(); },
+      }));
+    }
+    ws.appendChild(el('div', { style: 'margin-bottom:14px;' }, [filterGroup]));
+
+    const q = searchQuery.trim().toLowerCase();
+
+    if (covFilter !== 'sync') {
+      const rows = (cov.components || []).filter((c) => {
+        if (q && !c.file.toLowerCase().includes(q)) return false;
+        if (covFilter === 'ui') return c.kind === 'ui';
+        if (covFilter === 'uncovered') return c.status === 'uncovered';
+        if (covFilter === 'transit-only') return c.status === 'transit-only';
+        if (covFilter === 'visible-only') return c.status === 'visible-only';
+        if (covFilter === 'primary') return c.status === 'primary';
+        return true;
+      });
+
+      const table = el('table', { className: 'cov-table' });
+      table.appendChild(el('thead', {}, [
+        el('tr', {}, [
+          el('th', { text: 'Component' }),
+          el('th', { text: 'Status' }),
+          el('th', { text: 'Scenarios' }),
+          el('th', { text: 'Branches', className: 'cov-num' }),
+          el('th', { text: 'Lines', className: 'cov-num' }),
+        ]),
+      ]));
+      const tbody = el('tbody');
+      if (rows.length === 0) {
+        tbody.appendChild(el('tr', {}, [
+          el('td', { colspan: '5', style: 'color:var(--muted);padding:14px;', text: 'No components match this filter or search.' }),
+        ]));
+      }
+      for (const c of rows) {
+        const meta = covStatusMeta(c.status);
+        const chips = el('div', { className: 'cov-chips' });
+        const list = c.primaryIn.length > 0 ? c.primaryIn : c.visibleIn;
+        const shown = list.slice(0, 6);
+        for (const ref of shown) {
+          chips.appendChild(el('button', {
+            type: 'button',
+            className: 'cov-chip',
+            title: 'Open ' + ref.id + ' in Focus mode: ' + ref.title,
+            text: ref.id,
+            onclick: () => jumpToScenarioFocus(ref),
+          }));
+        }
+        if (list.length > 6) {
+          chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);align-self:center;', text: '+' + (list.length - 6) + ' more' }));
+        }
+        if (list.length === 0) {
+          chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);', text: '—' }));
+        }
+
+        tbody.appendChild(el('tr', {}, [
+          buildFileCell(c.file),
+          el('td', {}, [el('span', { className: 'cov-pill ' + c.status, text: meta.symbol + ' ' + meta.label })]),
+          el('td', {}, [chips]),
+          formatCovCell(c.executed && c.executed.branches),
+          formatCovCell(c.executed && c.executed.lines),
+        ]));
+      }
+      table.appendChild(tbody);
+      ws.appendChild(el('div', { className: 'cov-table-wrap' }, [table]));
+    }
+
+    // Area & Monolith summary tables
+    ws.appendChild(el('h3', { className: 'cov-section-title', text: 'JS Executed Summary by Area (V8, incl. driver setup)' }));
+    const areaTable = el('table', { className: 'cov-table' });
+    areaTable.appendChild(el('thead', {}, [
+      el('tr', {}, [
+        el('th', { text: 'Area' }),
+        el('th', { text: 'Files', className: 'cov-num' }),
+        el('th', { text: 'Lines', className: 'cov-num' }),
+        el('th', { text: 'Functions', className: 'cov-num' }),
+        el('th', { text: 'Branches', className: 'cov-num' }),
+        el('th', { text: 'Uncovered', className: 'cov-num' }),
+      ]),
+    ]));
+    const areaBody = el('tbody');
+    for (const a of (cov.areas || [])) {
+      areaBody.appendChild(el('tr', {}, [
+        el('td', { className: 'cov-file', text: a.area }),
+        el('td', { className: 'cov-num', text: String(a.files) }),
+        el('td', { className: 'cov-num', text: formatCovMetric(a.lines) }),
+        el('td', { className: 'cov-num', text: formatCovMetric(a.functions) }),
+        el('td', { className: 'cov-num', text: formatCovMetric(a.branches) }),
+        el('td', { className: 'cov-num', text: String(a.uncoveredBranches) }),
+      ]));
+    }
+    areaTable.appendChild(areaBody);
+    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [areaTable]));
+
+    ws.appendChild(el('h3', { className: 'cov-section-title', text: 'Core Monoliths (Sync & App)' }));
+    const monoTable = el('table', { className: 'cov-table' });
+    monoTable.appendChild(el('thead', {}, [
+      el('tr', {}, [
+        el('th', { text: 'File' }),
+        el('th', { text: 'Lines', className: 'cov-num' }),
+        el('th', { text: 'Functions', className: 'cov-num' }),
+        el('th', { text: 'Branches', className: 'cov-num' }),
+      ]),
+    ]));
+    const monoBody = el('tbody');
+    for (const m of (cov.monoliths || []).filter((x) => !q || x.file.toLowerCase().includes(q))) {
+      monoBody.appendChild(el('tr', {}, [
+        buildFileCell(m.file),
+        formatCovCell(m.executed && m.executed.lines),
+        formatCovCell(m.executed && m.executed.functions),
+        formatCovCell(m.executed && m.executed.branches),
+      ]));
+    }
+    monoTable.appendChild(monoBody);
+    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [monoTable]));
+
+    ws.appendChild(el('p', {
+      className: 'flow-summary',
+      text: 'Full HTML reports (never merged — different transforms): Visual V8 → coverage-visual/html/index.html · Vitest V8 → coverage/index.html',
+    }));
+  };
+
   const renderWorkspace = () => {
     const ws = document.getElementById('workspace');
     ws.replaceChildren();
+
+    if (activeScope === 'smart:coverage') {
+      renderCoverageWorkspace(ws);
+      return;
+    }
 
     const isFlowScope = activeScope.startsWith('flow:');
     const fId = isFlowScope ? Number(activeScope.slice(5)) : null;
@@ -2046,10 +2344,13 @@ function main() {
     overflowTotal: scenarios.reduce((acc, s) => acc + ((s.metrics?.overflowPx || 0) > 0 ? 1 : 0), 0),
   };
 
+  const coverage = loadVisualCoverage(opts.headSha);
+
   const manifest = {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     mode: opts.mode,
+    filtered: Boolean(opts.scenarios),
     baseRef: opts.baseRef,
     headSha: opts.headSha,
     baseBuildId: opts.baseBuildId,
@@ -2057,6 +2358,7 @@ function main() {
     viewport: '393x852',
     theme: 'light',
     summary,
+    coverage,
     flows,
     scenarios,
   };
