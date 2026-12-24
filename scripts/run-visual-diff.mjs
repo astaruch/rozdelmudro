@@ -283,7 +283,7 @@ async function main() {
     process.exit(exitCode);
   }
 
-  const genStatus = runSync(process.execPath, [
+  const genArgs = [
     resolve(ROOT_DIR, 'scripts/generate-visual-gallery.mjs'),
     `--mode=${opts.mode}`,
     `--base-ref=${baseRef}`,
@@ -291,7 +291,11 @@ async function main() {
     `--base-build-id=${baseBuildId}`,
     `--head-build-id=${headBuildId}`,
     `--scenarios=${opts.scenarios}`,
-  ]);
+  ];
+  if (opts.base) {
+    genArgs.push(`--compare-base=${opts.base}`);
+  }
+  const genStatus = runSync(process.execPath, genArgs);
   if (exitCode === 0 && genStatus !== 0) {
     exitCode = genStatus;
   }

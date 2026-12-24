@@ -235,7 +235,7 @@
          - ~~Install `@vitest/coverage-v8` (`npm run test:coverage`) to collect per-file/per-folder unit & component coverage data ahead of architecture refactoring.~~ *(Landed in PR 1 `feat/vitest-coverage`, baseline recorded in item #17 below.)*
          - ~~PR 2 (`feat/visual-coverage`): unified `visual:coverage` mode combining a React Fiber visible-DOM inventory with Playwright V8 JS coverage (`ast-v8-to-istanbul`, `coverage-visual/`) and the Workbench Coverage panel.~~ *(Landed in `feat/visual-coverage`, baseline recorded in item #19 below.)*
       2. **PR 3 — Remaining Visual Flows & CI:**
-         - Flows 1 (Welcome Landing, Home Dashboard, Create Trip, Paste Invite, Approval Gate), 9 (Account Settings), 10 (Platform Admin Console & Feature Flags), and 11 (Global Banners, PWA Install/Guide & Notification Inbox).
+         - ~~Flows 1 (Welcome Landing, Home Dashboard, Create Trip, Paste Invite, Approval Gate), 9 (Account Settings), 10 (Platform Admin Console & Feature Flags), and 11 (Global Banners, PWA Install/Guide & Notification Inbox).~~ *(Landed in `feat/visual-flows-entry-account-admin`, bringing the suite to 11 flows / 76 scenarios; baseline refreshed in item #19 below.)*
          - Vitest contract test pinning `window.__RM_LOCAL_SYNC_BRIDGE__`.
          - Optional non-blocking CI artifact job in `.github/workflows/ci.yml` + live `README.md` CI / Coverage badge follow-up.
          - Dedicated feature-completeness reviewer pass auditing all user-facing features/controls against captured screens.
@@ -262,19 +262,19 @@
     | `Total (all)` | 122 | 80.6% (16171/20069) | 78.6% (2811/3578) | 74.0% (14485/19587) | 5102 |
 18. **Flag-Guarded Christmas Snowfall UI (`christmas_snowflakes_ui_flag`):**
     - *What landed:* Deploy-skew-safe non-empty subset merge contract in `functions/src/featureFlags.ts` (`ALLOWED_FEATURE_FLAG_KEYS = ['guestMode', 'christmasSnow']`, preserving omitted keys from `existing` inside the transaction); `christmasSnow` (`defaultValue: false`, `flag_snow=on|off`) in `src/flags/{registry,resolver,FeatureFlagsContext}` with a 60-minute TTL-gated `visibilitychange` refresh and dynamic `FEATURE_FLAG_NAMES` serialization in `firebaseRepository.ts` / `localRepository.ts`; generalized multi-flag `AdminFeatureFlagsTab` draft/confirm builder + secondary `Snow: ON` live badge in `AdminConsoleView` + monochrome `SnowflakeIcon` UI primitive; `src/theme/snowPreference.ts` (shared `useSyncExternalStore` `rm_christmas_snow` preference store with storage-error fallback, cross-tab sync, Shared-PC wipe reset, live `prefers-reduced-motion` hook, and pure WCAG 2.2 SC 2.2.2 `resolveSnowPresentation` gate); `src/components/shared/SnowfallOverlay.tsx` (branched 6-point monochrome SVG snowflakes behind opaque cards via `isolate` + `-z-10` using WCAG-verified `--rm-snow` hex tokens, hidden under `prefers-reduced-motion` / `forced-colors` / `print`); lowest-priority one-time neutral `<Callout>` notice in `AppStatusBanners.tsx` with focus recovery + polite `role="status"` announcements; conditional `AppearanceCard` `<SwitchRow>`; full SK/CS/EN copy + guardrails (`--rm-snow` contrast pairs, `christmasSnow` default parity, Czech `snežen`/`vianoč` checks) and `christmasSnow.test.tsx`. *(Production rollout note: both `deploy-pages.yml` and `deploy-firebase.yml` run automatically on push to `main`; wait for `deploy-firebase.yml` to finish before saving changes in Admin → Flags.)*
-19. **Visual Coverage Baseline — React Fiber Visible DOM + V8 JS Executed (`feat/visual-coverage`, `4b84f46` / `v1.3.0`):**
+19. **Visual Coverage Baseline — React Fiber Visible DOM + V8 JS Executed (`feat/visual-flows-entry-account-admin`, base `e7e80fe` / `v1.3.0`):**
     - *Tooling:* Direct devDeps `ast-v8-to-istanbul@1.1.1`, `@vitest/istanbul-lib-coverage@2.2.0`, `@vitest/istanbul-lib-report@2.2.0` (`0` new transitive packages, `0` shipped changes); `e2e-visual/coverageProbe.ts` + `scripts/build-visual-coverage.mjs` (+ `.d.mts` + Vitest tests); `--mode=coverage` (`npm run visual:coverage`) writing isolated `dist-visual-coverage/` and `coverage-visual/`; unknown-flag rejection & generator exit-code propagation in `scripts/run-visual-diff.mjs`; ignore updates across `.gitignore`, `eslint.config.js`, `.gitleaks.toml`, `.semgrepignore`, `.dockerignore`; and the **◎ Coverage** Smart View in `scripts/generate-visual-gallery.mjs` (non-wrapping basenames + subtle folder sub-labels).
-    - *Headline (`47 / 47` scenarios, `selfCheck=PASS`, `COMPLETE`):* **Feature components visible at capture `24 / 44`** (primary targeted: `18 / 44`; `TripSettingsPanel.tsx` classified `test-compat-shim`, `SnowfallOverlay.tsx` added in `v1.3.0` is flag-off/uncovered), **UI primitives visible `11 / 12`** (only `SelectableRow.tsx` not visible). `5` of the `20` uncaptured feature components execute only in transit (`HomeView`, `CreateTripPanel`, `TripHydrationCard`, `PwaInstallBanner`, `NotificationInboxModal`).
+    - *Headline (`76 / 76` scenarios across `11` flows, `selfCheck=PASS`, `COMPLETE` — up from `47 / 47` in PR #27):* **Feature components visible at capture `42 / 44`** (primary targeted: `38 / 44`; up from `24 / 44` visible / `18 / 44` primary; `TripSettingsPanel.tsx` classified `test-compat-shim`), **UI primitives visible `12 / 12`** (up from `11 / 12`). Only `2` live feature components remain uncaptured (Phase 3 fault-injection / error states): `TripHydrationCard.tsx` (transit-only JS) and `SyncDiagnosticsDisclosure.tsx`.
 
     | Area (JS Executed, incl. setup) | Files | Lines | Functions | Branches | Uncovered Branches |
     | :--- | ---: | ---: | ---: | ---: | ---: |
-    | `src/components` | 46 | 41.6% (1955/4703) | 42.8% (431/1007) | 29.1% (1624/5575) | 3951 |
-    | `src/components/ui` | 12 | 43.9% (151/344) | 63.2% (48/76) | 40.4% (195/483) | 288 |
-    | `src/sync` | 9 | 29.7% (2301/7736) | 34.1% (377/1105) | 18.8% (1339/7124) | 5785 |
-    | `src/App.tsx` | 1 | 39.6% (381/961) | 41.5% (66/159) | 38.0% (319/839) | 520 |
-    | `Total (visual scope)` | 68 | 34.8% (4788/13744) | 39.3% (922/2347) | 24.8% (3477/14021) | 10544 |
+    | `src/components` | 46 | 53.6% (2523/4703) | 53.7% (541/1007) | 41.1% (2293/5575) | 3282 |
+    | `src/components/ui` | 12 | 46.2% (159/344) | 69.7% (53/76) | 52.8% (255/483) | 228 |
+    | `src/sync` | 9 | 33.4% (2582/7736) | 38.4% (424/1105) | 20.8% (1485/7124) | 5639 |
+    | `src/App.tsx` | 1 | 51.7% (497/961) | 54.7% (87/159) | 49.5% (415/839) | 424 |
+    | `Total (visual scope)` | 68 | 41.9% (5761/13744) | 47.1% (1105/2347) | 31.7% (4448/14021) | 9573 |
 
-    *Key monoliths (V8 executed, never merged with Vitest):* `SyncContext.tsx` `23.3%` branches (`733/3152`), `App.tsx` `38.0%` (`319/839`), `localRepository.ts` `24.8%` (`356/1436`), `firebaseRepository.ts` `0.7%` (`9/1282`, local-mode build).
+    *Key monoliths (V8 executed, never merged with Vitest):* `SyncContext.tsx` `25.6%` branches (`807/3152`), `App.tsx` `49.5%` (`415/839`), `localRepository.ts` `27.6%` (`397/1436`), `firebaseRepository.ts` `0.7%` (`9/1282`, local-mode build).
 
 ---
 

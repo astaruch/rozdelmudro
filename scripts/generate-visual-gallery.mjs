@@ -8,6 +8,7 @@
  *                                    auto-generated inline-SVG Flow Maps,
  *                                    Grid/Focus modes, and clickable triage)
  */
+import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -17,6 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ROOT_DIR = process.cwd();
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
@@ -31,6 +33,7 @@ function parseArgs(argv) {
   const opts = {
     mode: 'gallery',
     baseRef: '',
+    compareBase: '',
     headSha: '',
     baseBuildId: '',
     headBuildId: '',
@@ -39,12 +42,100 @@ function parseArgs(argv) {
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
     else if (arg.startsWith('--base-ref=')) opts.baseRef = arg.slice('--base-ref='.length);
+    else if (arg.startsWith('--compare-base=')) opts.compareBase = arg.slice('--compare-base='.length);
     else if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
     else if (arg.startsWith('--base-build-id=')) opts.baseBuildId = arg.slice('--base-build-id='.length);
     else if (arg.startsWith('--head-build-id=')) opts.headBuildId = arg.slice('--head-build-id='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
   }
   return opts;
+}
+
+/**
+ * Extracts string `VisualScenario.id` values from TypeScript scenario sources
+ * while ignoring numeric `FlowMeta.id` declarations.
+ */
+export function extractScenarioIdsFromSource(source) {
+  const ids = new Set();
+  if (typeof source !== 'string' || source.length === 0) return ids;
+  const regex = /^\s+id:\s*['"]([A-Za-z0-9_-]+)['"]\s*,/gm;
+  let match;
+  while ((match = regex.exec(source)) !== null) {
+    ids.add(match[1]);
+  }
+  return ids;
+}
+
+export function computeScenarioIsNew(scenarioId, baseIds) {
+  if (!baseIds) return false;
+  return !baseIds.has(scenarioId);
+}
+
+function runGitCapture(args, cwd) {
+  const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (res.status !== 0) return '';
+  return (res.stdout || '').trim();
+}
+
+/**
+ * Reads scenario IDs from the branch merge-base (defaulting to origin/main -> main)
+ * so the workbench can highlight newly added scenarios. Returns `{ baseRef: '', ids: null }`
+ * cleanly when git is unavailable or HEAD matches the base commit.
+ */
+export function loadBaseScenarioIds(compareBase = '', rootDir = ROOT_DIR) {
+  const headSha = runGitCapture(['rev-parse', 'HEAD'], rootDir);
+  if (!headSha) return { baseRef: '', ids: null };
+
+  let baseSha = '';
+  let baseLabel = '';
+  if (compareBase) {
+    baseLabel = compareBase;
+    baseSha =
+      runGitCapture(['merge-base', 'HEAD', compareBase], rootDir) ||
+      runGitCapture(['rev-parse', compareBase], rootDir);
+  } else {
+    for (const candidate of ['origin/main', 'main']) {
+      const mb = runGitCapture(['merge-base', 'HEAD', candidate], rootDir);
+      if (mb) {
+        baseSha = mb;
+        baseLabel = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!baseSha || baseSha === headSha) {
+    return { baseRef: '', ids: null };
+  }
+
+  const flowFilesRaw = runGitCapture(
+    ['ls-tree', '-r', '--name-only', baseSha, '--', 'e2e-visual/flows'],
+    rootDir,
+  );
+  const files = flowFilesRaw
+    ? flowFilesRaw
+        .split('\n')
+        .map((f) => f.trim())
+        .filter((f) => f.endsWith('.ts'))
+    : [];
+  const scenariosEntry = runGitCapture(
+    ['ls-tree', '--name-only', baseSha, '--', 'e2e-visual/scenarios.ts'],
+    rootDir,
+  );
+  if (scenariosEntry) files.push(scenariosEntry);
+
+  const ids = new Set();
+  for (const relPath of files) {
+    const content = runGitCapture(['show', `${baseSha}:${relPath}`], rootDir);
+    for (const id of extractScenarioIdsFromSource(content)) {
+      ids.add(id);
+    }
+  }
+
+  return {
+    baseRef: `${baseLabel} (${baseSha.slice(0, 7)})`,
+    ids,
+  };
 }
 
 function loadVisualCoverage(headSha) {
@@ -327,6 +418,7 @@ function buildHtml(manifest) {
   }
   .count-pill.flag { background: var(--danger-soft); color: var(--danger); }
   .count-pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .count-pill.info { background: var(--info-soft); color: var(--info); }
   .progress-box {
     margin-top: auto;
     padding: 10px;
@@ -1037,6 +1129,9 @@ function buildHtml(manifest) {
     if (activeScope === 'smart:flagged') {
       return MANIFEST.scenarios.filter((s) => isFlagged(s.id));
     }
+    if (activeScope === 'smart:new') {
+      return MANIFEST.scenarios.filter((s) => Boolean(s.isNew));
+    }
     if (activeScope === 'smart:issues') {
       return MANIFEST.scenarios.filter((s) => hasRealIssue(s));
     }
@@ -1052,6 +1147,7 @@ function buildHtml(manifest) {
     const q = searchQuery.trim().toLowerCase();
     return base.filter((s) => {
       if (localFilter === 'unreviewed' && getStatus(s.id) !== 'unreviewed') return false;
+      if (localFilter === 'new' && !s.isNew) return false;
       if (localFilter === 'flagged' && !isFlagged(s.id)) return false;
       if (localFilter === 'issues' && !hasRealIssue(s)) return false;
       if (q) {
@@ -1064,6 +1160,7 @@ function buildHtml(manifest) {
 
   const updateMetaAndRail = () => {
     const flaggedCount = buildFeedbackItems().length;
+    const newCount = MANIFEST.scenarios.filter((s) => Boolean(s.isNew)).length;
     const issuesCount = MANIFEST.scenarios.filter(hasRealIssue).length;
     const reviewedCount = MANIFEST.scenarios.filter((s) => getStatus(s.id) !== 'unreviewed').length;
     const total = MANIFEST.scenarios.length;
@@ -1098,6 +1195,7 @@ function buildHtml(manifest) {
       );
     };
     addSmart('smart:flagged', '⚑ Flagged', flaggedCount, 'flag');
+    addSmart('smart:new', '✦ New', newCount, 'info');
     addSmart('smart:issues', '≠ Changed / Warnings', issuesCount, 'warn');
     const covBadge = MANIFEST.coverage && MANIFEST.coverage.headline
       ? MANIFEST.coverage.headline.featureVisible + '/' + MANIFEST.coverage.headline.featureTotal
@@ -1109,6 +1207,7 @@ function buildHtml(manifest) {
     const mobileSel = document.getElementById('mobile-flow-select');
     mobileSel.replaceChildren();
     mobileSel.appendChild(el('option', { value: 'smart:flagged', text: '⚑ Flagged (' + flaggedCount + ')' }));
+    mobileSel.appendChild(el('option', { value: 'smart:new', text: '✦ New (' + newCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:issues', text: '≠ Issues (' + issuesCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:coverage', text: '◎ Coverage (' + covBadge + ')' }));
 
@@ -1118,6 +1217,7 @@ function buildHtml(manifest) {
       const items = MANIFEST.scenarios.filter((s) => s.flow === fId);
       const done = items.filter((s) => getStatus(s.id) !== 'unreviewed').length;
       const flg = items.filter((s) => isFlagged(s.id)).length;
+      const newInFlow = items.filter((s) => Boolean(s.isNew)).length;
       const key = 'flow:' + fId;
       railFlows.appendChild(
         el('button', {
@@ -1133,12 +1233,16 @@ function buildHtml(manifest) {
         }, [
           el('span', { className: 'rail-title', text: fId + '. ' + title }),
           el('span', { className: 'rail-badges' }, [
+            newInFlow > 0 ? el('span', { className: 'count-pill info', text: '+' + newInFlow }) : null,
             flg > 0 ? el('span', { className: 'count-pill flag', text: '⚑ ' + flg }) : null,
             el('span', { className: 'count-pill', text: done + '/' + items.length }),
           ]),
         ]),
       );
-      mobileSel.appendChild(el('option', { value: key, text: fId + '. ' + title + ' (' + done + '/' + items.length + ')' }));
+      mobileSel.appendChild(el('option', {
+        value: key,
+        text: fId + '. ' + title + ' (' + done + '/' + items.length + (newInFlow > 0 ? ' · +' + newInFlow + ' new' : '') + ')',
+      }));
     }
     mobileSel.value = activeScope;
   };
@@ -1537,24 +1641,30 @@ function buildHtml(manifest) {
 
   const buildChecksPills = (s) => {
     const pills = [];
+    const checkPills = [];
+    if (s.isNew) {
+      pills.push(el('span', { className: 'pill info', text: '✦ New' }));
+    }
     if (s.diffStatus === 'changed') {
-      pills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
     }
     if (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1) {
-      pills.push(el('span', { className: 'pill bad', text: '! overflow: ' + s.metrics.overflowPx + 'px' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + s.metrics.overflowPx + 'px' }));
     }
     if (s.metrics.axeViolations > 0) {
-      pills.push(el('span', { className: 'pill bad', text: '✕ a11y: ' + s.metrics.axeViolations }));
+      checkPills.push(el('span', { className: 'pill bad', text: '✕ a11y: ' + s.metrics.axeViolations }));
     }
     if (s.metrics.consoleErrors.length > 0) {
-      pills.push(el('span', { className: 'pill bad', text: '✕ errors: ' + s.metrics.consoleErrors.length }));
+      checkPills.push(el('span', { className: 'pill bad', text: '✕ errors: ' + s.metrics.consoleErrors.length }));
     }
     if (s.metrics.undersizedTouchTargets > 0) {
-      pills.push(el('span', { className: 'pill warn', text: '! touch<44: ' + s.metrics.undersizedTouchTargets }));
+      checkPills.push(el('span', { className: 'pill warn', text: '! touch<44: ' + s.metrics.undersizedTouchTargets }));
     }
-    if (pills.length === 0) {
+    if (checkPills.length === 0) {
       const okLabel = s.diffStatus === 'same' ? '✓ 0 px diff · checks passed' : '✓ Checks passed';
       pills.push(el('span', { className: 'pill good', text: okLabel }));
+    } else {
+      pills.push(...checkPills);
     }
     if (s.tallImagePath) {
       pills.push(el('span', { className: 'pill info', text: 'Scrollable sheet' }));
@@ -2157,20 +2267,30 @@ function buildHtml(manifest) {
       ? (fMeta ? fMeta.title : 'Flow ' + fId)
       : activeScope === 'smart:flagged'
         ? 'Flagged for Follow-Up'
-        : 'Changed Screens & Warnings';
+        : activeScope === 'smart:new'
+          ? 'Newly Added Screens'
+          : 'Changed Screens & Warnings';
     const headerSummary = isFlowScope
       ? (fMeta ? fMeta.summary : '')
       : activeScope === 'smart:flagged'
         ? 'Every screen marked Flag, Copy / i18n, or carrying a review note across all flows.'
-        : 'Screens with pixel diffs, layout overflow, accessibility findings, or console errors.';
+        : activeScope === 'smart:new'
+          ? 'Scenarios added on this branch compared to ' + (MANIFEST.newBaseRef || 'main') + '.'
+          : 'Screens with pixel diffs, layout overflow, accessibility findings, or console errors.';
 
     const filterGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Filter screens' });
     const fDefs = [
       ['all', 'All (' + scopeScenarios.length + ')'],
+    ];
+    const newInScope = scopeScenarios.filter((s) => Boolean(s.isNew)).length;
+    if (activeScope !== 'smart:new' && newInScope > 0) {
+      fDefs.push(['new', '✦ New (' + newInScope + ')']);
+    }
+    fDefs.push(
       ['unreviewed', 'Unreviewed'],
       ['flagged', 'Flagged'],
       ['issues', 'Issues'],
-    ];
+    );
     for (const [key, label] of fDefs) {
       filterGroup.appendChild(
         el('button', {
@@ -2240,9 +2360,11 @@ function buildHtml(manifest) {
         className: 'empty',
         text: activeScope === 'smart:flagged'
           ? 'Nothing flagged yet. Pick a flow on the left and mark any issue you spot.'
-          : activeScope === 'smart:issues'
-            ? 'All automated checks passed — zero pixel diffs, zero overflow, zero a11y issues.'
-            : 'No screens match this filter or search.',
+          : activeScope === 'smart:new'
+            ? 'No newly added scenarios compared to ' + (MANIFEST.newBaseRef || 'main') + '.'
+            : activeScope === 'smart:issues'
+              ? 'All automated checks passed — zero pixel diffs, zero overflow, zero a11y issues.'
+              : 'No screens match this filter or search.',
       }));
       return;
     }
@@ -2276,6 +2398,7 @@ function main() {
 
   const pwResults = loadPlaywrightResults();
   const resultFiles = walkFiles(TEST_RESULTS_DIR);
+  const baseScenarioInfo = loadBaseScenarioIds(opts.compareBase, ROOT_DIR);
 
   const flows = existsSync(FLOWS_META_PATH)
     ? JSON.parse(readFileSync(FLOWS_META_PATH, 'utf8'))
@@ -2313,6 +2436,7 @@ function main() {
 
       return {
         ...meta,
+        isNew: computeScenarioIsNew(meta.id, baseScenarioInfo.ids),
         diffStatus,
         diffPixels,
         baseImagePath,
@@ -2337,6 +2461,7 @@ function main() {
 
   const summary = {
     total: scenarios.length,
+    newCount: scenarios.filter((s) => s.isNew).length,
     same: scenarios.filter((s) => s.diffStatus === 'same').length,
     changed: scenarios.filter((s) => s.diffStatus === 'changed').length,
     captured: scenarios.filter((s) => s.diffStatus === 'captured').length,
@@ -2352,6 +2477,7 @@ function main() {
     mode: opts.mode,
     filtered: Boolean(opts.scenarios),
     baseRef: opts.baseRef,
+    newBaseRef: baseScenarioInfo.baseRef,
     headSha: opts.headSha,
     baseBuildId: opts.baseBuildId,
     headBuildId: opts.headBuildId,
@@ -2367,8 +2493,10 @@ function main() {
   writeFileSync(resolve(GALLERY_DIR, 'index.html'), buildHtml(manifest), 'utf8');
 
   console.log(
-    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, captured=${summary.captured}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal})`,
+    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, captured=${summary.captured}, new=${summary.newCount}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal})`,
   );
 }
 
-main();
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main();
+}
