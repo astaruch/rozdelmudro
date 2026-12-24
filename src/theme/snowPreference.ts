@@ -21,6 +21,7 @@ export const CHRISTMAS_SNOW_STORAGE_KEY = 'rm_christmas_snow';
 export type SnowPreference = 'on' | 'off' | null;
 
 let memoryPreference: SnowPreference | undefined = undefined;
+let storageWriteFailed = false;
 const listeners = new Set<() => void>();
 let storageListenerAttached = false;
 
@@ -42,9 +43,17 @@ function emitChange(): void {
 }
 
 function handleStorageEvent(event: StorageEvent): void {
+  if (
+    typeof window !== 'undefined' &&
+    event.storageArea &&
+    event.storageArea !== window.localStorage
+  ) {
+    return;
+  }
   if (event.key !== null && event.key !== CHRISTMAS_SNOW_STORAGE_KEY) {
     return;
   }
+  storageWriteFailed = false;
   memoryPreference = parseSnowPreference(event.newValue);
   emitChange();
 }
@@ -63,6 +72,9 @@ function syncStorageListener(): void {
 }
 
 export function readSnowPreference(): SnowPreference {
+  if (storageWriteFailed) {
+    return memoryPreference ?? null;
+  }
   if (typeof window !== 'undefined') {
     try {
       const stored = window.localStorage.getItem(CHRISTMAS_SNOW_STORAGE_KEY);
@@ -86,14 +98,22 @@ export function setSnowPreference(next: 'on' | 'off'): void {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, next);
+      storageWriteFailed = false;
     } catch {
-      // Keep in-memory fallback when storage throws
+      storageWriteFailed = true;
+      // Clear any stale key so a reload does not resume a stale stored 'on'
+      try {
+        window.localStorage.removeItem(CHRISTMAS_SNOW_STORAGE_KEY);
+      } catch {
+        // Ignore removal errors when storage is completely blocked
+      }
     }
   }
   emitChange();
 }
 
 export function resetSnowPreferenceMemory(): void {
+  storageWriteFailed = false;
   memoryPreference = null;
   emitChange();
 }
@@ -119,42 +139,64 @@ export function useSnowPreference(): [SnowPreference, (next: 'on' | 'off') => vo
   return [preference, update];
 }
 
-function getSystemReducedMotion(): boolean {
+function readMediaQueryMatch(query: string): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return false;
   }
   try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return Boolean(window.matchMedia(query)?.matches);
   } catch {
     return false;
   }
 }
 
-export function usePrefersReducedMotion(): boolean {
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(getSystemReducedMotion);
+function useMediaQueryMatch(query: string): boolean {
+  const [matches, setMatches] = useState<boolean>(() => readMediaQueryMatch(query));
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return;
     }
-    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setPrefersReducedMotion(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => {
-      setPrefersReducedMotion(event.matches);
-    };
-    mql.addEventListener('change', onChange);
-    return () => {
-      mql.removeEventListener('change', onChange);
-    };
-  }, []);
+    try {
+      const mql = window.matchMedia(query);
+      if (!mql) return;
+      setMatches(Boolean(mql.matches));
+      if (typeof mql.addEventListener !== 'function') {
+        return;
+      }
+      const onChange = (event: MediaQueryListEvent) => {
+        setMatches(Boolean(event.matches));
+      };
+      mql.addEventListener('change', onChange);
+      return () => {
+        try {
+          mql.removeEventListener('change', onChange);
+        } catch {
+          // Ignore cleanup errors on synthetic MediaQueryList stubs
+        }
+      };
+    } catch {
+      return;
+    }
+  }, [query]);
 
-  return prefersReducedMotion;
+  return matches;
+}
+
+export function usePrefersReducedMotion(): boolean {
+  return useMediaQueryMatch('(prefers-reduced-motion: reduce)');
+}
+
+export function useForcedColors(): boolean {
+  return useMediaQueryMatch('(forced-colors: active)');
 }
 
 export interface SnowPresentationInput {
   flagEnabled: boolean;
   isColdFlagsPending: boolean;
   prefersReducedMotion: boolean;
+  forcedColorsActive?: boolean;
+  isAccountLoading?: boolean;
   preference: SnowPreference;
   activeScreenKind: ActiveScreenKind;
   route: ActiveRoute;
@@ -172,7 +214,9 @@ export interface SnowPresentationResult {
 /**
  * Pure presentation gate enforcing "no snow without a visible off switch" (WCAG 2.2 SC 2.2.2):
  * - Suppresses snow on screens without Profile or during loading/error recovery
- *   (`booting`, `landing`, `invite`, `degraded`, and hydrating/failed trips).
+ *   (`booting`, `landing`, `invite`, `degraded`, `isAccountLoading`, and hydrating/failed trips).
+ * - Suppresses both snow and notice under `prefers-reduced-motion: reduce` and
+ *   `forced-colors: active` so the UI never claims snow is falling while CSS hides it.
  * - Shows a one-time neutral notice on `home`/`trip` (excluding `add`/`account`) while
  *   `preference === null` and no higher-priority banner is active.
  * - While undecided (`preference === null`), snow only runs when a stop control is visible
@@ -183,10 +227,16 @@ export function resolveSnowPresentation(input: SnowPresentationInput): SnowPrese
     input.activeScreenKind === 'home' ||
     input.activeScreenKind === 'guest-home' ||
     input.activeScreenKind === 'signed-empty' ||
-    input.activeScreenKind === 'account' ||
+    (input.activeScreenKind === 'account' && input.isAccountLoading !== true) ||
     (input.activeScreenKind === 'trip' && input.hasActiveTrip);
 
-  if (!input.flagEnabled || input.isColdFlagsPending || input.prefersReducedMotion || !allowedScreen) {
+  if (
+    !input.flagEnabled ||
+    input.isColdFlagsPending ||
+    input.prefersReducedMotion ||
+    input.forcedColorsActive === true ||
+    !allowedScreen
+  ) {
     return {
       allowedScreen,
       showNotice: false,

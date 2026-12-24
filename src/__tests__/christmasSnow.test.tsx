@@ -152,6 +152,30 @@ describe('Christmas Snowflakes UI — pure gate, preference store, notice & Appe
         showNotice: false,
         showSnow: false,
       });
+      expect(
+        resolveSnowPresentation(
+          makeBasePresentationInput({ forcedColorsActive: true, preference: null }),
+        ),
+      ).toEqual({
+        allowedScreen: true,
+        showNotice: false,
+        showSnow: false,
+      });
+      expect(
+        resolveSnowPresentation(
+          makeBasePresentationInput({
+            activeScreenKind: 'account',
+            route: 'account',
+            accountSubView: 'profile',
+            isAccountLoading: true,
+            preference: null,
+          }),
+        ),
+      ).toEqual({
+        allowedScreen: false,
+        showNotice: false,
+        showSnow: false,
+      });
     });
 
     it('enforces "no snow without a visible off switch" while preference is undecided (null)', () => {
@@ -259,6 +283,44 @@ describe('Christmas Snowflakes UI — pure gate, preference store, notice & Appe
 
       getSpy.mockRestore();
       setSpy.mockRestore();
+    });
+
+    it('preserves in-memory "off" when ONLY localStorage.setItem throws QuotaExceededError (getItem succeeds)', () => {
+      // Case A: no stored key, setItem throws -> memory 'off' MUST win over getItem() === null
+      const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      });
+      expect(readSnowPreference()).toBeNull();
+      setSnowPreference('off');
+      expect(readSnowPreference()).toBe('off');
+      setSpy.mockRestore();
+
+      // Case B: pre-existing stored 'on', setItem throws on 'off' -> memory 'off' wins and stale 'on' is cleared
+      resetSnowPreferenceMemory();
+      window.localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, 'on');
+      expect(readSnowPreference()).toBe('on');
+      const setSpy2 = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      });
+      setSnowPreference('off');
+      expect(readSnowPreference()).toBe('off');
+      expect(window.localStorage.getItem(CHRISTMAS_SNOW_STORAGE_KEY)).toBeNull();
+      setSpy2.mockRestore();
+    });
+
+    it('treats invalid stored values as null and ignores non-localStorage storage events', () => {
+      window.localStorage.setItem(CHRISTMAS_SNOW_STORAGE_KEY, 'maybe');
+      expect(readSnowPreference()).toBeNull();
+
+      setSnowPreference('off');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: CHRISTMAS_SNOW_STORAGE_KEY,
+          newValue: 'on',
+          storageArea: window.sessionStorage,
+        }),
+      );
+      expect(readSnowPreference()).toBe('off');
     });
 
     it('clears rm_christmas_snow during wipeAllLocalData and syncs cross-tab storage events', async () => {
