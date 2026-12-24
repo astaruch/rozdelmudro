@@ -27,6 +27,7 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   collection,
   connectFirestoreEmulator,
   deleteDoc,
@@ -95,6 +96,7 @@ import type {
 import { appUpdateManager, isExactServiceWorkerScope } from '../pwa/appUpdateManager';
 import {
   LOCAL_TAB_ID,
+  notifySiblingTabsToReleaseHandles,
   wipeAllLocalData,
   WIPE_BROADCAST_CHANNEL_NAME,
   type WipeAllLocalDataResult,
@@ -506,38 +508,77 @@ export async function findExistingScopedServiceWorkerRegistration(): Promise<
   }
 }
 
+async function hasExistingMessagingIndexedDb(): Promise<boolean> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+    return false;
+  }
+  try {
+    const dbs = await indexedDB.databases();
+    return dbs.some((info) => info.name === 'firebase-messaging-database');
+  } catch {
+    return false;
+  }
+}
+
 export async function revokeBrowserPushSubscription(
   app: FirebaseApp | null,
   importMessaging: () => Promise<typeof import('firebase/messaging') | undefined> = () =>
     import('firebase/messaging'),
+  options?: { hasStoredPushState?: boolean },
 ): Promise<{
   sdkRevoked: boolean;
   w3cUnsubscribed: boolean;
 }> {
+  let scopedReg: ServiceWorkerRegistration | undefined;
+  let existingSub: PushSubscription | null = null;
+  try {
+    scopedReg = await findExistingScopedServiceWorkerRegistration();
+    existingSub = (await scopedReg?.pushManager?.getSubscription?.().catch(() => null)) ?? null;
+  } catch {
+    // Best-effort read-only W3C push lookup (never calls navigator.serviceWorker.register)
+  }
+
   let sdkRevoked = false;
-  if (app) {
-    try {
-      const messagingMod = await importMessaging();
-      if (messagingMod && typeof messagingMod.isSupported === 'function') {
-        const supported = await messagingMod.isSupported().catch(() => false);
-        if (supported) {
-          const deleted = await messagingMod
-            .deleteToken(messagingMod.getMessaging(app))
-            .catch(() => false);
-          sdkRevoked = deleted === true;
+  if (app && scopedReg) {
+    const shouldRevokeSdkToken =
+      Boolean(options?.hasStoredPushState) ||
+      Boolean(existingSub) ||
+      (await hasExistingMessagingIndexedDb());
+    if (shouldRevokeSdkToken) {
+      try {
+        const messagingMod = await importMessaging();
+        if (messagingMod && typeof messagingMod.isSupported === 'function') {
+          const supported = await messagingMod.isSupported().catch(() => false);
+          if (supported) {
+            const messaging = messagingMod.getMessaging(app);
+            // Attach our existing scoped SW registration so `@firebase/messaging`'s
+            // `deleteToken()` revokes cleanly instead of attempting a 404 `/firebase-messaging-sw.js` register.
+            if (
+              messaging &&
+              typeof messaging === 'object' &&
+              !(messaging as { swRegistration?: ServiceWorkerRegistration }).swRegistration
+            ) {
+              try {
+                (messaging as { swRegistration?: ServiceWorkerRegistration }).swRegistration =
+                  scopedReg;
+              } catch {
+                // Ignore if messaging instance is frozen/proxied
+              }
+            }
+            const deleted = await messagingMod.deleteToken(messaging).catch(() => false);
+            sdkRevoked = deleted === true;
+          }
         }
+      } catch {
+        // Ignore SDK token cleanup errors so W3C pushManager unsubscribe always proceeds
       }
-    } catch {
-      // Ignore SDK token cleanup errors so W3C pushManager unsubscribe always proceeds
     }
   }
 
   let w3cUnsubscribed = false;
   try {
-    const reg = await findExistingScopedServiceWorkerRegistration();
-    const sub = await reg?.pushManager?.getSubscription?.().catch(() => null);
-    if (sub && typeof sub.unsubscribe === 'function') {
-      w3cUnsubscribed = Boolean(await sub.unsubscribe().catch(() => false));
+    if (existingSub && typeof existingSub.unsubscribe === 'function') {
+      w3cUnsubscribed = Boolean(await existingSub.unsubscribe().catch(() => false));
     }
   } catch {
     // Best-effort read-only W3C push cleanup (never calls navigator.serviceWorker.register)
@@ -561,13 +602,84 @@ interface FirebaseRuntime {
   config: FirebaseEnvConfig;
   inFlightAuthPromise: Promise<User> | null;
   wipeChannel: BroadcastChannel | null;
+  hasReceivedAuthSnapshot: boolean;
 }
 
+interface AuthChangeSubscriber {
+  seenInitial: boolean;
+  prevFingerprint: string;
+  onUserState: (user: User | null) => void;
+}
+
+const SIBLING_WIPE_SIGNOUT_MAX_AGE_MS = 1_000;
+const TEARDOWN_STEP_TIMEOUT_MS = 2_000;
+
 let activeRuntime: FirebaseRuntime | null = null;
+let activeWipeCount = 0;
 let externalWipeEpoch = 0;
 const activeTripSnapshotUnsubscribers = new Set<() => void>();
 const authUidListeners = new Set<(uid: string | null) => void>();
+const authChangeSubscribers = new Set<AuthChangeSubscriber>();
+const wipeResetCallbacks = new Set<() => void>();
 let activeAuthUidUnsubscribe: (() => void) | null = null;
+
+function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    }, timeoutMs);
+    promise.then(
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      },
+    );
+  });
+}
+
+function runWipeResetCallbacks(): void {
+  for (const reset of Array.from(wipeResetCallbacks)) {
+    try {
+      reset();
+    } catch {
+      // Keep repository reset hooks isolated
+    }
+  }
+}
+
+function removeStaleAppCheckContainers(): void {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    return;
+  }
+  try {
+    const containers = document.querySelectorAll('[id^="fire_app_check_"]');
+    containers.forEach((el) => {
+      el.parentNode?.removeChild(el);
+    });
+  } catch {
+    // Ignore DOM cleanup errors in restricted environments
+  }
+}
+
+function buildAuthUserFingerprint(user: User | null): string {
+  return user
+    ? `${user.uid}:${Boolean(user.isAnonymous)}:${Boolean(user.emailVerified)}`
+    : 'signed-out';
+}
 
 function notifyAuthUidListeners(uid: string | null): void {
   for (const listener of Array.from(authUidListeners)) {
@@ -589,6 +701,10 @@ function detachActiveAuthUidListener(): void {
       // Ignore teardown errors during Shared-PC Wipe
     }
   }
+  for (const sub of authChangeSubscribers) {
+    sub.seenInitial = false;
+    sub.prevFingerprint = '';
+  }
   notifyAuthUidListeners(null);
 }
 
@@ -607,6 +723,14 @@ function attachActiveAuthUidListener(rt: FirebaseRuntime): void {
       return;
     }
     notifyAuthUidListeners(user?.uid ?? null);
+    for (const sub of Array.from(authChangeSubscribers)) {
+      try {
+        sub.onUserState(user);
+      } catch {
+        // Keep auth change subscribers isolated
+      }
+    }
+    rt.hasReceivedAuthSnapshot = true;
   });
 }
 
@@ -626,6 +750,12 @@ function detachAllActiveTripSnapshotListeners(): void {
 }
 
 function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
+  if (activeWipeCount > 0) {
+    throw new SyncEngineError(
+      'NETWORK_ERROR',
+      'Device wipe is currently in progress. Please retry in a moment.',
+    );
+  }
   if (activeRuntime) {
     return activeRuntime;
   }
@@ -641,13 +771,16 @@ function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
       ...(config.messagingSenderId ? { messagingSenderId: config.messagingSenderId } : {}),
     });
 
-  // Initialize App Check (reCAPTCHA Enterprise) BEFORE Auth, Firestore, and Functions
+  // Initialize App Check (reCAPTCHA Enterprise) BEFORE Auth, Firestore, and Functions.
+  // Clear any leftover `[id^="fire_app_check_"]` DOM container from a prior deleted app first so
+  // `grecaptcha.render()` never throws "reCAPTCHA has already been rendered in this element" and hangs.
   if (
     !config.useEmulator &&
     Boolean(config.appId) &&
     config.recaptchaSiteKey &&
     existingApps.length === 0
   ) {
+    removeStaleAppCheckContainers();
     try {
       initializeAppCheck(app, {
         provider: new ReCaptchaEnterpriseProvider(config.recaptchaSiteKey),
@@ -705,6 +838,7 @@ function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
     config,
     inFlightAuthPromise: null,
     wipeChannel: null,
+    hasReceivedAuthSnapshot: false,
   };
   attachActiveAuthUidListener(activeRuntime);
 
@@ -714,7 +848,7 @@ function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
       const wipeChannel = new globalThis.BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
       activeRuntime.wipeChannel = wipeChannel;
       wipeChannel.onmessage = (event) => {
-        const data = event.data as { type?: unknown; senderTabId?: unknown } | null;
+        const data = event.data as { type?: unknown; senderTabId?: unknown; atMs?: unknown } | null;
         if (data?.type !== 'wipe-requested') {
           return;
         }
@@ -724,13 +858,36 @@ function getOrInitRuntime(config: FirebaseEnvConfig): FirebaseRuntime {
         externalWipeEpoch += 1;
         detachAllActiveTripSnapshotListeners();
         detachActiveAuthUidListener();
+        runWipeResetCallbacks();
         const currentRt = activeRuntime;
         if (currentRt && currentRt.app === app) {
           activeRuntime = null;
           currentRt.wipeChannel = null;
-          void terminate(currentRt.db)
-            .catch(() => undefined)
-            .then(() => deleteApp(currentRt.app).catch(() => undefined));
+          // Only run signOut() when the wipe broadcast is fresh (< 1s old). If this sibling tab
+          // was suspended on mobile and wakes seconds later after User B already signed in on Tab 1,
+          // calling signOut() would delete User B's shared `firebase:authUser:*` key from IndexedDB!
+          const isFreshWipeBroadcast =
+            typeof data.atMs === 'number' &&
+            Number.isFinite(data.atMs) &&
+            Math.abs(Date.now() - data.atMs) < SIBLING_WIPE_SIGNOUT_MAX_AGE_MS;
+          activeWipeCount += 1;
+          void (async () => {
+            try {
+              if (currentRt.inFlightAuthPromise) {
+                await awaitBounded(currentRt.inFlightAuthPromise, 1_000);
+              }
+              if (isFreshWipeBroadcast) {
+                await awaitBounded(signOut(currentRt.auth), TEARDOWN_STEP_TIMEOUT_MS);
+              }
+              await awaitBounded(terminate(currentRt.db), TEARDOWN_STEP_TIMEOUT_MS);
+              await awaitBounded(deleteApp(currentRt.app), TEARDOWN_STEP_TIMEOUT_MS);
+            } finally {
+              if (!activeRuntime) {
+                removeStaleAppCheckContainers();
+              }
+              activeWipeCount = Math.max(0, activeWipeCount - 1);
+            }
+          })();
         }
         try {
           wipeChannel.close();
@@ -823,6 +980,14 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       expenses: Expense[];
     }
   >();
+  wipeResetCallbacks.add(() => {
+    adminCache = null;
+    userProfileCache = null;
+    inFlightUserProfile = null;
+    inFlightRecoverPromise = null;
+    authReadyRecordedRuntime = null;
+    tripLedgerCache.clear();
+  });
 
   function setTripLedgerCacheEntry(
     tripId: string,
@@ -1419,43 +1584,56 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     },
 
     subscribeToAuthChanges(listener: () => void): () => void {
-      const rt = getRuntime();
-      let seenInitial = false;
-      let prevFingerprint = '';
-      return onAuthStateChanged(rt.auth, (user) => {
-        if (user && !user.isAnonymous) {
-          markHadSignedInSession();
-        }
-        const nextFingerprint = user
-          ? `${user.uid}:${Boolean(user.isAnonymous)}:${Boolean(user.emailVerified)}`
-          : 'signed-out';
-        if (!seenInitial) {
-          seenInitial = true;
-          prevFingerprint = nextFingerprint;
-          return;
-        }
-        if (nextFingerprint !== prevFingerprint) {
-          prevFingerprint = nextFingerprint;
-          const nextUid = user?.uid ?? '';
-          if (adminCache && adminCache.uid !== nextUid) {
-            adminCache = null;
+      // Zero-init invariant: NEVER call getRuntime()/getOrInitRuntime() here so post-wipe
+      // subscriptions on InviteJoinView / Account settings do not resurrect Firebase App /
+      // App Check / Auth / Firestore on disk while `isWipedSession === true`.
+      // Seed `seenInitial` ONLY when the active runtime has already received its first
+      // `onAuthStateChanged` snapshot — otherwise cold-booting while `currentUser` is still `null`
+      // would treat the restored user snapshot as a live sign-in transition and double-refresh.
+      const hasSnapshot = activeRuntime?.hasReceivedAuthSnapshot === true;
+      const subscriber: AuthChangeSubscriber = {
+        seenInitial: hasSnapshot,
+        prevFingerprint:
+          hasSnapshot && activeRuntime
+            ? buildAuthUserFingerprint(activeRuntime.auth.currentUser)
+            : '',
+        onUserState: (user) => {
+          if (user && !user.isAnonymous) {
+            markHadSignedInSession();
           }
-          if (userProfileCache && userProfileCache.uid !== nextUid) {
-            userProfileCache = null;
+          const nextFingerprint = buildAuthUserFingerprint(user);
+          if (!subscriber.seenInitial) {
+            subscriber.seenInitial = true;
+            subscriber.prevFingerprint = nextFingerprint;
+            return;
           }
-          if (inFlightUserProfile && inFlightUserProfile.uid !== nextUid) {
-            inFlightUserProfile = null;
+          if (nextFingerprint !== subscriber.prevFingerprint) {
+            subscriber.prevFingerprint = nextFingerprint;
+            const nextUid = user?.uid ?? '';
+            if (adminCache && adminCache.uid !== nextUid) {
+              adminCache = null;
+            }
+            if (userProfileCache && userProfileCache.uid !== nextUid) {
+              userProfileCache = null;
+            }
+            if (inFlightUserProfile && inFlightUserProfile.uid !== nextUid) {
+              inFlightUserProfile = null;
+            }
+            if (!nextUid) {
+              tripLedgerCache.clear();
+            }
+            // Notify on authenticated state transitions OR unexpected SDK session invalidation
+            // (intentional wipeAndSignOut clears the persisted flag before calling signOut).
+            if (user || hasPersistedSignedInSession()) {
+              listener();
+            }
           }
-          if (!nextUid) {
-            tripLedgerCache.clear();
-          }
-          // Notify on authenticated state transitions OR unexpected SDK session invalidation
-          // (intentional wipeAndSignOut clears the persisted flag before calling signOut).
-          if (user || hasPersistedSignedInSession()) {
-            listener();
-          }
-        }
-      });
+        },
+      };
+      authChangeSubscribers.add(subscriber);
+      return () => {
+        authChangeSubscribers.delete(subscriber);
+      };
     },
 
     async getAccountStatus(): Promise<SyncAccountStatus> {
@@ -1839,7 +2017,10 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         clearCachedInviteSecrets();
       }
       tripLedgerCache.clear();
+      let hadStoredGuestPush = false;
       if (prevAnonymousUid) {
+        const prevPushState = readLocalPushRegistrationState(prevAnonymousUid);
+        hadStoredGuestPush = Boolean(prevPushState.slotId || prevPushState.token);
         clearLocalPushRegistrationState(prevAnonymousUid);
       }
       const rt = activeRuntime;
@@ -1847,7 +2028,9 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       // Always invalidate/rotate any browser SW push subscription & FCM token on Discard so a shared
       // token registered on `users/{anonUid}.fcmTokens` becomes UNREGISTERED at FCM (P2-1).
       // (`SyncContext.completeAnonymousTransfer` re-registers once afterwards when `pushEnabled` is true.)
-      await revokeBrowserPushSubscription(rt?.app ?? null);
+      await revokeBrowserPushSubscription(rt?.app ?? null, undefined, {
+        hasStoredPushState: hadStoredGuestPush,
+      });
     },
 
     async sendPasswordReset(email: string): Promise<void> {
@@ -2644,6 +2827,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         }
       >(rt.functions, 'joinTrip', MUTATION_CALLABLE_OPTIONS);
 
+      const wipeEpochAtStart = externalWipeEpoch;
       try {
         const res = await rpc({
           tripId: input.tripId,
@@ -2653,6 +2837,9 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
           ...(input.pin ? { pin: input.pin } : {}),
           ...(input.confirmAccountTakeover ? { confirmAccountTakeover: true } : {}),
         });
+        if (externalWipeEpoch !== wipeEpochAtStart || activeRuntime !== rt) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session was cleared while joining trip.');
+        }
         const raw = res.data ?? {};
         const resolvedTripId =
           typeof raw.tripId === 'string' && raw.tripId ? raw.tripId : input.tripId;
@@ -2713,6 +2900,9 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
           }
         }
 
+        if (externalWipeEpoch !== wipeEpochAtStart || activeRuntime !== rt) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session was cleared while joining trip.');
+        }
         writeCachedInviteSecret(resolvedTripId, input.inviteSecret.trim());
         tripLedgerCache.delete(resolvedTripId);
         return {
@@ -3384,7 +3574,9 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       const prevState = readLocalPushRegistrationState(uid);
       clearLocalPushRegistrationState(uid);
 
-      await revokeBrowserPushSubscription(rt.app);
+      await revokeBrowserPushSubscription(rt.app, undefined, {
+        hasStoredPushState: Boolean(prevState.slotId || prevState.token),
+      });
 
       try {
         const userRef = doc(rt.db, 'users', uid);
@@ -3823,13 +4015,15 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
     },
 
     async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {
-      clearHadSignedInSession();
-      detachAllActiveTripSnapshotListeners();
-      detachActiveAuthUidListener();
-      const rt = activeRuntime;
-      activeRuntime = null;
-      if (rt) {
-        if (rt.wipeChannel) {
+      activeWipeCount += 1;
+      try {
+        externalWipeEpoch += 1;
+        clearHadSignedInSession();
+        detachAllActiveTripSnapshotListeners();
+        detachActiveAuthUidListener();
+        const rt = activeRuntime;
+        activeRuntime = null;
+        if (rt?.wipeChannel) {
           try {
             rt.wipeChannel.close();
           } catch {
@@ -3837,13 +4031,19 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
           }
           rt.wipeChannel = null;
         }
-        const signedInUid = rt.auth.currentUser?.uid;
-        if (signedInUid) {
-          const prevPushState = readLocalPushRegistrationState(signedInUid);
-          clearLocalPushRegistrationState(signedInUid);
-          let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([
+        // Broadcast wipe to sibling tabs EARLY (before clearIndexedDbPersistence and wipeAllLocalData)
+        // so sibling tabs release multi-tab Firestore/Auth handles in parallel with Tab 1 teardown.
+        notifySiblingTabsToReleaseHandles(LOCAL_TAB_ID);
+
+        if (rt) {
+          if (rt.inFlightAuthPromise) {
+            await awaitBounded(rt.inFlightAuthPromise, 1_000);
+          }
+          const signedInUid = rt.auth.currentUser?.uid;
+          if (signedInUid) {
+            const prevPushState = readLocalPushRegistrationState(signedInUid);
+            clearLocalPushRegistrationState(signedInUid);
+            await awaitBounded(
               Promise.allSettled([
                 (async () => {
                   if (!prevPushState.slotId && !prevPushState.token) {
@@ -3882,57 +4082,34 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
                     }
                   });
                 })(),
-                (async () => {
-                  const messagingMod = await import('firebase/messaging');
-                  if (!messagingMod || typeof messagingMod.isSupported !== 'function') {
-                    return;
-                  }
-                  const supported = await messagingMod.isSupported().catch(() => false);
-                  if (supported) {
-                    await messagingMod
-                      .deleteToken(messagingMod.getMessaging(rt.app))
-                      .catch(() => false);
-                  }
-                })(),
+                revokeBrowserPushSubscription(rt.app, undefined, {
+                  hasStoredPushState: Boolean(prevPushState.slotId || prevPushState.token),
+                }),
               ]),
-              new Promise<void>((resolve) => {
-                cleanupTimer = setTimeout(resolve, 2_000);
-              }),
-            ]);
-          } catch {
-            // Ignore offline or blocked push cleanup errors so shared-PC wipe never hangs
-          } finally {
-            if (cleanupTimer !== undefined) {
-              clearTimeout(cleanupTimer);
-            }
+              TEARDOWN_STEP_TIMEOUT_MS,
+            );
           }
-        }
 
-        try {
-          await signOut(rt.auth);
-        } catch {
-          // Ignore offline signOut errors before cache wipe
+          await awaitBounded(signOut(rt.auth), TEARDOWN_STEP_TIMEOUT_MS);
+          await awaitBounded(terminate(rt.db), TEARDOWN_STEP_TIMEOUT_MS);
+          if (typeof clearIndexedDbPersistence === 'function') {
+            await awaitBounded(clearIndexedDbPersistence(rt.db), 1_500);
+          }
+          await awaitBounded(deleteApp(rt.app), TEARDOWN_STEP_TIMEOUT_MS);
         }
-        try {
-          await terminate(rt.db);
-        } catch {
-          // Ignore terminate errors if already terminated
-        }
-        try {
-          await deleteApp(rt.app);
-        } catch {
-          // Ignore deleteApp errors
-        }
+        removeStaleAppCheckContainers();
+        adminCache = null;
+        userProfileCache = null;
+        inFlightUserProfile = null;
+        inFlightRecoverPromise = null;
+        authReadyRecordedRuntime = null;
+        tripLedgerCache.clear();
+        clearSyncStageDiagnostics();
+        await closeLocalRepositoryDb();
+        return await wipeAllLocalData({ firebaseProjectId: config.projectId });
+      } finally {
+        activeWipeCount = Math.max(0, activeWipeCount - 1);
       }
-      adminCache = null;
-      userProfileCache = null;
-      inFlightUserProfile = null;
-      inFlightRecoverPromise = null;
-      authReadyRecordedRuntime = null;
-      tripLedgerCache.clear();
-      clearSyncStageDiagnostics();
-      await closeLocalRepositoryDb();
-      return wipeAllLocalData({ firebaseProjectId: config.projectId });
     },
   };
 }
