@@ -425,10 +425,11 @@ export function InviteJoinView({
     if (!claimed && !alreadyInTrips) {
       return;
     }
-    if (autoEnterInFlightRef.current) {
+    if (autoEnterInFlightRef.current || submitInFlightRef.current) {
       return;
     }
     autoEnterInFlightRef.current = true;
+    submitInFlightRef.current = true;
 
     if (alreadyInTrips) {
       const resumedExpenseId = consumePendingExpenseDeepLink(activeTripInviteId);
@@ -439,6 +440,7 @@ export function InviteJoinView({
         })
         .finally(() => {
           autoEnterInFlightRef.current = false;
+          submitInFlightRef.current = false;
           setSubmittingAction(null);
         });
       return;
@@ -457,10 +459,12 @@ export function InviteJoinView({
         })
         .finally(() => {
           autoEnterInFlightRef.current = false;
+          submitInFlightRef.current = false;
           setSubmittingAction(null);
         });
     } else {
       autoEnterInFlightRef.current = false;
+      submitInFlightRef.current = false;
     }
   }, [
     acceptInvite,
