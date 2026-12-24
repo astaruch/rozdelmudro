@@ -29,4 +29,5 @@ regexes = [
   '''eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ1X2Fub25fb2xkIn0\.signature_ok''',
   '''eyJhbGciOiJSUzI1NiJ9\.eyJzdWIiOiJ1X2Fub25fc3F1YXQifQ\.sig123456''',
   '''rm_pending_guest_trips_v1''',
+  '''velmi-bezpecne-heslo-14''',
 ]
