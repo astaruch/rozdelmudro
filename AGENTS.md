@@ -91,3 +91,17 @@ Code, security mirrors, tests, and documentation **must never drift apart**:
    - `npm test -- --run` (includes `designAndI18nGuardrails.test.ts`)
    - `VITE_BASE_PATH=/rozdelmudro/ npm run build`
    - `VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all`
+
+---
+
+## 8. Adding a New Feature Flag
+
+Feature flags are display/UX preferences only, never security or access control. Complete all steps in one branch:
+1. **Registry (`src/flags/registry.ts`):** Add the flag name to `FeatureFlagName` and its definition to `FEATURE_FLAG_REGISTRY` (`name`, `defaultValue`, unique lowercase `flag_*` `urlKey`, `allowUrlOverride: false` unless anyone may safely toggle it via URL). `FEATURE_FLAG_NAMES` and `DEFAULT_FEATURE_FLAGS` derive automatically.
+2. **Backend (`functions/src/featureFlags.ts`):** Update `ALLOWED_FEATURE_FLAG_KEYS`, `BackendFeatureFlagsValues`, `DEFAULT_BACKEND_FEATURE_FLAGS` (matching the client default), and `mergedFlags` in `handleSetFeatureFlags` (preserving omitted keys for deploy-skew safety). A missing backend key makes every Admin flag save fail.
+3. **Admin UI & 3-Locale i18n (`src/i18n/adminFlagsStrings.ts`, `src/components/admin/adminFlagPresentation.ts`):** Add flat SK/CS/EN keys (short title, Flags title & description, Links caveat, confirm prompt) and register the flag in `ADMIN_FLAG_PRESENTATION`. Both `AdminFeatureFlagsTab` and `AdminShareLinksTab` auto-render from the registry.
+4. **Consumer & A11y Gates:** Read via `useFeatureFlags()`, respect `isColdFlagsPending`, and gate decorative/motion flags behind `prefers-reduced-motion`, `forced-colors`, `print`, and a persistent user opt-out in `AppearanceCard`.
+5. **Tests & Guardrails:** Cover flag ON/OFF, URL override, and omitted-key backend merge in `featureFlags.test.tsx`, `securityAndFunctions.test.ts`, `adminConsoleAndFlagsUi.test.tsx`, and `e2e/feature-flags-admin.spec.ts` (`344px` WCAG AA). Reuse `makeFeatureFlags()` / `makeRemoteFeatureFlagsConfig()` in `src/__tests__/helpers/featureFlagFixtures.ts`. `designAndI18nGuardrails.test.ts` enforces registry ↔ backend ↔ presentation parity automatically.
+6. **Docs & Rollout Order:** Sync `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/CLOUD_SETUP.md` §5b, and `docs/IMPLEMENTATION_STATUS.md`, run `npm run version:bump`, and **wait for `deploy-firebase.yml` (Cloud Functions) to finish before saving the new flag in Admin → Flags**.
+
+Do not add per-flag code to `hashRouter.ts`, `SyncContext.tsx`, the repositories, `AdminShareLinksTab.tsx`, `AdminFeatureFlagsTab.tsx`, or `firestore.rules` — they are registry-driven or flag-agnostic.
