@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useRef, useState, type FormEvent, type RefObject } from 'react';
 import { getDemoTripName } from '../../domain/demoTrip';
 import { useFeatureFlags } from '../../flags';
 import { ASYNC_BUSY_SHOW_DELAY_MS, useDelayedFlag } from '../../hooks/useDelayedFlag';
@@ -14,10 +14,10 @@ import type { SyncAccountStatus } from '../../sync/types';
 import { AccountCompareDialog } from '../AccountCompareDialog';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from '../auth/InlineAuthForm';
 import {
-  isIosInstallGuideEligible,
   isStandaloneDisplayMode,
   usePwaInstallState,
 } from '../PwaInstallBanner';
+import { SyncDiagnosticsDisclosure } from '../shared/SyncDiagnosticsDisclosure';
 import {
   AlertTriangleIcon,
   Badge,
@@ -25,7 +25,6 @@ import {
   Callout,
   Card,
   CheckIcon,
-  InfoCircleIcon,
   RefreshIcon,
   SelectableRow,
   SpinnerIcon,
@@ -230,11 +229,8 @@ export function WelcomeLandingView({
   );
   const pwaInstall = usePwaInstallState();
   const isStandaloneMode = pwaInstall.standalone || isStandaloneDisplayMode();
-  const showIosSevenDayNote = !isStandaloneMode && (pwaInstall.iosEligible || isIosInstallGuideEligible());
 
-  const [guestInfoOpen, setGuestInfoOpen] = useState<boolean>(false);
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
-  const guestInfoId = useId();
 
   if (isColdFlagsPending) {
     return (
@@ -339,71 +335,31 @@ export function WelcomeLandingView({
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-stretch gap-2">
-                <Button
-                  variant="secondary"
-                  fullWidth
-                  disabled={authTransition}
-                  data-testid="continue-as-guest-btn"
-                  onClick={onContinueAsGuest}
-                  className="flex-1"
-                >
-                  {obs.continueAsGuestBtn}
-                </Button>
-                <button
-                  type="button"
-                  data-testid="guest-info-toggle-btn"
-                  aria-expanded={guestInfoOpen}
-                  aria-controls={guestInfoId}
-                  aria-label={obs.guestInfoAriaLabel}
-                  title={obs.guestInfoAriaLabel}
-                  onClick={() => setGuestInfoOpen((prev) => !prev)}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 px-2.5 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] hover:bg-[var(--rm-subtle)] shrink-0 cursor-pointer"
-                >
-                  <InfoCircleIcon className="w-[18px] h-[18px] shrink-0" />
-                </button>
-              </div>
+              <Button
+                variant="secondary"
+                fullWidth
+                disabled={authTransition}
+                data-testid="continue-as-guest-btn"
+                onClick={onContinueAsGuest}
+              >
+                {obs.continueAsGuestBtn}
+              </Button>
 
-              {guestInfoOpen ? (
-                <Callout id={guestInfoId} variant="neutral" size="xs" data-testid="guest-info-callout">
-                  <div className="space-y-1">
-                    <p>{obs.guestInfoBody}</p>
-                    {showIosSevenDayNote && (
-                      <p className="font-semibold text-[var(--rm-text)]">
-                        {obs.guestInfoIosSevenDayNote}
-                      </p>
-                    )}
-                    <div>
-                      <Button
-                        type="button"
-                        variant="subtle"
-                        size="sm"
-                        data-testid="welcome-compare-options-btn"
-                        onClick={() => setCompareOpen(true)}
-                      >
-                        {obs.compareOptionsBtn}
-                      </Button>
-                    </div>
-                  </div>
-                </Callout>
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <p className="text-xs text-[var(--rm-muted)] break-words">{obs.inviteGuestHelper}</p>
-                  <Button
-                    type="button"
-                    variant="subtle"
-                    size="sm"
-                    data-testid="welcome-compare-options-btn"
-                    onClick={() => setCompareOpen(true)}
-                    className="shrink-0"
-                  >
-                    {obs.compareOptionsBtn}
-                  </Button>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <p className="text-xs text-[var(--rm-muted)] break-words">{obs.inviteGuestHelper}</p>
+                <Button
+                  type="button"
+                  variant="subtle"
+                  size="sm"
+                  data-testid="welcome-compare-options-btn"
+                  onClick={() => setCompareOpen(true)}
+                  className="shrink-0"
+                >
+                  {obs.compareOptionsBtn}
+                </Button>
+              </div>
               <AccountCompareDialog
                 open={compareOpen}
-                showIosSevenDayNote={showIosSevenDayNote}
                 onClose={() => setCompareOpen(false)}
               />
             </div>
@@ -834,6 +790,11 @@ export function DegradedHomeView({
             </Button>
           )}
         </div>
+        <SyncDiagnosticsDisclosure
+          detailsTestId="degraded-home-diagnostic-details"
+          stagesTestId="degraded-home-stage-diagnostics"
+          copyBtnTestId="copy-degraded-diagnostics-btn"
+        />
       </Card>
 
       <DemoTripEntryCard onOpenDemoTrip={onOpenDemoTrip} />

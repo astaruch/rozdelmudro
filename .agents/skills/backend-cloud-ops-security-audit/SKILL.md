@@ -16,7 +16,7 @@ description: >-
 
 Use this adversarial 7-lens rubric when auditing backend code, security rules, sync/auth, financial/payment logic, PWA CSP/SW, CI/CD deploy pipelines, scaling limits, or cloud docs in **RozdelMúdro v3**.
 
-- **Pure L0 rubric:** When loaded by an orchestrator (such as `.agents/skills/dual-model-cold-audit/SKILL.md` or `.agents/skills/pre-merge-gate/SKILL.md`), **do not re-invoke another orchestrator**.
+- **Pure L0 rubric:** When loaded by an orchestrator (`.agents/skills/dual-model-cold-audit/SKILL.md`, `.agents/skills/pre-merge-gate/SKILL.md`) **or as a leaf reviewer**, apply this rubric only — **never re-invoke an orchestrator or emit handovers**.
 - **Source-of-truth discipline:** Canonical numeric caps live in [`docs/LIMITS_AND_SCALING.md`](../../../docs/LIMITS_AND_SCALING.md) and canonical GCP/WIF console steps live in [`docs/CLOUD_SETUP.md`](../../../docs/CLOUD_SETUP.md). Verify code against those canonical docs rather than trusting memorized numbers.
 - **Verification tags:** `[repo]` = verify directly in repository files/tests; `[live: owner attests]` = console/cloud state verified outside Git.
 
@@ -68,7 +68,7 @@ npm run security:all       # secrets + sast + deps + rules (add -- --with-dast f
 
 1. **Zero emails in Firestore & zero silent anon creation:** Neither client nor Functions ever write `email` to Firestore (`!('email' in request.resource.data)`). Live `getAuth().getUser(uid)` lookup is permitted strictly in Platform-Admin-verified `handleListAdminTripRequests`. Client `getFeatureFlags()` reads `rt.auth.currentUser` directly (mirroring `probeTripVersion`) so wiped/revoked sessions return `null` with zero silent `signInAnonymously()` creation.
 2. **Secret, push & session hygiene:** 128-bit CSPRNG invite secrets stored as `SHA-256` (`constantTimeEqualHex`/`timingSafeEqual`); `?k=` stripped immediately via `history.replaceState`, never leaked via `Referer` (`Referrer-Policy: strict-origin`), activity summaries, or push payloads (`scrubPushText`); push debounce checks `beforeIsSolo` and `amountOrShareIncreased` and honors `hideLockScreenAmounts`; `handleTransferAnonymousSession` verifies signed `prevIdToken` JWTs (`MAX_ANONYMOUS_TOKEN_AGE_SECONDS`) and revokes refresh tokens.
-3. **Shared-PC wipe & secret scan:** `wipeAllLocalData`/`wipeAndSignOut` coordinate sibling tabs via `BroadcastChannel('rm-wipe')`, scope SW push/notification cleanup to the app base path, remove FCM slots pre-`signOut`, and clear Web Storage + IndexedDBs. `npm run security:secrets` (`check:pii` + Gitleaks) must pass across working tree and `git log --all`.
+3. **Shared-PC wipe & secret scan:** `wipeAllLocalData`/`wipeAndSignOut` coordinate sibling tabs early via `BroadcastChannel('rm-wipe')` (freshness-guarded `< 1s` sibling Auth `signOut` before `terminate`/`deleteApp` so suspended background tabs cannot sign out a newer user), remove stale `[id^="fire_app_check_"]` containers, fence `getOrInitRuntime()` with a reference-counted `activeWipeCount` across both local and sibling teardown with bounded awaits, scope SW push/notification cleanup and `deleteToken()` to an existing app-scoped SW registration, remove FCM slots pre-`signOut`, clear Web Storage (incl. project-scoped `firestore_*` keys before and after IDB cleanup), delete closeable IndexedDBs (project-scoped `firestore/*`), and cooperatively empty & fail-closed verify uncloseable Firebase SDK credential stores (`firebaseLocalStorageDb`, `firebase-installations-database`) with an `oldVersion === 0` abort guard. `npm run security:secrets` (`check:pii` + Gitleaks) must pass across working tree and `git log --all`.
 
 ---
 
@@ -108,7 +108,7 @@ npm run security:all       # secrets + sast + deps + rules (add -- --with-dast f
 
 ## Verification Gate
 
-Run the single canonical merge gate in **`AGENTS.md §7.5`** **plus** `npm run security:all` (do not run `emulator:up`/`test:emulator` redundantly alongside `security:all`, which already executes `security:rules`).
+Run the single canonical merge gate in **`AGENTS.md §7.5`** **plus** `npm run security:all` (run `.agents/skills/firebase-emulator-testing/SKILL.md` Section 2 pre-flight first if a preview may be active; do not run `emulator:up`/`test:emulator` redundantly alongside `security:all`).
 
 - Zero `P0`/`P1` findings may remain open; any deferred `P2` or accepted trade-off must be explicitly tracked in `SECURITY.md` or `docs/IMPLEMENTATION_STATUS.md`.
-- For T2 high-blast-radius changes, run this rubric via `.agents/skills/dual-model-cold-audit/SKILL.md` (or, in agents without skills, run a fresh read-only reviewer against `git diff` + Lenses 1–7, reconcile disagreements against primary source evidence, and stop before editing).
+- For standalone non-trivial (T1/T2) reviews, delegate orchestration to `.agents/skills/dual-model-cold-audit/SKILL.md` (or, without skills, run a fresh read-only reviewer against `git diff` + Lenses 1–7, reconcile against primary evidence, and stop before editing).

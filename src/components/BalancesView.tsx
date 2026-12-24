@@ -977,8 +977,12 @@ export function BalancesView({
           <PaymentModal
             key={`${activePayTransfer.fromMemberId}->${activePayTransfer.toMemberId}`}
             transfer={activePayTransfer}
-            fromMemberName={resolveMemberName(activePayTransfer.fromMemberId)}
-            toMemberName={resolveMemberName(activePayTransfer.toMemberId)}
+            fromMemberName={
+              fullMembers.find((m) => m.id === activePayTransfer.fromMemberId)?.nickname ?? ''
+            }
+            toMemberName={
+              fullMembers.find((m) => m.id === activePayTransfer.toMemberId)?.nickname ?? ''
+            }
             tripName={trip.name}
             baseCurrency={trip.baseCurrency}
             recipientProfile={effectiveRecipientProfile}

@@ -1008,11 +1008,19 @@ describe('Option V3 versioning, build ID, update probe & chunk recovery', () => 
         '@petra_revolut',
       );
       expect(screen.getByTestId('payment-fallback-copy-revtag')).toBeVisible();
+      expect(screen.getByTestId('payment-fallback-note-display')).toHaveTextContent(
+        'RozdelMudro: Adam - Tatry',
+      );
       expect(screen.queryByTestId('payment-fallback-holder-display')).not.toBeInTheDocument();
       const copyAmountBtn = screen.getByTestId('payment-fallback-copy-amount');
       expect(copyAmountBtn).toBeVisible();
       fireEvent.click(copyAmountBtn);
       await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith('15.00'));
+      writeTextSpy.mockClear();
+      const copyNoteBtn = screen.getByTestId('payment-fallback-copy-note');
+      expect(copyNoteBtn).toBeVisible();
+      fireEvent.click(copyNoteBtn);
+      await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith('RozdelMudro: Adam - Tatry'));
       unmount();
 
       // 1a. 0-decimal currency (HUF) copies whole minor units without shifting by 100x (R3-5)

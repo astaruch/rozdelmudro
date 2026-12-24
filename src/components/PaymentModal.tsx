@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatMinorUnits, getCurrencyDecimals, isSupportedCurrency } from '../domain/math';
+import { buildPaymentNote } from '../domain/payments/note';
 import {
+  sliceUtf16Safe,
+  stripLoneSurrogates,
   validateAndNormalizeBic,
   validateAndNormalizeIban,
   validateRevtag,
@@ -59,15 +62,13 @@ export interface PaymentModalProps {
 
 function sanitizeDisplayText(raw: unknown, maxLength = 140): string {
   if (typeof raw !== 'string') return '';
-  return (
-    raw
-      .replace(/[\t\r\n]+/g, ' ')
-      // eslint-disable-next-line no-control-regex
-      .replace(/[\u0000-\u001F\u007F-\u009F\p{Cf}]/gu, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, maxLength)
-  );
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(/[\t\r\n]+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F-\u009F\p{Cf}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, maxLength).trim();
 }
 
 function isAbortError(err: unknown): boolean {
@@ -136,21 +137,26 @@ export function PaymentModal({
   const showQrSpinner = useDelayedFlag(qrState === 'loading', ASYNC_BUSY_SHOW_DELAY_MS);
 
   // Defense-in-depth: only ever display banking details configured directly by the claimed owner.
-  // Freeze the displayed snapshot at modal mount so background workspace refreshes never silently
-  // swap a live QR code while the payer is scanning it; compare strictly by field equality + owner flag.
+  // Freeze the displayed snapshot (profile + QR note names) at modal mount so background refreshes
+  // never silently swap a live QR code while the payer is scanning it.
   const liveEffectiveProfile =
     recipientProfile?.configuredByOwner === true ? recipientProfile : undefined;
   const [frozenProfile, setFrozenProfile] = useState<PaymentProfile | undefined>(
     () => liveEffectiveProfile,
   );
+  const [frozenFromMemberName, setFrozenFromMemberName] = useState<string>(() => fromMemberName);
+  const [frozenToMemberName, setFrozenToMemberName] = useState<string>(() => toMemberName);
+  const [frozenTripName, setFrozenTripName] = useState<string>(() => tripName);
   const effectiveProfile = frozenProfile;
   const hasLiveProfileChanged =
     Boolean(frozenProfile?.configuredByOwner) !== Boolean(liveEffectiveProfile?.configuredByOwner) ||
     !arePaymentTemplatesEqual(frozenProfile, liveEffectiveProfile);
 
-  const safeFromMemberName = sanitizeDisplayText(fromMemberName, 60) || ps.defaultMemberFallback;
-  const safeToMemberName = sanitizeDisplayText(toMemberName, 60) || ps.defaultRecipientFallback;
-  const safeTripName = sanitizeDisplayText(tripName, 80) || ps.defaultTripFallback;
+  const rawPayerForNote = sanitizeDisplayText(frozenFromMemberName, 60);
+  const safeFromMemberName = rawPayerForNote || ps.defaultMemberFallback;
+  const safeToMemberName =
+    sanitizeDisplayText(frozenToMemberName, 60) || ps.defaultRecipientFallback;
+  const safeTripName = sanitizeDisplayText(frozenTripName, 80) || ps.defaultTripFallback;
 
   const hasIban = Boolean(
     typeof effectiveProfile?.iban === 'string' && effectiveProfile.iban.trim(),
@@ -201,7 +207,46 @@ export function PaymentModal({
     isSupportedCurrency(baseCurrency);
 
   const asciiBrandPrefix = resolveBrandName('RozdelMudro', { ascii: true });
-  const paymentNote = `${asciiBrandPrefix}: ${safeTripName}`;
+  const paymentNote = useMemo(
+    () =>
+      buildPaymentNote({
+        brandPrefix: asciiBrandPrefix,
+        payerName: rawPayerForNote,
+        tripName: safeTripName,
+        mode: 'standard',
+      }),
+    [asciiBrandPrefix, rawPayerForNote, safeTripName],
+  );
+  const payBySquarePaymentNote = useMemo(
+    () =>
+      buildPaymentNote({
+        brandPrefix: asciiBrandPrefix,
+        payerName: rawPayerForNote,
+        tripName: safeTripName,
+        mode: 'payBySquare',
+      }),
+    [asciiBrandPrefix, rawPayerForNote, safeTripName],
+  );
+  const spaydPaymentNote = useMemo(
+    () =>
+      buildPaymentNote({
+        brandPrefix: asciiBrandPrefix,
+        payerName: rawPayerForNote,
+        tripName: safeTripName,
+        mode: 'spayd',
+      }),
+    [asciiBrandPrefix, rawPayerForNote, safeTripName],
+  );
+  const revolutPaymentNote = useMemo(
+    () =>
+      buildPaymentNote({
+        brandPrefix: asciiBrandPrefix,
+        payerName: rawPayerForNote,
+        tripName: safeTripName,
+        mode: 'revolut',
+      }),
+    [asciiBrandPrefix, rawPayerForNote, safeTripName],
+  );
   const formattedTransferAmount = isValidTransferAmount
     ? formatMinorUnits(transfer.amountMinor, baseCurrency, locale)
     : '—';
@@ -343,7 +388,7 @@ export function PaymentModal({
         amountMinor: transfer.amountMinor,
         currency: baseCurrency,
         holderName: effectiveHolder,
-        note: paymentNote,
+        note: payBySquarePaymentNote,
       });
       return {
         valid: true as const,
@@ -358,6 +403,7 @@ export function PaymentModal({
         plainAmount,
         standardLabel: ps.qrTabSlovak,
         standardDesc: ps.qrStandardSlovakDesc,
+        note: payBySquarePaymentNote,
         qrPayload: skRes.ok ? skRes.payload : null,
         qrInfoKind: skRes.ok ? null : ('error' as const),
         qrInfoMessage: skRes.ok ? null : skRes.error,
@@ -372,7 +418,7 @@ export function PaymentModal({
         amountMinor: transfer.amountMinor,
         currency: baseCurrency,
         holderName: effectiveHolder,
-        note: paymentNote,
+        note: spaydPaymentNote,
       });
       return {
         valid: true as const,
@@ -387,6 +433,7 @@ export function PaymentModal({
         plainAmount,
         standardLabel: ps.qrTabCzech,
         standardDesc: ps.qrStandardCzechDesc,
+        note: spaydPaymentNote,
         qrPayload: czRes.ok ? czRes.payload : null,
         qrInfoKind: czRes.ok ? null : ('error' as const),
         qrInfoMessage: czRes.ok ? null : czRes.error,
@@ -409,6 +456,7 @@ export function PaymentModal({
         plainAmount,
         standardLabel: ps.qrTabSepa,
         standardDesc: ps.qrStandardSepaDesc,
+        note: paymentNote,
         qrPayload: null,
         qrInfoKind: 'eur-only' as const,
         qrInfoMessage: ps.sepaEurOnlyInfo(baseCurrency),
@@ -441,6 +489,7 @@ export function PaymentModal({
         plainAmount,
         standardLabel: ps.qrTabSepa,
         standardDesc: ps.qrStandardSepaDesc,
+        note: paymentNote,
         qrPayload: null,
         qrInfoKind: missingBic
           ? ('bic-required' as const)
@@ -469,6 +518,7 @@ export function PaymentModal({
       plainAmount,
       standardLabel: ps.qrTabSepa,
       standardDesc: ps.qrStandardSepaDesc,
+      note: sepaRes.encodedNote,
       qrPayload: sepaRes.payload,
       qrInfoKind: null,
       qrInfoMessage: null,
@@ -479,11 +529,13 @@ export function PaymentModal({
     effectiveProfile,
     hasIban,
     isValidTransferAmount,
+    payBySquarePaymentNote,
     paymentNote,
     paymentsMod,
     ps,
     qrMode,
     safeToMemberName,
+    spaydPaymentNote,
     transfer.amountMinor,
   ]);
 
@@ -525,15 +577,15 @@ export function PaymentModal({
       revtag: effectiveProfile.revtag,
       currency: baseCurrency,
       amountMinor: transfer.amountMinor,
-      note: paymentNote,
+      note: revolutPaymentNote,
     });
     return res.ok ? res : null;
   }, [
     baseCurrency,
     effectiveProfile?.revtag,
     hasRevtag,
-    paymentNote,
     paymentsMod,
+    revolutPaymentNote,
     transfer.amountMinor,
   ]);
 
@@ -782,7 +834,12 @@ export function PaymentModal({
                 variant="secondary"
                 size="xs"
                 data-testid="payment-modal-refresh-qr-btn"
-                onClick={() => setFrozenProfile(liveEffectiveProfile)}
+                onClick={() => {
+                  setFrozenProfile(liveEffectiveProfile);
+                  setFrozenFromMemberName(fromMemberName);
+                  setFrozenToMemberName(toMemberName);
+                  setFrozenTripName(tripName);
+                }}
               >
                 {ps.refreshQrBtn}
               </Button>
@@ -877,7 +934,7 @@ export function PaymentModal({
                     </div>
                   )}
                   {fallbackValidation.validBic && (
-                    <div className="flex flex-wrap justify-between gap-2">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                       <dt className="text-xs text-[var(--rm-muted)] shrink-0">{ps.bicFieldLabel}</dt>
                       <dd className="font-mono font-semibold text-xs sm:text-sm break-all min-w-0">
                         {fallbackValidation.validBic}
@@ -885,7 +942,7 @@ export function PaymentModal({
                     </div>
                   )}
                   {fallbackValidation.cleanedHolderName && (
-                    <div className="flex flex-wrap justify-between gap-2">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                       <dt className="text-xs text-[var(--rm-muted)] shrink-0">
                         {ps.holderFieldLabel}
                       </dt>
@@ -898,7 +955,7 @@ export function PaymentModal({
                     </div>
                   )}
                   {fallbackValidation.validRevtag && (
-                    <div className="flex flex-wrap justify-between gap-2">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                       <dt className="text-xs text-[var(--rm-muted)] shrink-0">{ps.revtagLabel}</dt>
                       <dd
                         data-testid="payment-fallback-revtag-display"
@@ -909,7 +966,7 @@ export function PaymentModal({
                     </div>
                   )}
                   {fallbackValidation.validTwint && (
-                    <div className="flex flex-wrap justify-between gap-2">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                       <dt className="text-xs text-[var(--rm-muted)] shrink-0">
                         {ps.twintPhoneLabel}
                       </dt>
@@ -921,9 +978,12 @@ export function PaymentModal({
                       </dd>
                     </div>
                   )}
-                  <div className="flex flex-wrap justify-between gap-2">
-                    <dt className="text-xs text-[var(--rm-muted)] shrink-0">{ps.modalNoteLabel}</dt>
-                    <dd className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0">
+                  <div className="space-y-0.5">
+                    <dt className="text-xs text-[var(--rm-muted)]">{ps.modalNoteLabel}</dt>
+                    <dd
+                      data-testid="payment-fallback-note-display"
+                      className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0"
+                    >
                       {paymentNote}
                     </dd>
                   </div>
@@ -963,6 +1023,16 @@ export function PaymentModal({
                       failedLabel={uxs.copyFailedLabel}
                     />
                   )}
+                  <CopyButton
+                    variant="secondary"
+                    size="xs"
+                    disabled={!paymentNote}
+                    testId="payment-fallback-copy-note"
+                    text={paymentNote}
+                    label={ps.copyNoteBtn}
+                    copiedLabel={ps.copiedNoteLabel}
+                    failedLabel={uxs.copyFailedLabel}
+                  />
                   <CopyButton
                     variant="secondary"
                     size="xs"
@@ -1169,7 +1239,7 @@ export function PaymentModal({
                       </dd>
                     </div>
                     {ibanDetails.bic && (
-                      <div className="flex flex-wrap justify-between gap-2">
+                      <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                         <dt className="text-xs text-[var(--rm-muted)] shrink-0">
                           {ps.bicFieldLabel}
                         </dt>
@@ -1178,7 +1248,7 @@ export function PaymentModal({
                         </dd>
                       </div>
                     )}
-                    <div className="flex flex-wrap justify-between gap-2">
+                    <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5">
                       <dt className="text-xs text-[var(--rm-muted)] shrink-0">
                         {ps.holderFieldLabel}
                       </dt>
@@ -1186,17 +1256,20 @@ export function PaymentModal({
                         {ibanDetails.holderName}
                       </dd>
                     </div>
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <dt className="text-xs text-[var(--rm-muted)] shrink-0">
+                    <div className="space-y-0.5">
+                      <dt className="text-xs text-[var(--rm-muted)]">
                         {ps.modalNoteLabel}
                       </dt>
-                      <dd className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0">
-                        {paymentNote}
+                      <dd
+                        data-testid="payment-note-display"
+                        className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0"
+                      >
+                        {ibanDetails.note}
                       </dd>
                     </div>
                   </dl>
 
-                  <div className="flex flex-wrap gap-2 pt-1">
+                  <div className="grid grid-cols-2 gap-2 pt-1">
                     <CopyButton
                       variant="secondary"
                       size="xs"
@@ -1209,12 +1282,25 @@ export function PaymentModal({
                     <CopyButton
                       variant="secondary"
                       size="xs"
+                      disabled={!ibanDetails.note}
+                      testId="payment-copy-note"
+                      text={ibanDetails.note}
+                      label={ps.copyNoteBtn}
+                      copiedLabel={ps.copiedNoteLabel}
+                      failedLabel={uxs.copyFailedLabel}
+                      srContext={ps.qrSectionHeading}
+                    />
+                    <CopyButton
+                      variant="secondary"
+                      size="xs"
                       disabled={!isValidTransferAmount}
                       testId="payment-copy-amount"
                       text={ibanDetails.plainAmount}
                       label={ps.copyAmountBtn(formattedTransferAmount)}
                       copiedLabel={ps.copiedAmountLabel}
                       failedLabel={uxs.copyFailedLabel}
+                      srContext={ps.qrSectionHeading}
+                      className="col-span-2"
                     />
                   </div>
                 </div>
@@ -1274,15 +1360,26 @@ export function PaymentModal({
               >
                 <h3 className="text-sm font-semibold">{ps.twintSectionHeading}</h3>
 
-                <div className="space-y-0.5">
-                  <div className="text-xs text-[var(--rm-muted)]">{ps.twintPhoneLabel}</div>
-                  <div
-                    data-testid="payment-twint-phone-display"
-                    className="font-mono font-semibold text-sm tabular-nums break-words"
-                  >
-                    {twintDetails.formattedPhoneDisplay}
+                <dl className="space-y-1.5 text-xs sm:text-sm">
+                  <div className="space-y-0.5">
+                    <dt className="text-xs text-[var(--rm-muted)]">{ps.twintPhoneLabel}</dt>
+                    <dd
+                      data-testid="payment-twint-phone-display"
+                      className="font-mono font-semibold text-sm tabular-nums break-words"
+                    >
+                      {twintDetails.formattedPhoneDisplay}
+                    </dd>
                   </div>
-                </div>
+                  <div className="space-y-0.5">
+                    <dt className="text-xs text-[var(--rm-muted)]">{ps.modalNoteLabel}</dt>
+                    <dd
+                      data-testid="payment-twint-note-display"
+                      className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0"
+                    >
+                      {paymentNote}
+                    </dd>
+                  </div>
+                </dl>
 
                 {baseCurrency !== 'CHF' && (
                   <>
@@ -1311,7 +1408,7 @@ export function PaymentModal({
                   </>
                 )}
 
-                <div className="flex flex-wrap gap-2 pt-0.5">
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
                   <CopyButton
                     variant="secondary"
                     size="xs"
@@ -1320,6 +1417,17 @@ export function PaymentModal({
                     label={ps.twintCopyPhoneBtn}
                     copiedLabel={ps.copiedPhoneLabel}
                     failedLabel={uxs.copyFailedLabel}
+                  />
+                  <CopyButton
+                    variant="secondary"
+                    size="xs"
+                    disabled={!paymentNote}
+                    testId="payment-twint-copy-note"
+                    text={paymentNote}
+                    label={ps.copyNoteBtn}
+                    copiedLabel={ps.copiedNoteLabel}
+                    failedLabel={uxs.copyFailedLabel}
+                    srContext={ps.twintSectionHeading}
                   />
                   <CopyButton
                     variant="secondary"
@@ -1334,6 +1442,8 @@ export function PaymentModal({
                     )}
                     copiedLabel={ps.copiedAmountLabel}
                     failedLabel={uxs.copyFailedLabel}
+                    srContext={ps.twintSectionHeading}
+                    className="col-span-2"
                   />
                 </div>
               </section>

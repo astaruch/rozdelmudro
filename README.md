@@ -63,7 +63,7 @@ RozdelMúdro is an installable **Progressive Web App (PWA)** — no App Store or
 1. Open the link in **Safari** and tap **`•••` → Share** (on classic Safari tap **Share `[↑]`** in the bottom bar; top-right on iPad or Chrome).
 2. Scroll down the menu, tap **Add to Home Screen (`Pridať na plochu`)**, and tap **Add (`Pridať`)** in the top-right corner.
 3. Open RozdelMúdro from your **new Home Screen icon** and turn on **Push Notifications** inside **Profile**.
-   - *Smooth iPhone invite tip:* Because Apple separates Home Screen app storage from Safari, add the app to your Home Screen **before** picking your name in Safari — tap **Copy invite link** on the invitation screen (or copy the original link from your chat message, not Safari's URL bar), open the Home Screen icon, and paste it into **Open Trip via Invite Link** right at the top of the home screen. Already picked your name in Safari? Set a 4-digit PIN in Safari's **Trip** tab first, then enter that PIN after pasting the link in your Home Screen app.
+   - *Opening a trip from your Home Screen icon:* Paste the original invite link from your chat message into **Open Trip via Invite Link** right at the top of the home screen (or log in if you created an account). Open guest names can be selected directly; if you locked your name with a 4-digit PIN, enter that PIN to unlock it.
 
 <p align="center">
   <img src="./docs/screenshots/06a-pwa-ios-safari.webp" alt="Step-by-step iPhone and iPad Safari Add to Home Screen visual guide" width="760" />
@@ -86,7 +86,7 @@ RozdelMúdro is an installable **Progressive Web App (PWA)** — no App Store or
 RozdelMúdro runs as a free, ad-free personal project with clear privacy boundaries and fair-use limits to keep hosting safe and predictable:
 
 - **Privacy & 3-level protection (Guest → PIN → Account):**
-  Other trip members never see your email address, and push notifications never include IBANs, phone numbers, or invite secrets. Adding a **4-digit PIN** or linking an **Email/Password account** protects your expenses from edits by others, unlocks IBAN payment profiles, and activates push notifications (with a per-trip readiness checklist right inside **Profile**).
+  Other trip members never see your email address, and push notifications never include IBANs, phone numbers, or invite secrets (when you tap a recipient's optional `revolut.me` settlement link, only your trip nickname and trip name are included in the payment note path so the recipient knows who paid). Adding a **4-digit PIN** or linking an **Email/Password account** protects your expenses from edits by others, unlocks IBAN payment profiles, and activates push notifications (with a per-trip readiness checklist right inside **Profile**).
 - **Instant invite joining vs. approved new trips:**
   Anyone with a friend's invite link can join a trip immediately without an account. Creating a *brand-new* trip requires being a member of at least one existing trip, linking & verifying your email (`14+` character password), and quick manual approval by the maintainer (up to `2` open requests at a time) to prevent spam.
 - **Group, device & text-only caps:**

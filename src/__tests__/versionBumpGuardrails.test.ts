@@ -1299,7 +1299,7 @@ describe('Idempotent client version:bump helper', () => {
       'utf8',
     );
 
-    // ci.yml runs check:version on pull_request and push:main (skipping WIP feat/** pushes)
+    // ci.yml runs check:version on pull_request and push:main (push triggers on main only)
     expect(ciWorkflow).toContain('npm run check:version');
     expect(ciWorkflow).toContain(
       "if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'",

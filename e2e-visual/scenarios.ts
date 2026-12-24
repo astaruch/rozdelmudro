@@ -1,0 +1,38 @@
+import { FLOW_2_META, FLOW_2_SCENARIOS } from './flows/flow2Invite';
+import { FLOW_3_META, FLOW_3_SCENARIOS } from './flows/flow3ExpensesFeed';
+import { FLOW_4_META, FLOW_4_SCENARIOS } from './flows/flow4ExpenseForm';
+import { FLOW_5_META, FLOW_5_SCENARIOS } from './flows/flow5BalancesPayments';
+import { FLOW_6_META, FLOW_6_SCENARIOS } from './flows/flow6Stats';
+import { FLOW_7_META, FLOW_7_SCENARIOS } from './flows/flow7TripGroup';
+import { FLOW_8_META, FLOW_8_SCENARIOS } from './flows/flow8SyncConflicts';
+import type { FlowMeta, VisualScenario } from './types';
+
+export type { FlowMeta, VisualScenario };
+
+/**
+ * Single source of truth for Flow headers, summaries, and auto-generated
+ * inline-SVG flowcharts in the Visual Review Workbench.
+ */
+export const VISUAL_FLOWS: FlowMeta[] = [
+  FLOW_2_META,
+  FLOW_3_META,
+  FLOW_4_META,
+  FLOW_5_META,
+  FLOW_6_META,
+  FLOW_7_META,
+  FLOW_8_META,
+];
+
+/**
+ * Ordered visual scenario registry (iPhone 15 · Light).
+ * PR 1 added the 5 smoke scenarios; PR 2 covers Flows 2-8 (47 total).
+ */
+export const VISUAL_SCENARIOS: VisualScenario[] = [
+  ...FLOW_2_SCENARIOS,
+  ...FLOW_3_SCENARIOS,
+  ...FLOW_4_SCENARIOS,
+  ...FLOW_5_SCENARIOS,
+  ...FLOW_6_SCENARIOS,
+  ...FLOW_7_SCENARIOS,
+  ...FLOW_8_SCENARIOS,
+];

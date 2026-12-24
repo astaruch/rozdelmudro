@@ -6,15 +6,23 @@ tools/firebase-cli/node_modules/
 # Build outputs
 dist/
 dist-financesplit/
+dist-visual-base/
+dist-visual-head/
+dist-visual-coverage/
 functions/lib/
 dev-dist/
 
 # Test & coverage artifacts
 coverage/
+coverage-visual/
 playwright-report/
 test-results/
+test-results-visual/
 blob-report/
 playwright/.cache/
+.visual-baselines/
+.visual-worktree-base/
+visual-gallery/
 .security-reports/
 
 # Local env, keys & Firebase emulators (never commit credentials or local env)

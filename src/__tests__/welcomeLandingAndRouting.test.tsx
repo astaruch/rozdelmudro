@@ -179,7 +179,7 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
           revision: 1,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
         fromCache: false,
       })),
@@ -247,14 +247,14 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     fireEvent.change(langSelect, { target: { value: 'en' } });
     expect(screen.getByTestId('continue-as-guest-btn')).toHaveTextContent('Continue as guest');
 
-    // (i) toggle opens truthful neutral Callout with iOS Safari 7-day note
-    const infoBtn = screen.getByTestId('guest-info-toggle-btn');
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(infoBtn);
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
-    const infoCallout = screen.getByTestId('guest-info-callout');
-    expect(infoCallout).toHaveTextContent(/Safari/i);
-    expect(infoCallout).not.toHaveTextContent('100%');
+    // Redundant (i) guest-info toggle & popover are removed; Compare options opens compact 4-column modal without Safari 7-day note
+    expect(screen.queryByTestId('guest-info-toggle-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('guest-info-callout')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('welcome-compare-options-btn'));
+    const compareDialog = await screen.findByTestId('account-compare-dialog');
+    expect(compareDialog).toBeInTheDocument();
+    expect(compareDialog).not.toHaveTextContent(/Safari/i);
+    fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
     // reCAPTCHA attribution links are rendered with >=44px touch targets
     expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();
@@ -614,5 +614,48 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     });
     expect(screen.getByTestId('trip-group-view')).toBeInTheDocument();
     expect(screen.getByTestId('settings-invite-url')).toBeInTheDocument();
+  });
+
+  it('Row 8 immediate retry click right after DOM commit (before passive effects flush) still focuses W2 entry heading', async () => {
+    let tripsSource: 'cache' | 'server' = 'cache';
+    const repo = createFirebaseMockRepo({
+      getAccountStatus: async () => ({
+        uid: 'uid_signed_immediate_retry',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Adam',
+        email: 'adam@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: tripsSource }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+    });
+
+    const { container } = renderAppWithRepo(repo, 'sk');
+
+    // Click Retry in the MutationObserver microtask right after DegradedHomeView commits
+    // to the DOM, before React's scheduled passive useEffect flush can run.
+    let clickedImmediately = false;
+    const observer = new MutationObserver(() => {
+      if (clickedImmediately) return;
+      const retryBtn = container.querySelector('[data-testid="degraded-retry-boot-btn"]');
+      if (retryBtn) {
+        clickedImmediately = true;
+        observer.disconnect();
+        tripsSource = 'server';
+        fireEvent.click(retryBtn);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      const signedEmptyView = await screen.findByTestId('signed-empty-view');
+      expect(clickedImmediately).toBe(true);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(signedEmptyView.querySelector('h2'));
+      });
+    } finally {
+      observer.disconnect();
+    }
   });
 });

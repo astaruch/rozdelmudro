@@ -55,27 +55,29 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
 
     await page.goto('./');
 
-    // 0. Default ON (3-level Guest Mode): W1 exposes Continue as guest + (i) alongside Account form
+    // 0. Default ON (3-level Guest Mode): W1 exposes Continue as guest + Compare options (zero redundant (i) toggle)
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     await expect(page.getByTestId('tunneled-landing-header')).toBeVisible();
     await expect(page.getByTestId('header-account-btn')).toHaveCount(0);
     await expect(page.getByTestId('continue-as-guest-btn')).toBeVisible();
-    await expect(page.getByTestId('guest-info-toggle-btn')).toBeVisible();
+    await expect(page.getByTestId('guest-info-toggle-btn')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-compare-options-btn')).toBeVisible();
     await expect(page.getByTestId('open-demo-trip-card')).toBeVisible();
     await expect(page.getByTestId('onboarding-recaptcha-notice')).toBeVisible();
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Default ON (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Default ON (Light)');
 
-    // 0b. Shareable Account-only override (?flag_guest=off): strips param, hides Guest CTA & (i) toggle
+    // 0b. Shareable Account-only override (?flag_guest=off): strips param, hides Guest CTA & Compare options
     await page.goto('./#/?flag_guest=off');
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     expect(page.url()).not.toContain('flag_guest');
     await expect(page.getByTestId('continue-as-guest-btn')).toHaveCount(0);
     await expect(page.getByTestId('guest-info-toggle-btn')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-compare-options-btn')).toHaveCount(0);
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Account-Only OFF (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Account-Only OFF (Light)');
 
-    // 1. Shareable variant override (?flag_guest=on): strips param from URL, reveals Continue as guest + (i)
+    // 1. Shareable variant override (?flag_guest=on): strips param from URL, reveals Continue as guest + Compare options
     await page.goto('./#/?flag_guest=on');
     await expect(page.getByTestId('welcome-landing-view')).toBeVisible();
     expect(page.url()).not.toContain('flag_guest');
@@ -83,9 +85,11 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     await assertNoOverflowAndTouchTargets(page, 'Onboarding v2 W1 Guest ON (Light)');
     await assertWcagAA(page, 'Onboarding v2 W1 Guest ON (Light)');
 
-    // Toggle (i) guest info callout and switch language SK -> EN + theme Light -> Dark directly from tunneled header
-    await page.getByTestId('guest-info-toggle-btn').click();
-    await expect(page.getByTestId('guest-info-callout')).toBeVisible();
+    // Open Compare options modal (zero Safari 7-day note), then switch language SK -> EN + theme Light -> Dark from tunneled header
+    await page.getByTestId('welcome-compare-options-btn').click();
+    await expect(page.getByTestId('account-compare-dialog')).toBeVisible();
+    await expect(page.getByTestId('account-compare-dialog')).not.toContainText(/Safari/i);
+    await page.getByTestId('account-compare-done-btn').click();
     await page.getByTestId('tunneled-lang-select').selectOption('en');
     await expect(page.getByTestId('continue-as-guest-btn')).toHaveText('Continue as guest');
     await page.getByTestId('tunneled-theme-toggle').click();
@@ -251,7 +255,7 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 Account-Only OFF (344x882)');
     await assertWcagAA(page, 'Invite Step 1 Account-Only OFF (344x882)');
 
-    // 2b. Shareable &flag_guest=on in chat webview + iOS simultaneously -> strictly isolated single webview card (never stacks green iOS guide)
+    // 2b. Shareable &flag_guest=on in chat webview + iOS simultaneously -> 1-tap straight to Step 2 (zero webview/iOS walls)
     const guestInviteUrl = `${inviteUrl}&flag_guest=on`;
     await page.goto(guestInviteUrl);
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
@@ -259,36 +263,28 @@ test.describe('Onboarding v2 Classical Flow — W1 / W1b / W2 / 2-Step Invite (3
     expect(page.url()).not.toContain('flag_guest');
 
     await page.getByTestId('invite-continue-as-guest-btn').click();
-    await expect(page.getByTestId('invite-webview-guest-callout')).toBeVisible();
+    await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
     await expect(page.getByTestId('invite-ios-install-first-callout')).toHaveCount(0);
-    const showLinkBtn = page.getByTestId('invite-webview-show-link-btn');
-    await expect(showLinkBtn).toHaveAttribute('aria-expanded', 'false');
-    await showLinkBtn.click();
-    await expect(showLinkBtn).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByTestId('invite-webview-raw-link-input')).toBeVisible();
-    await expect(page.getByTestId('invite-webview-raw-link-input')).toHaveValue(/flag_guest=on/);
     expect(page.url()).not.toContain('?k=');
-    await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 Chat Webview Guide (344x882)');
-    await assertWcagAA(page, 'Invite Step 1 Chat Webview Guide (344x882)');
 
-    // 3. Non-webview iOS Invite Step 1 (&flag_guest=on) -> 3-step `nainštalujete` guide -> Step 2 C1 radio + D2-A M2 Show all (6) + PIN unlock
-    await page.getByTestId('invite-header-back-btn').click();
+    // 3. Non-webview iOS Invite Step 1 (&flag_guest=on) -> AccountCompareDialog omits Safari 7-day note, and 1-tap Continue as guest enters Step 2 directly
+    await page.getByTestId('invite-step2-back-to-step1-btn').click();
     await page.evaluate(() => {
       const w = window as unknown as { __RM_FORCE_IN_APP_WEBVIEW__?: boolean };
       w.__RM_FORCE_IN_APP_WEBVIEW__ = false;
     });
     await page.goto(guestInviteUrl);
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
-    await page.getByTestId('invite-continue-as-guest-btn').click();
-    await expect(page.getByTestId('invite-ios-install-first-callout')).toBeVisible();
-    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
-    await expect(page.getByTestId('invite-ios-install-first-callout')).toContainText(/nainštalujete/i);
-    await assertNoOverflowAndTouchTargets(page, 'Invite Step 1 iOS 3-Step Guide (344x882)');
-    await assertWcagAA(page, 'Invite Step 1 iOS 3-Step Guide (344x882)');
+    await page.getByTestId('invite-compare-options-btn').click();
+    await expect(page.getByTestId('account-compare-dialog')).toBeVisible();
+    await expect(page.getByTestId('account-compare-dialog')).not.toContainText(/Safari/i);
+    await page.getByTestId('account-compare-done-btn').click();
 
-    // Proceed to Step 2 -> verify Krok 2 z 2, M1 social proof, C1 radio >= 44px touch target, and D2-A M2 top-5 -> Show all (6)
-    await page.getByTestId('invite-ios-continue-browser-btn').click();
+    await page.getByTestId('invite-continue-as-guest-btn').click();
     await expect(page.getByTestId('invite-step2-member-form')).toBeVisible();
+    await expect(page.getByTestId('invite-ios-install-first-callout')).toHaveCount(0);
+    await expect(page.getByTestId('invite-webview-guest-callout')).toHaveCount(0);
     await expect(page.getByTestId('invite-step2-eyebrow-tag')).toContainText('Krok 2 z 2');
     await expect(page.getByTestId('invite-social-proof')).toContainText('Adam');
     await expect(page.getByTestId('invite-taken-list').locator(':scope > li')).toHaveCount(5);

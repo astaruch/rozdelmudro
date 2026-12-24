@@ -25,6 +25,10 @@ const firebaseMocks = vi.hoisted(() => {
     getApps: vi.fn(() => []),
     deleteApp: vi.fn(async () => undefined),
     getAuth: vi.fn(() => authMock),
+    initializeAuth: vi.fn(() => authMock),
+    indexedDBLocalPersistence: { type: 'LOCAL_IDB' },
+    browserLocalPersistence: { type: 'LOCAL' },
+    browserSessionPersistence: { type: 'SESSION' },
     onAuthStateChanged: vi.fn(() => vi.fn()),
     signInAnonymously: vi.fn(),
     signInWithEmailAndPassword: vi.fn(),
@@ -36,7 +40,12 @@ const firebaseMocks = vi.hoisted(() => {
     }),
     getFirestore: vi.fn(() => dbMock),
     initializeFirestore: vi.fn(() => dbMock),
+    clearIndexedDbPersistence: vi.fn(async () => undefined),
+    disableNetwork: vi.fn(async () => undefined),
+    enableNetwork: vi.fn(async () => undefined),
     terminate: vi.fn(async () => undefined),
+    initializeAppCheck: vi.fn(),
+    ReCaptchaEnterpriseProvider: vi.fn(),
     doc: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
     collection: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
     getDoc: vi.fn(),
@@ -64,15 +73,19 @@ vi.mock('firebase/app', () => ({
 }));
 
 vi.mock('firebase/app-check', () => ({
-  initializeAppCheck: vi.fn(),
-  ReCaptchaEnterpriseProvider: vi.fn(),
+  initializeAppCheck: firebaseMocks.initializeAppCheck,
+  ReCaptchaEnterpriseProvider: firebaseMocks.ReCaptchaEnterpriseProvider,
 }));
 
 vi.mock('firebase/auth', () => ({
+  browserLocalPersistence: firebaseMocks.browserLocalPersistence,
+  browserSessionPersistence: firebaseMocks.browserSessionPersistence,
   connectAuthEmulator: vi.fn(),
   createUserWithEmailAndPassword: firebaseMocks.createUserWithEmailAndPassword,
   EmailAuthProvider: firebaseMocks.EmailAuthProvider,
   getAuth: firebaseMocks.getAuth,
+  indexedDBLocalPersistence: firebaseMocks.indexedDBLocalPersistence,
+  initializeAuth: firebaseMocks.initializeAuth,
   linkWithCredential: firebaseMocks.linkWithCredential,
   onAuthStateChanged: firebaseMocks.onAuthStateChanged,
   reload: vi.fn(async () => undefined),
@@ -84,11 +97,14 @@ vi.mock('firebase/auth', () => ({
 }));
 
 vi.mock('firebase/firestore', () => ({
+  clearIndexedDbPersistence: firebaseMocks.clearIndexedDbPersistence,
   collection: firebaseMocks.collection,
   connectFirestoreEmulator: vi.fn(),
   deleteDoc: vi.fn(async () => undefined),
+  disableNetwork: firebaseMocks.disableNetwork,
   doc: firebaseMocks.doc,
   documentId: vi.fn(),
+  enableNetwork: firebaseMocks.enableNetwork,
   getDoc: firebaseMocks.getDoc,
   getDocFromServer: firebaseMocks.getDocFromServer,
   getDocs: firebaseMocks.getDocs,
@@ -495,10 +511,16 @@ describe('firebaseRepository auth resilience', () => {
       const wipeCh = channels.find((c) => c.name === WIPE_BROADCAST_CHANNEL_NAME);
       expect(wipeCh).toBeDefined();
       wipeCh?.onmessage?.({
-        data: { type: 'wipe-requested', senderTabId: 'other-tab-id-d205' },
+        data: { type: 'wipe-requested', senderTabId: 'other-tab-id-d205', atMs: Date.now() },
       } as MessageEvent);
 
       expect(repo.hasPersistedSignedInSession?.()).toBe(false);
+
+      // Wait for async sibling teardown (`signOut -> terminate -> deleteApp`) fence to clear
+      await vi.waitFor(() => {
+        expect(firebaseMocks.deleteApp).toHaveBeenCalled();
+      });
+      await Promise.resolve();
 
       // Subsequent getAccountStatus creates fresh guest session cleanly instead of throwing AUTH_ERROR
       const freshGuest = makeFirebaseUser({ uid: 'uid_fresh_guest_d205', isAnonymous: true });
@@ -761,7 +783,7 @@ describe('firebaseRepository auth resilience', () => {
         revision: 3,
         updatedAtIso: '2026-12-20T10:00:00.000Z',
         allowUrlOverrides: false,
-        flags: { guestMode: true },
+        flags: { guestMode: true, christmasSnow: false },
       },
     });
 
@@ -773,7 +795,7 @@ describe('firebaseRepository auth resilience', () => {
       repo.setFeatureFlags!({
         expectedRevision: 3,
         allowUrlOverrides: true,
-        flags: { guestMode: false },
+        flags: { guestMode: false, christmasSnow: false },
       }),
     ).rejects.toMatchObject({ code: 'AUTH_ERROR' });
     expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);
@@ -861,5 +883,584 @@ describe('firebaseRepository auth resilience', () => {
         nextSavedPayments: legacyIban,
       }),
     ).toEqual(legacyIban);
+  });
+
+  it('initializes Auth via initializeAuth without popupRedirectResolver and falls back to getAuth on duplicate init', async () => {
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ uid: 'uid_init_auth', displayName: 'Guest' }),
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.getAccountStatus();
+
+    expect(firebaseMocks.initializeAuth).toHaveBeenCalledTimes(1);
+    const [appArg, optionsArg] = firebaseMocks.initializeAuth.mock.calls[0] as unknown as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(appArg).toBe(firebaseMocks.appMock);
+    expect(optionsArg).toEqual({
+      persistence: [
+        firebaseMocks.indexedDBLocalPersistence,
+        firebaseMocks.browserLocalPersistence,
+        firebaseMocks.browserSessionPersistence,
+      ],
+    });
+    expect('popupRedirectResolver' in optionsArg).toBe(false);
+
+    // Wipe runtime to force re-init and verify duplicate-init error falls back to getAuth
+    await repo.wipeAndSignOut();
+    firebaseMocks.getApps.mockReturnValueOnce([]);
+    firebaseMocks.initializeAuth.mockImplementationOnce(() => {
+      throw new Error('auth/already-initialized');
+    });
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth_2',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    const repo2 = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo2.getAccountStatus();
+    expect(firebaseMocks.getAuth).toHaveBeenCalled();
+  });
+
+  it('bounds getAccountStatus profile lookup timeout and resets stalled reads in recoverConnection', async () => {
+    vi.useFakeTimers();
+    try {
+      firebaseMocks.authState.currentUser = {
+        uid: 'uid_hung_profile',
+        isAnonymous: true,
+        providerData: [],
+        email: null,
+      };
+      firebaseMocks.getDoc.mockImplementationOnce(() => new Promise(() => undefined));
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      const statusPromise = repo.getAccountStatus();
+      await vi.advanceTimersByTimeAsync(3_600);
+      const status = await statusPromise;
+
+      expect(status.uid).toBe('uid_hung_profile');
+      expect(status.displayName).toBe('');
+
+      // recoverConnection resets network and resolves true on healthy disable/enable in order
+      const callOrder: string[] = [];
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('disable');
+      });
+      firebaseMocks.enableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('enable');
+      });
+      const recovered = await repo.recoverConnection?.();
+      expect(recovered).toBe(true);
+      expect(callOrder).toEqual(['disable', 'enable']);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection still calls enableNetwork when disableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockRejectedValueOnce(new Error('disable failed'));
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection issues best-effort enableNetwork if enableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockRejectedValueOnce(new Error('enable failed'));
+      expect(await repo.recoverConnection?.()).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(2);
+
+      // concurrent recoverConnection calls coalesce to one reset
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      let releaseDisable!: () => void;
+      firebaseMocks.disableNetwork.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            releaseDisable = () => resolve(undefined);
+          }),
+      );
+      const c1 = repo.recoverConnection?.();
+      const c2 = repo.recoverConnection?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseDisable();
+      expect(await Promise.all([c1, c2])).toEqual([true, true]);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // synchronous throw in disableNetwork never wedges inFlightRecoverPromise for later retries
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(() => {
+        throw new Error('sync disable throw');
+      });
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+      // Subsequent call starts fresh rather than reusing a stuck settled promise
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(2);
+
+      // recoverConnection returns false if disableNetwork itself hangs past 5s
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(() => new Promise(() => undefined));
+      const hungRecoverPromise = repo.recoverConnection?.();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await hungRecoverPromise).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('F-01/F-02: removes stale [id^="fire_app_check_"] DOM containers during wipeAndSignOut and before re-initializing App Check', async () => {
+    const prodConfig = {
+      ...TEST_FIREBASE_CONFIG,
+      useEmulator: false,
+      appId: '1:000000000000:web:synthetic0001',
+      recaptchaSiteKey: 'synthetic-recaptcha-site-key-test',
+    };
+
+    // Simulate `@firebase/app-check` appending `<div id="fire_app_check_[DEFAULT]">` and
+    // Google reCAPTCHA throwing if a duplicate container with the same ID already exists.
+    const renderedElements = new Set<Element>();
+    firebaseMocks.initializeAppCheck.mockImplementation((app: { name: string }) => {
+      const divId = `fire_app_check_${app.name}`;
+      const div = document.createElement('div');
+      div.id = divId;
+      document.body.appendChild(div);
+      const target = document.getElementById(divId);
+      if (!target || renderedElements.has(target)) {
+        throw new Error('reCAPTCHA has already been rendered in this element');
+      }
+      renderedElements.add(target);
+    });
+
+    const userA = makeFirebaseUser({ uid: 'uid_appcheck_a', isAnonymous: true });
+    firebaseMocks.authState.currentUser = userA;
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(prodConfig);
+    await repo.getAccountStatus();
+    expect(document.querySelectorAll('[id^="fire_app_check_"]').length).toBe(1);
+
+    await repo.wipeAndSignOut();
+    expect(document.querySelectorAll('[id^="fire_app_check_"]').length).toBe(0);
+    expect(firebaseMocks.terminate).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.clearIndexedDbPersistence).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.deleteApp).toHaveBeenCalledTimes(1);
+
+    // Re-init in the same tab must render into a brand-new element without throwing
+    firebaseMocks.authState.currentUser = makeFirebaseUser({
+      uid: 'uid_appcheck_b',
+      isAnonymous: true,
+    });
+    await expect(repo.getAccountStatus()).resolves.toMatchObject({ uid: 'uid_appcheck_b' });
+    expect(document.querySelectorAll('[id^="fire_app_check_"]').length).toBe(1);
+  });
+
+  it('F-04: sibling-tab wipe-requested broadcast signs out auth BEFORE terminate/deleteApp and removes App Check container', async () => {
+    const callOrder: string[] = [];
+    firebaseMocks.signOut.mockImplementationOnce(async () => {
+      callOrder.push('signOut');
+      firebaseMocks.authState.currentUser = null;
+    });
+    firebaseMocks.terminate.mockImplementationOnce(async () => {
+      callOrder.push('terminate');
+    });
+    firebaseMocks.deleteApp.mockImplementationOnce(async () => {
+      callOrder.push('deleteApp');
+    });
+
+    const origBroadcastChannel = globalThis.BroadcastChannel;
+    const channels: Array<{ onmessage: ((ev: MessageEvent) => void) | null }> = [];
+    class CaptureBroadcastChannel {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor() {
+        channels.push(this);
+      }
+      postMessage() {}
+      close() {}
+    }
+    Object.defineProperty(globalThis, 'BroadcastChannel', {
+      configurable: true,
+      writable: true,
+      value: CaptureBroadcastChannel,
+    });
+
+    const staleDiv = document.createElement('div');
+    staleDiv.id = 'fire_app_check_sibling';
+    document.body.appendChild(staleDiv);
+
+    try {
+      firebaseMocks.authState.currentUser = makeFirebaseUser({
+        uid: 'uid_sibling_a',
+        isAnonymous: false,
+        email: 'user@example.com',
+      });
+      firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      await repo.getAccountStatus();
+      expect(channels.length).toBeGreaterThan(0);
+
+      // Simulate another tab broadcasting a fresh wipe-requested (< 1s old)
+      channels[0]!.onmessage?.({
+        data: { type: 'wipe-requested', senderTabId: 'different_tab_id', atMs: Date.now() },
+      } as MessageEvent);
+
+      await vi.waitFor(() => {
+        expect(callOrder).toEqual(['signOut', 'terminate', 'deleteApp']);
+      });
+      expect(document.getElementById('fire_app_check_sibling')).toBeNull();
+    } finally {
+      staleDiv.remove();
+      Object.defineProperty(globalThis, 'BroadcastChannel', {
+        configurable: true,
+        writable: true,
+        value: origBroadcastChannel,
+      });
+    }
+  });
+
+  it('F-07: blocks overlapping getOrInitRuntime() calls while wipeAndSignOut() is still tearing down', async () => {
+    firebaseMocks.authState.currentUser = makeFirebaseUser({ uid: 'uid_f07', isAnonymous: true });
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.getAccountStatus();
+
+    let releaseDeleteApp!: () => void;
+    firebaseMocks.deleteApp.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          releaseDeleteApp = () => resolve(undefined);
+        }),
+    );
+
+    const wipePromise = repo.wipeAndSignOut();
+    await vi.waitFor(() => {
+      expect(firebaseMocks.deleteApp).toHaveBeenCalledTimes(1);
+    });
+
+    // While wipeAndSignOut is mid-teardown, getAccountStatus must reject instead of picking up a dying app
+    await expect(repo.getAccountStatus()).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+
+    releaseDeleteApp();
+    await wipePromise;
+  });
+
+  it('Internal-P1: subscribeToAuthChanges obeys zero-init invariant before boot and after wipeAndSignOut', async () => {
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    const listener = vi.fn();
+
+    // Cold subscription before any runtime exists must NOT initialize FirebaseApp
+    const unsub1 = repo.subscribeToAuthChanges!(listener);
+    expect(firebaseMocks.initializeApp).not.toHaveBeenCalled();
+
+    // Starting a runtime attaches onAuthStateChanged once; initial snapshot does not fire listener
+    let capturedAuthCb: ((user: Record<string, unknown> | null) => void) | null = null;
+    firebaseMocks.onAuthStateChanged.mockImplementation(((
+      _auth: unknown,
+      cb: (user: Record<string, unknown> | null) => void,
+    ) => {
+      capturedAuthCb = cb;
+      return vi.fn();
+    }) as never);
+
+    const user1 = makeFirebaseUser({ uid: 'uid_sub_1', isAnonymous: true });
+    firebaseMocks.authState.currentUser = user1;
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+    await repo.getAccountStatus();
+    expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);
+
+    capturedAuthCb!(user1);
+    expect(listener).not.toHaveBeenCalled();
+
+    // Subsequent transition to a different user notifies the subscriber
+    const user2 = makeFirebaseUser({
+      uid: 'uid_sub_2',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    capturedAuthCb!(user2);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // After wipeAndSignOut, re-subscribing must NOT resurrect FirebaseApp
+    await repo.wipeAndSignOut();
+    unsub1();
+    firebaseMocks.initializeApp.mockClear();
+
+    const unsub2 = repo.subscribeToAuthChanges!(listener);
+    expect(firebaseMocks.initializeApp).not.toHaveBeenCalled();
+    unsub2();
+  });
+
+  it('F-12: revokeBrowserPushSubscription skips messaging import when no push state/subscription exists and binds scoped SW registration when present', async () => {
+    const { revokeBrowserPushSubscription } = await import('../sync/firebaseRepository');
+    const importSpy = vi.fn();
+    const originalSw = navigator.serviceWorker;
+
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: vi.fn(async () => undefined),
+      },
+    });
+
+    try {
+      const fakeApp = {} as Parameters<typeof revokeBrowserPushSubscription>[0];
+      const skipped = await revokeBrowserPushSubscription(fakeApp, importSpy);
+      expect(skipped).toEqual({ sdkRevoked: false, w3cUnsubscribed: false });
+      expect(importSpy).not.toHaveBeenCalled();
+
+      // When a scoped SW registration + active subscription exists, attach swRegistration before deleteToken
+      const expectedScope = new URL('/', window.location.origin).href;
+      const unsubscribeSpy = vi.fn(async () => true);
+      const fakeReg = {
+        scope: expectedScope,
+        pushManager: {
+          getSubscription: vi.fn(async () => ({ unsubscribe: unsubscribeSpy })),
+        },
+      };
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          getRegistration: vi.fn(async () => fakeReg),
+        },
+      });
+
+      const messagingInstance: { swRegistration?: unknown } = {};
+      const deleteTokenSpy = vi.fn(async (inst: { swRegistration?: unknown }) => {
+        expect(inst.swRegistration).toBe(fakeReg);
+        return true;
+      });
+      const active = await revokeBrowserPushSubscription(
+        fakeApp,
+        async () =>
+          ({
+            isSupported: async () => true,
+            getMessaging: () => messagingInstance,
+            deleteToken: deleteTokenSpy,
+          }) as unknown as typeof import('firebase/messaging'),
+      );
+      expect(active).toEqual({ sdkRevoked: true, w3cUnsubscribed: true });
+      expect(deleteTokenSpy).toHaveBeenCalledTimes(1);
+      expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+
+      // P2-3: Without a scoped SW registration, deleteToken must NOT run even when hasStoredPushState=true
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: {
+          getRegistration: vi.fn(async () => undefined),
+        },
+      });
+      const importWithoutSwSpy = vi.fn();
+      const withoutSw = await revokeBrowserPushSubscription(fakeApp, importWithoutSwSpy, {
+        hasStoredPushState: true,
+      });
+      expect(withoutSw).toEqual({ sdkRevoked: false, w3cUnsubscribed: false });
+      expect(importWithoutSwSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        value: originalSw,
+      });
+    }
+  });
+
+  it('R2 P1-1 / P3-1: stale sibling wipe broadcast (>1s old) skips signOut while fencing teardown and running terminate/deleteApp', async () => {
+    const callOrder: string[] = [];
+    firebaseMocks.signOut.mockImplementation(async () => {
+      callOrder.push('signOut');
+    });
+    firebaseMocks.terminate.mockImplementationOnce(async () => {
+      callOrder.push('terminate');
+    });
+    let releaseDeleteApp!: () => void;
+    firebaseMocks.deleteApp.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          callOrder.push('deleteApp');
+          releaseDeleteApp = () => resolve(undefined);
+        }),
+    );
+
+    const origBroadcastChannel = globalThis.BroadcastChannel;
+    const channels: Array<{ onmessage: ((ev: MessageEvent) => void) | null }> = [];
+    class CaptureBroadcastChannel {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor() {
+        channels.push(this);
+      }
+      postMessage() {}
+      close() {}
+    }
+    Object.defineProperty(globalThis, 'BroadcastChannel', {
+      configurable: true,
+      writable: true,
+      value: CaptureBroadcastChannel,
+    });
+
+    try {
+      firebaseMocks.authState.currentUser = makeFirebaseUser({
+        uid: 'uid_stale_sibling',
+        isAnonymous: false,
+        email: 'user@example.com',
+      });
+      firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      await repo.getAccountStatus();
+
+      // Deliver a 9-second-old wipe broadcast (simulating a suspended background tab waking after User B signed in)
+      channels[0]!.onmessage?.({
+        data: {
+          type: 'wipe-requested',
+          senderTabId: 'different_tab_id',
+          atMs: Date.now() - 9_000,
+        },
+      } as MessageEvent);
+
+      await vi.waitFor(() => {
+        expect(callOrder).toEqual(['terminate', 'deleteApp']);
+      });
+      // Overlapping call while sibling teardown is in flight must be fenced
+      await expect(repo.getAccountStatus()).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+
+      releaseDeleteApp();
+      await vi.waitFor(async () => {
+        await expect(repo.getAccountStatus()).resolves.toMatchObject({ uid: 'uid_stale_sibling' });
+      });
+      expect(callOrder).not.toContain('signOut');
+    } finally {
+      Object.defineProperty(globalThis, 'BroadcastChannel', {
+        configurable: true,
+        writable: true,
+        value: origBroadcastChannel,
+      });
+    }
+  });
+
+  it('R2 P2-1: cold-boot-then-subscribe before authStateReady does not fire a spurious auth-change refresh on restored user', async () => {
+    let capturedAuthCb: ((user: Record<string, unknown> | null) => void) | null = null;
+    firebaseMocks.onAuthStateChanged.mockImplementation(((
+      _auth: unknown,
+      cb: (user: Record<string, unknown> | null) => void,
+    ) => {
+      capturedAuthCb = cb;
+      return vi.fn();
+    }) as never);
+
+    let resolveAuthReady!: () => void;
+    firebaseMocks.authMock.authStateReady.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveAuthReady = () => resolve(undefined);
+        }),
+    );
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+
+    // 1. Boot starts runtime while currentUser is still null (production order!)
+    const bootPromise = repo.getAccountStatus();
+    // 2. React effect subscribes to auth changes before authStateReady resolves
+    const listener = vi.fn();
+    const unsub = repo.subscribeToAuthChanges!(listener);
+
+    // 3. Auth SDK restores User A via initial onAuthStateChanged snapshot
+    const restoredUser = makeFirebaseUser({
+      uid: 'uid_cold_boot_a',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    firebaseMocks.authState.currentUser = restoredUser;
+    capturedAuthCb!(restoredUser);
+    resolveAuthReady();
+    await bootPromise;
+
+    // Initial restored user snapshot must be treated as baseline -> 0 spurious refreshes
+    expect(listener).not.toHaveBeenCalled();
+
+    // Subsequent real user transition DOES notify
+    const nextUser = makeFirebaseUser({
+      uid: 'uid_cold_boot_b',
+      isAnonymous: false,
+      email: 'test@example.com',
+      emailVerified: true,
+    });
+    capturedAuthCb!(nextUser);
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
+  });
+
+  it('R2 P2-2(b): late joinTrip response arriving after wipeAndSignOut aborts without writing invite secret or recreating app', async () => {
+    let resolveRpc!: (val: { data: Record<string, unknown> }) => void;
+    firebaseMocks.httpsCallable.mockImplementationOnce(
+      () =>
+        vi.fn(
+          () =>
+            new Promise<{ data: Record<string, unknown> }>((resolve) => {
+              resolveRpc = resolve;
+            }),
+        ) as never,
+    );
+
+    const userA = makeFirebaseUser({
+      uid: 'uid_late_join_a',
+      isAnonymous: false,
+      email: 'user@example.com',
+      emailVerified: true,
+    });
+    firebaseMocks.authState.currentUser = userA;
+    firebaseMocks.getDoc.mockResolvedValue({ exists: () => false });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    const joinPromise = repo.joinTrip({
+      tripId: 'trip_late_wipe',
+      inviteSecret: 'test-invite-aaa',
+      newNickname: 'Alice',
+    });
+
+    await vi.waitFor(() => {
+      expect(typeof resolveRpc).toBe('function');
+    });
+
+    // User wipes the device while joinTrip RPC is still pending
+    await repo.wipeAndSignOut();
+    firebaseMocks.initializeApp.mockClear();
+
+    // Late RPC response arrives after wipe -> must reject without writing localStorage or re-initializing app
+    resolveRpc({
+      data: {
+        tripId: 'trip_late_wipe',
+        memberId: 'mem_late_1',
+        tripName: 'Late Wipe Trip',
+        member: {
+          id: 'mem_late_1',
+          nickname: 'Alice',
+          accountOwnerUid: 'uid_late_join_a',
+        },
+      },
+    });
+
+    await expect(joinPromise).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    expect(window.localStorage.getItem('rm_invite_trip_late_wipe')).toBeNull();
+    expect(firebaseMocks.initializeApp).not.toHaveBeenCalled();
   });
 });

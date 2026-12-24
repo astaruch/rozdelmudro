@@ -8,8 +8,11 @@
  * - Bypasses the 60s platform-admin cache (`tx.getPlatformAdminUids({ bypassCache: true })`) inside the
  *   Firestore transaction so revoked admins cannot write stale mutations.
  * - Strict schema validation (non-negative safe integer `expectedRevision`, strict boolean
- *   `allowUrlOverrides`, strict own-property boolean `flags` with exact allowed keys `['guestMode']`)
- *   BEFORE any Firestore transaction reads (zero read amplification).
+ *   `allowUrlOverrides`, non-empty own-property boolean `flags` subset of
+ *   `['guestMode', 'christmasSnow']`) BEFORE any Firestore transaction reads (zero read amplification).
+ *   Omitted known keys preserve their existing stored value (falling back to compiled defaults) so
+ *   older cached Admin PWAs (`old client -> new backend`) never fail saves or clobber new flags
+ *   (new clients still require Cloud Functions to deploy before saving new keys).
  * - Optimistic CAS (`expectedRevision`) throwing `RpcError('failed-precondition', 'feature_flags_revision_conflict')`.
  * - Zero actor/UID/email fields in public `appConfig/featureFlags` (< 2 KB); bounded server-only
  *   `_secrets/featureFlagsAudit` ring buffer capped at 30 entries (< 8 KB).
@@ -24,11 +27,21 @@ import {
 } from './handlers.js';
 
 export const FEATURE_FLAGS_AUDIT_MAX_ENTRIES = 30;
-export const ALLOWED_FEATURE_FLAG_KEYS = ['guestMode'] as const;
+export const ALLOWED_FEATURE_FLAG_KEYS = ['guestMode', 'christmasSnow'] as const;
+
+export type BackendFeatureFlagKey = (typeof ALLOWED_FEATURE_FLAG_KEYS)[number];
 
 export interface BackendFeatureFlagsValues {
   guestMode: boolean;
+  christmasSnow: boolean;
 }
+
+export type BackendFeatureFlagsPatch = Partial<BackendFeatureFlagsValues>;
+
+export const DEFAULT_BACKEND_FEATURE_FLAGS: Readonly<BackendFeatureFlagsValues> = Object.freeze({
+  guestMode: true,
+  christmasSnow: false,
+});
 
 export interface BackendFeatureFlagsRecord {
   revision: number;
@@ -54,31 +67,39 @@ export interface SetFeatureFlagsInput {
   callerAuth: CallerAuthContext;
   expectedRevision: number;
   allowUrlOverrides: boolean;
-  flags: BackendFeatureFlagsValues;
+  flags: BackendFeatureFlagsPatch;
 }
 
 export interface SetFeatureFlagsOutput {
   config: BackendFeatureFlagsRecord;
 }
 
-function assertValidFlagsPayload(raw: unknown): BackendFeatureFlagsValues {
+function assertValidFlagsPayload(raw: unknown): BackendFeatureFlagsPatch {
   if (!isPlainObject(raw)) {
     throw new RpcError('invalid-argument', 'flags must be a plain object.');
   }
   const keys = Object.keys(raw);
   if (
-    keys.length !== ALLOWED_FEATURE_FLAG_KEYS.length ||
+    keys.length === 0 ||
     !keys.every((k) => (ALLOWED_FEATURE_FLAG_KEYS as readonly string[]).includes(k))
   ) {
-    throw new RpcError('invalid-argument', 'flags must contain only the supported feature flag keys.');
+    throw new RpcError(
+      'invalid-argument',
+      'flags must contain a non-empty subset of supported feature flag keys.',
+    );
   }
-  const guestMode = Object.prototype.hasOwnProperty.call(raw, 'guestMode')
-    ? raw['guestMode']
-    : undefined;
-  if (typeof guestMode !== 'boolean') {
-    throw new RpcError('invalid-argument', 'flags.guestMode must be a boolean.');
+  const patch: BackendFeatureFlagsPatch = {};
+  for (const key of ALLOWED_FEATURE_FLAG_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) {
+      continue;
+    }
+    const value = raw[key];
+    if (typeof value !== 'boolean') {
+      throw new RpcError('invalid-argument', `flags.${key} must be a boolean.`);
+    }
+    patch[key] = value;
   }
-  return { guestMode };
+  return patch;
 }
 
 export function validateSetFeatureFlagsPayload(raw: {
@@ -88,7 +109,7 @@ export function validateSetFeatureFlagsPayload(raw: {
 }): {
   expectedRevision: number;
   allowUrlOverrides: boolean;
-  flags: BackendFeatureFlagsValues;
+  flags: BackendFeatureFlagsPatch;
 } {
   if (
     typeof raw.expectedRevision !== 'number' ||
@@ -163,13 +184,34 @@ export async function handleSetFeatureFlags(
       throw new RpcError('failed-precondition', 'feature_flags_revision_conflict');
     }
 
+    const existingFlags =
+      existing && isPlainObject(existing.flags)
+        ? (existing.flags as unknown as Record<string, unknown>)
+        : null;
+    const mergedFlags: BackendFeatureFlagsValues = {
+      guestMode:
+        typeof validatedFlags.guestMode === 'boolean'
+          ? validatedFlags.guestMode
+          : existingFlags !== null &&
+              Object.prototype.hasOwnProperty.call(existingFlags, 'guestMode') &&
+              typeof existingFlags['guestMode'] === 'boolean'
+            ? existingFlags['guestMode']
+            : DEFAULT_BACKEND_FEATURE_FLAGS.guestMode,
+      christmasSnow:
+        typeof validatedFlags.christmasSnow === 'boolean'
+          ? validatedFlags.christmasSnow
+          : existingFlags !== null &&
+              Object.prototype.hasOwnProperty.call(existingFlags, 'christmasSnow') &&
+              typeof existingFlags['christmasSnow'] === 'boolean'
+            ? existingFlags['christmasSnow']
+            : DEFAULT_BACKEND_FEATURE_FLAGS.christmasSnow,
+    };
+
     const nextConfig: BackendFeatureFlagsRecord = {
       revision: currentRevision + 1,
       updatedAtIso: nowIso,
       allowUrlOverrides: input.allowUrlOverrides,
-      flags: {
-        guestMode: validatedFlags.guestMode,
-      },
+      flags: mergedFlags,
     };
 
     const prevEntries = Array.isArray(existingAudit?.entries) ? existingAudit.entries : [];
@@ -178,9 +220,7 @@ export async function handleSetFeatureFlags(
       updatedAtIso: nowIso,
       actorUid: uid,
       allowUrlOverrides: nextConfig.allowUrlOverrides,
-      flags: {
-        guestMode: nextConfig.flags.guestMode,
-      },
+      flags: { ...mergedFlags },
     };
     const nextAuditEntries = [...prevEntries, nextAuditEntry].slice(
       -FEATURE_FLAGS_AUDIT_MAX_ENTRIES,

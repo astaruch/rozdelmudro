@@ -70,6 +70,8 @@ export interface PaymentDictionary {
   copiedIbanLabel: string;
   copyAmountBtn: (formattedAmount: string) => string;
   copiedAmountLabel: string;
+  copyNoteBtn: string;
+  copiedNoteLabel: string;
   copiedFeedback: string;
 
   revolutSectionHeading: string;
@@ -154,11 +156,11 @@ const SK_PAYMENT_STRINGS: PaymentDictionary = {
   czNonCzkWarning: (currency) =>
     `Upozornenie: Mena výletu je ${currency} (nie CZK). Niektoré české bankové aplikácie vyžadujú pri skenovaní QR Platby účet v mene ${currency} alebo prevod v CZK.`,
   sepaEurOnlyInfo: (currency) =>
-    `SEPA EPC QR kód podporuje výhradne platby v mene EUR (mena tohto výletu je ${currency}). Skopírujte IBAN a sumu nižšie pre manuálny bankový prevod.`,
+    `SEPA EPC QR kód podporuje výhradne platby v mene EUR (mena tohto výletu je ${currency}). Skopírujte IBAN, sumu a správu nižšie pre manuálny bankový prevod.`,
   sepaBicRequiredNote: (countryCode) =>
-    `Pre IBAN z krajiny mimo EHP (${countryCode}) vyžaduje štandard SEPA EPC QR vyplnený kód BIC / SWIFT banky príjemcu. Skopírujte IBAN nižšie alebo požiadajte príjemcu o doplnenie BIC na karte Výlet alebo v Profile.`,
+    `Pre IBAN z krajiny mimo EHP (${countryCode}) vyžaduje štandard SEPA EPC QR vyplnený kód BIC / SWIFT banky príjemcu. Skopírujte IBAN, sumu a správu nižšie alebo požiadajte príjemcu o doplnenie BIC na karte Výlet alebo v Profile.`,
   ibanUnsupportedQrNote: (countryCode) =>
-    `IBAN krajiny ${countryCode} je mimo zóny SEPA QR. Skopírujte IBAN a sumu nižšie pre manuálny prevod.`,
+    `IBAN krajiny ${countryCode} je mimo zóny SEPA QR. Skopírujte IBAN, sumu a správu nižšie pre manuálny prevod.`,
 
   ibanFieldLabel: 'IBAN',
   bicFieldLabel: 'BIC / SWIFT',
@@ -167,6 +169,8 @@ const SK_PAYMENT_STRINGS: PaymentDictionary = {
   copiedIbanLabel: 'IBAN skopírovaný',
   copyAmountBtn: (formattedAmount) => `Kopírovať sumu (${formattedAmount})`,
   copiedAmountLabel: 'Suma skopírovaná',
+  copyNoteBtn: 'Kopírovať správu',
+  copiedNoteLabel: 'Správa skopírovaná',
   copiedFeedback: 'Skopírované do schránky.',
 
   revolutSectionHeading: 'Revolut',
@@ -258,11 +262,11 @@ const CS_PAYMENT_STRINGS: PaymentDictionary = {
   czNonCzkWarning: (currency) =>
     `Upozornění: Měna výletu je ${currency} (nikoliv CZK). Některé české bankovní aplikace vyžadují při skenování QR Platby účet v měně ${currency} nebo převod v CZK.`,
   sepaEurOnlyInfo: (currency) =>
-    `SEPA EPC QR kód podporuje výhradně platby v měně EUR (měna tohoto výletu je ${currency}). Zkopírujte IBAN a částku níže pro ruční bankovní převod.`,
+    `SEPA EPC QR kód podporuje výhradně platby v měně EUR (měna tohoto výletu je ${currency}). Zkopírujte IBAN, částku a zprávu níže pro ruční bankovní převod.`,
   sepaBicRequiredNote: (countryCode) =>
-    `Pro IBAN ze země mimo EHP (${countryCode}) vyžaduje standard SEPA EPC QR vyplněný kód BIC / SWIFT banky příjemce. Zkopírujte IBAN níže nebo požádejte příjemce o doplnění BIC na kartě Výlet nebo v Profilu.`,
+    `Pro IBAN ze země mimo EHP (${countryCode}) vyžaduje standard SEPA EPC QR vyplněný kód BIC / SWIFT banky příjemce. Zkopírujte IBAN, částku a zprávu níže nebo požádejte příjemce o doplnění BIC na kartě Výlet nebo v Profilu.`,
   ibanUnsupportedQrNote: (countryCode) =>
-    `IBAN země ${countryCode} je mimo zónu SEPA QR. Zkopírujte IBAN a částku níže pro ruční převod.`,
+    `IBAN země ${countryCode} je mimo zónu SEPA QR. Zkopírujte IBAN, částku a zprávu níže pro ruční převod.`,
 
   ibanFieldLabel: 'IBAN',
   bicFieldLabel: 'BIC / SWIFT',
@@ -271,6 +275,8 @@ const CS_PAYMENT_STRINGS: PaymentDictionary = {
   copiedIbanLabel: 'IBAN zkopírován',
   copyAmountBtn: (formattedAmount) => `Kopírovat částku (${formattedAmount})`,
   copiedAmountLabel: 'Částka zkopírována',
+  copyNoteBtn: 'Kopírovat zprávu',
+  copiedNoteLabel: 'Zpráva zkopírována',
   copiedFeedback: 'Zkopírováno do schránky.',
 
   revolutSectionHeading: 'Revolut',
@@ -362,11 +368,11 @@ const EN_PAYMENT_STRINGS: PaymentDictionary = {
   czNonCzkWarning: (currency) =>
     `Warning: Trip currency is ${currency} (not CZK). Some Czech banking apps require a matching ${currency} account or CZK conversion when scanning QR Platba.`,
   sepaEurOnlyInfo: (currency) =>
-    `EPC SEPA QR strictly supports EUR transfers only (this trip uses ${currency}). Copy the IBAN and amount below for a manual transfer.`,
+    `EPC SEPA QR strictly supports EUR transfers only (this trip uses ${currency}). Copy the IBAN, amount, and note below for a manual transfer.`,
   sepaBicRequiredNote: (countryCode) =>
-    `EPC SEPA QR requires a BIC / SWIFT code for non-EEA SEPA IBANs (${countryCode}). Copy the IBAN below or ask the recipient to add their BIC in the Trip tab or Profile.`,
+    `EPC SEPA QR requires a BIC / SWIFT code for non-EEA SEPA IBANs (${countryCode}). Copy the IBAN, amount, and note below or ask the recipient to add their BIC in the Trip tab or Profile.`,
   ibanUnsupportedQrNote: (countryCode) =>
-    `Country ${countryCode} is outside the SEPA QR zone. Copy the IBAN and amount below for a manual transfer.`,
+    `Country ${countryCode} is outside the SEPA QR zone. Copy the IBAN, amount, and note below for a manual transfer.`,
 
   ibanFieldLabel: 'IBAN',
   bicFieldLabel: 'BIC / SWIFT',
@@ -375,6 +381,8 @@ const EN_PAYMENT_STRINGS: PaymentDictionary = {
   copiedIbanLabel: 'IBAN copied',
   copyAmountBtn: (formattedAmount) => `Copy Amount (${formattedAmount})`,
   copiedAmountLabel: 'Amount copied',
+  copyNoteBtn: 'Copy Note',
+  copiedNoteLabel: 'Note copied',
   copiedFeedback: 'Copied to clipboard.',
 
   revolutSectionHeading: 'Revolut',

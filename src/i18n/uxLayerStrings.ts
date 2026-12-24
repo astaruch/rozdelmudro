@@ -47,6 +47,16 @@ export interface UxLayerDictionary {
   appliedToActiveTripsNotice: (count: number) => string;
 
   appearanceHeading: string;
+  snowSwitchLabel: string;
+  snowSwitchDesc: string;
+  snowReducedMotionDesc: string;
+  snowForcedColorsDesc: string;
+  snowNoticeAriaLabel: string;
+  snowNoticeBody: (appearanceTitle: string) => string;
+  snowNoticeTurnOffBtn: string;
+  snowNoticeKeepOnBtn: string;
+  snowTurnedOffAnnouncement: string;
+  snowKeptOnAnnouncement: string;
   accountSyncSafetyHeading: string;
   deviceSafetyIntroDesc: string;
   authTablistAriaLabel: string;
@@ -305,6 +315,9 @@ export interface UxLayerDictionary {
   accountIdLabel: string;
   copyAccountIdBtn: string;
   accountIdCopiedNotice: string;
+  wipeBlockedDbsLabel: string;
+  inviteSwitchContinueBtn: string;
+  busyClearingLabel: string;
 
   adminPanelHeading: (count: number) => string;
   adminPanelDesc: string;
@@ -336,8 +349,12 @@ export interface UxLayerDictionary {
   manualSyncBtnLabel: string;
   manualSyncBtnAriaLabel: string;
   statusOnlineCompact: (hhmm: string) => string;
+  statusLastSyncedAt: (hhmm: string) => string;
+  statusNotSyncedYet: string;
+  statusOfflineUnsynced: string;
   manualSyncUpdatedAt: (hhmm: string) => string;
   manualSyncJustUpdated: string;
+  manualSyncFailed: string;
   passiveSyncUpdatedCue: string;
 
   homeReturningUserHint: string;
@@ -429,6 +446,9 @@ export interface UxLayerDictionary {
   tripHydrationRetryingBtn: string;
   tripHydrationDiagnosticsSummary: string;
   tripHydrationErrorCodeLabel: string;
+  diagnosticsEmptyLabel: string;
+  copyDiagnosticsBtn: string;
+  diagnosticsCopiedNotice: string;
   profileNoSessionHint: string;
   defaultProfileSaveErrorFallback: string;
 
@@ -529,6 +549,19 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
       : `Predvolené platobné údaje boli použité v aktívnych výletoch (${count}).`,
 
   appearanceHeading: 'Vzhľad a jazyk',
+  snowSwitchLabel: 'Sneženie',
+  snowSwitchDesc: 'Jemné vločky na pozadí aplikácie. Platí len pre toto zariadenie.',
+  snowReducedMotionDesc:
+    'Sneženie je vypnuté, pretože máte v zariadení zapnuté obmedzenie pohybu.',
+  snowForcedColorsDesc:
+    'Sneženie je vypnuté v režime vysokého kontrastu (forced colors).',
+  snowNoticeAriaLabel: 'Oznámenie o snežení',
+  snowNoticeBody: (appearanceTitle) =>
+    `Sneží! Sneženie môžete kedykoľvek vypnúť aj v časti ${GLOSSARY.sk.profileDestination} → ${appearanceTitle}.`,
+  snowNoticeTurnOffBtn: 'Vypnúť sneženie',
+  snowNoticeKeepOnBtn: 'Nechať snežiť',
+  snowTurnedOffAnnouncement: 'Sneženie je vypnuté.',
+  snowKeptOnAnnouncement: 'Sneženie zostáva zapnuté.',
   accountSyncSafetyHeading: 'Bezpečnosť zariadenia',
   deviceSafetyIntroDesc:
     'Na požičanom alebo zdieľanom zariadení môžete kedykoľvek bezpečne vymazať lokálnu vyrovnávaciu pamäť tejto aplikácie.',
@@ -837,6 +870,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'ID účtu (UID)',
   copyAccountIdBtn: 'Kopírovať ID',
   accountIdCopiedNotice: 'ID účtu bolo skopírované do schránky.',
+  wipeBlockedDbsLabel: 'Nevymazané lokálne databázy',
+  inviteSwitchContinueBtn: 'Pokračovať aj tak',
+  busyClearingLabel: 'Vymazávam…',
 
   adminPanelHeading: (count) => `Schvaľovanie nových výletov (${count})`,
   adminPanelDesc:
@@ -874,8 +910,12 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnoviť',
   manualSyncBtnAriaLabel: 'Obnoviť · skontrolovať nové zmeny',
   statusOnlineCompact: (hhmm) => `Synchronizované · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Posledná synchronizácia ${hhmm}`,
+  statusNotSyncedYet: 'Zatiaľ nesynchronizované',
+  statusOfflineUnsynced: 'Ste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizované · ${hhmm}`,
   manualSyncJustUpdated: 'Práve aktualizované',
+  manualSyncFailed: 'Nepodarilo sa aktualizovať',
   passiveSyncUpdatedCue: 'Výlet bol aktualizovaný',
 
   homeReturningUserHint: 'Máte už výlety na inom zariadení?',
@@ -1001,6 +1041,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítavam…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatiaľ bez zaznamenaných krokov',
+  copyDiagnosticsBtn: 'Kopírovať podrobnosti',
+  diagnosticsCopiedNotice: 'Skopírované',
   profileNoSessionHint:
     'Predvolené meno a nastavenia si môžete uložiť, keď vytvoríte výlet, pripojíte sa k výletu alebo sa prihlásite.',
   defaultProfileSaveErrorFallback: 'Predvolené meno sa nepodarilo uložiť.',
@@ -1112,6 +1155,19 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
       : `Výchozí platební údaje byly použity v aktivních výletech (${count}).`,
 
   appearanceHeading: 'Vzhled a jazyk',
+  snowSwitchLabel: 'Sněžení',
+  snowSwitchDesc: 'Jemné vločky na pozadí aplikace. Platí jen pro toto zařízení.',
+  snowReducedMotionDesc:
+    'Sněžení je vypnuté, protože máte v zařízení zapnuté omezení pohybu.',
+  snowForcedColorsDesc:
+    'Sněžení je vypnuté v režimu vysokého kontrastu (forced colors).',
+  snowNoticeAriaLabel: 'Oznámení o sněžení',
+  snowNoticeBody: (appearanceTitle) =>
+    `Sněží! Sněžení můžete kdykoli vypnout také v části ${GLOSSARY.cs.profileDestination} → ${appearanceTitle}.`,
+  snowNoticeTurnOffBtn: 'Vypnout sněžení',
+  snowNoticeKeepOnBtn: 'Nechat sněžit',
+  snowTurnedOffAnnouncement: 'Sněžení je vypnuté.',
+  snowKeptOnAnnouncement: 'Sněžení zůstává zapnuté.',
   accountSyncSafetyHeading: 'Bezpečnost zařízení',
   deviceSafetyIntroDesc:
     'Na půjčeném nebo sdíleném zařízení můžete kdykoli bezpečně vymazat místní mezipaměť této aplikace.',
@@ -1420,6 +1476,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'ID účtu (UID)',
   copyAccountIdBtn: 'Kopírovat ID',
   accountIdCopiedNotice: 'ID účtu bylo zkopírováno do schránky.',
+  wipeBlockedDbsLabel: 'Nevymazané lokální databáze',
+  inviteSwitchContinueBtn: 'Pokračovat i tak',
+  busyClearingLabel: 'Mažu…',
 
   adminPanelHeading: (count) => `Schvalování nových výletů (${count})`,
   adminPanelDesc:
@@ -1457,8 +1516,12 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnovit',
   manualSyncBtnAriaLabel: 'Obnovit · zkontrolovat nové změny',
   statusOnlineCompact: (hhmm) => `Synchronizováno · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Poslední synchronizace ${hhmm}`,
+  statusNotSyncedYet: 'Zatím nesynchronizováno',
+  statusOfflineUnsynced: 'Jste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizováno · ${hhmm}`,
   manualSyncJustUpdated: 'Právě aktualizováno',
+  manualSyncFailed: 'Nepodařilo se aktualizovat',
   passiveSyncUpdatedCue: 'Výlet byl aktualizován',
 
   homeReturningUserHint: 'Máte již výlety na jiném zařízení?',
@@ -1584,6 +1647,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítám…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatím bez zaznamenaných kroků',
+  copyDiagnosticsBtn: 'Kopírovat podrobnosti',
+  diagnosticsCopiedNotice: 'Zkopírováno',
   profileNoSessionHint:
     'Výchozí jméno a nastavení si můžete uložit, až vytvoříte výlet, připojíte se k výletu nebo se přihlásíte.',
   defaultProfileSaveErrorFallback: 'Výchozí jméno se nepodařilo uložit.',
@@ -1691,6 +1757,17 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
       : `Default payment details applied to active trips (${count}).`,
 
   appearanceHeading: 'Appearance & Language',
+  snowSwitchLabel: 'Snowfall',
+  snowSwitchDesc: 'Gentle snowflakes behind the app. Applies to this device only.',
+  snowReducedMotionDesc: 'Snow is off because your device is set to reduce motion.',
+  snowForcedColorsDesc: 'Snow is off while high-contrast (forced colors) mode is active.',
+  snowNoticeAriaLabel: 'Snowfall notice',
+  snowNoticeBody: (appearanceTitle) =>
+    `It’s snowing! You can also turn it off any time in ${GLOSSARY.en.profileDestination} → ${appearanceTitle}.`,
+  snowNoticeTurnOffBtn: 'Turn off snow',
+  snowNoticeKeepOnBtn: 'Keep it snowing',
+  snowTurnedOffAnnouncement: 'Snow is off.',
+  snowKeptOnAnnouncement: 'Snow stays on.',
   accountSyncSafetyHeading: 'Device Safety',
   deviceSafetyIntroDesc:
     'On a borrowed or shared device, you can safely clear this app’s local cache anytime.',
@@ -1988,6 +2065,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   accountIdLabel: 'Account ID (UID)',
   copyAccountIdBtn: 'Copy ID',
   accountIdCopiedNotice: 'Account ID copied to clipboard.',
+  wipeBlockedDbsLabel: 'Local databases not fully cleared',
+  inviteSwitchContinueBtn: 'Continue anyway',
+  busyClearingLabel: 'Clearing…',
 
   adminPanelHeading: (count) => `Pending Trip Approvals (${count})`,
   adminPanelDesc:
@@ -2025,8 +2105,12 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Refresh',
   manualSyncBtnAriaLabel: 'Refresh · check for updates',
   statusOnlineCompact: (hhmm) => `Synced · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Last synced ${hhmm}`,
+  statusNotSyncedYet: 'Not synced yet',
+  statusOfflineUnsynced: 'Offline',
   manualSyncUpdatedAt: (hhmm) => `Updated · ${hhmm}`,
   manualSyncJustUpdated: 'Just updated',
+  manualSyncFailed: 'Could not refresh',
   passiveSyncUpdatedCue: 'Trip updated',
 
   homeReturningUserHint: 'Already have trips on another device?',
@@ -2141,6 +2225,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Loading…',
   tripHydrationDiagnosticsSummary: 'Technical details',
   tripHydrationErrorCodeLabel: 'Error code:',
+  diagnosticsEmptyLabel: 'No steps recorded yet',
+  copyDiagnosticsBtn: 'Copy details',
+  diagnosticsCopiedNotice: 'Copied',
   profileNoSessionHint:
     'You can save your default name and settings once you create or join a trip, or log in.',
   defaultProfileSaveErrorFallback: 'Could not save default display name.',

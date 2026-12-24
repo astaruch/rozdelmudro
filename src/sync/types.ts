@@ -465,5 +465,6 @@ export interface TripRepository {
   setTripSettled(tripId: string, isSettled: boolean): Promise<TripSummary>;
   commitOutboxMutationTransaction(mutation: OutboxMutation): Promise<CommitOutboxResult>;
   seedServerExpenseForSync(expense: Expense): Promise<void>;
+  recoverConnection?(): Promise<boolean>;
   wipeAndSignOut(): Promise<WipeAllLocalDataResult>;
 }

@@ -41,6 +41,7 @@ function FlagProbe(): React.ReactElement {
   return (
     <div>
       <span data-testid="guest-mode">{String(ctx.flags.guestMode)}</span>
+      <span data-testid="christmas-snow">{String(ctx.flags.christmasSnow)}</span>
       <span data-testid="allow-url">{String(ctx.allowUrlOverrides)}</span>
       <span data-testid="cold-pending">{String(ctx.isColdFlagsPending)}</span>
       <span data-testid="revision">{ctx.remoteConfig ? String(ctx.remoteConfig.revision) : 'none'}</span>
@@ -62,7 +63,7 @@ function FlagProbe(): React.ReactElement {
             revision: 5,
             updatedAtIso: '2026-12-20T10:00:00.000Z',
             allowUrlOverrides: false,
-            flags: { guestMode: true },
+            flags: { guestMode: true, christmasSnow: false },
           });
         }}
       >
@@ -87,6 +88,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
 
   it('enforces BASE_URL-scoped keys, compiled defaults, and strict boolean/revision normalization', () => {
     expect(DEFAULT_FEATURE_FLAGS.guestMode).toBe(true);
+    expect(DEFAULT_FEATURE_FLAGS.christmasSnow).toBe(false);
     expect(getFeatureFlagsCacheKey('/rozdelmudro/')).toBe('rm_feature_flags_cache_v1:/rozdelmudro/');
     expect(getFlagUrlOverridesKey('/rozdelmudro')).toBe('rm_flag_url_overrides_v1:/rozdelmudro/');
     expect(getLocalFeatureFlagsKey('/')).toBe('rm_local_feature_flags_v1:/');
@@ -101,15 +103,16 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
         revision: 4,
         updatedAtIso: '2026-12-20T10:00:00.000Z',
         allowUrlOverrides: 'true',
-        flags: { guestMode: 'true' },
+        flags: { guestMode: 'true', christmasSnow: '1' },
       }),
     ).toEqual({
       revision: 4,
       updatedAtIso: '2026-12-20T10:00:00.000Z',
       allowUrlOverrides: false,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: false },
     });
 
+    // Existing legacy Firestore doc omitting christmasSnow normalizes cleanly to christmasSnow: false
     expect(
       normalizeRemoteFeatureFlagsConfig({
         revision: 2,
@@ -119,17 +122,29 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       revision: 2,
       updatedAtIso: null,
       allowUrlOverrides: true,
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
+    });
+
+    expect(
+      normalizeRemoteFeatureFlagsConfig({
+        revision: 3,
+        flags: { guestMode: true, christmasSnow: true },
+      }),
+    ).toEqual({
+      revision: 3,
+      updatedAtIso: null,
+      allowUrlOverrides: true,
+      flags: { guestMode: true, christmasSnow: true },
     });
   });
 
   it('extracts flag_* overrides from hash and search (hash wins), ignores invalid values, and flags unknown flag_* for stripping', () => {
-    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=ON', '?flag_guest=off')).toEqual({
-      overrides: { guestMode: true },
+    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=ON&flag_snow=on', '?flag_guest=off&flag_snow=off')).toEqual({
+      overrides: { guestMode: true, christmasSnow: true },
       hadFlagParamsInUrl: true,
     });
-    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=0', '?flag_guest=1')).toEqual({
-      overrides: { guestMode: false },
+    expect(extractFeatureFlagUrlOverrides('#/?flag_guest=0&flag_snow=0', '?flag_guest=1')).toEqual({
+      overrides: { guestMode: false, christmasSnow: false },
       hadFlagParamsInUrl: true,
     });
     expect(extractFeatureFlagUrlOverrides('#/?flag_guest=maybe&flag_unknown=1')).toEqual({
@@ -146,38 +161,38 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       revision: 1,
       updatedAtIso: null,
       allowUrlOverrides: true,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: false },
     };
     expect(
       resolveFeatureFlags({
         remoteConfig: remoteOffAllow,
-        urlOverrides: { guestMode: true },
-      }).flags.guestMode,
-    ).toBe(true);
+        urlOverrides: { guestMode: true, christmasSnow: true },
+      }).flags,
+    ).toEqual({ guestMode: true, christmasSnow: true });
 
     const remoteDisallow: RemoteFeatureFlagsConfig = {
       revision: 2,
       updatedAtIso: null,
       allowUrlOverrides: false,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: false },
     };
     expect(
       resolveFeatureFlags({
         remoteConfig: remoteDisallow,
-        urlOverrides: { guestMode: true },
-      }).flags.guestMode,
-    ).toBe(false);
+        urlOverrides: { guestMode: true, christmasSnow: true },
+      }).flags,
+    ).toEqual({ guestMode: false, christmasSnow: false });
 
     // Fail closed when remoteConfig is null and isNoSession fallback is false (ignores URL override)
     expect(
       resolveFeatureFlags({
         remoteConfig: null,
-        urlOverrides: { guestMode: false },
+        urlOverrides: { guestMode: false, christmasSnow: true },
         allowUrlOverridesFallback: false,
       }),
     ).toMatchObject({
       allowUrlOverrides: false,
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
       appliedOverrides: {},
     });
   });
@@ -187,13 +202,13 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       revision: 3,
       updatedAtIso: null,
       allowUrlOverrides: true,
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
     };
     const rev2: RemoteFeatureFlagsConfig = {
       revision: 2,
       updatedAtIso: null,
       allowUrlOverrides: false,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: true },
     };
 
     writeCachedFeatureFlags(rev3, 1_000_000, window.localStorage, '/');
@@ -339,7 +354,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 2,
           updatedAtIso: '2026-12-20T10:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       });
     });
@@ -370,7 +385,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 9,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       })
       .mockImplementationOnce(
@@ -417,7 +432,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 3,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       });
     });
@@ -485,7 +500,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       revision: 4,
       updatedAtIso: null,
       allowUrlOverrides: true,
-      flags: { guestMode: false },
+      flags: { guestMode: false, christmasSnow: false },
     };
 
     rerender(
@@ -528,7 +543,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 1,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
       });
 
@@ -588,7 +603,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 4,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       });
 
@@ -629,7 +644,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 4,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       });
     });
@@ -646,7 +661,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       revision: 7,
       updatedAtIso: '2026-12-20T10:00:00.000Z',
       allowUrlOverrides: true,
-      flags: { guestMode: true },
+      flags: { guestMode: true, christmasSnow: false },
     };
     writeCachedFeatureFlags(rev7, Date.now(), window.localStorage, '/');
 
@@ -658,7 +673,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 0,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
       });
 
@@ -735,7 +750,7 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
           revision: 1,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: true },
+          flags: { guestMode: true, christmasSnow: false },
         },
       });
     });
@@ -744,5 +759,180 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       expect(screen.getByTestId('cold-pending').textContent).toBe('false');
       expect(screen.getByTestId('guest-mode').textContent).toBe('true');
     });
+  });
+
+  it('refreshes flags on visibilitychange strictly after cache TTL expires so long-lived PWAs pick up snow OFF', async () => {
+    let nowMs = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    let fetchCount = 0;
+    const getFeatureFlags = vi.fn(async () => {
+      fetchCount += 1;
+      return {
+        fromCache: false,
+        config: {
+          revision: fetchCount,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true, christmasSnow: fetchCount === 1 },
+        },
+      };
+    });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid_vis_1',
+      getFeatureFlags,
+      subscribeAuthUid: (cb) => {
+        cb('uid_vis_1');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo} cacheTtlMs={FEATURE_FLAGS_CACHE_TTL_MS}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+
+    // Resuming within 60-minute TTL MUST NOT re-fetch from server
+    nowMs += FEATURE_FLAGS_CACHE_TTL_MS - 1_000;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+
+    // Resuming after 60-minute TTL expires refreshes and picks up christmasSnow = false
+    nowMs += 2_000;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('false');
+      expect(screen.getByTestId('revision').textContent).toBe('2');
+    });
+  });
+
+  it('rejects partial pre-upgrade cache entries missing newly registered flags (1.2.1 -> 1.3.0 upgrade safety)', () => {
+    window.localStorage.setItem(
+      getFeatureFlagsCacheKey('/'),
+      JSON.stringify({
+        config: {
+          revision: 5,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+        fetchedAtMs: Date.now(),
+      }),
+    );
+    expect(readCachedFeatureFlags(window.localStorage, '/')).toBeNull();
+  });
+
+  it('skips visibilitychange refresh when offline, throttles failed retries for 60s, and reuses fresh sibling-tab localStorage cache', async () => {
+    let nowMs = 2_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+
+    let shouldFail = true;
+    const getFeatureFlags = vi.fn(async () => {
+      if (shouldFail) {
+        throw new Error('permission-denied');
+      }
+      return {
+        fromCache: false,
+        config: {
+          revision: 2,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true, christmasSnow: false },
+        },
+      };
+    });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid_vis_guard',
+      getFeatureFlags,
+      subscribeAuthUid: (cb) => {
+        cb('uid_vis_guard');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo} cacheTtlMs={FEATURE_FLAGS_CACHE_TTL_MS}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    // Boot attempt fails (1 repo call)
+    await waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+    });
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+
+    // Offline tab return MUST NOT hit Firestore
+    onLineSpy.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+
+    // Online failed visibilitychange triggers 1 call, then 60s failure cooldown suppresses rapid tab switches
+    onLineSpy.mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+    });
+
+    nowMs += 15_000;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+
+    // After 60s cooldown, if a sibling tab wrote a fresh cache entry, adopt it with ZERO extra Firestore reads
+    nowMs += 50_000;
+    shouldFail = false;
+    writeCachedFeatureFlags(
+      {
+        revision: 9,
+        updatedAtIso: '2026-12-24T13:00:00.000Z',
+        allowUrlOverrides: true,
+        flags: { guestMode: true, christmasSnow: true },
+      },
+      nowMs,
+      window.localStorage,
+      '/',
+    );
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('revision').textContent).toBe('9');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(2);
   });
 });

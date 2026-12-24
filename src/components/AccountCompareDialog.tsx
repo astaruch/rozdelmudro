@@ -1,11 +1,10 @@
 import { useId } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { getOnboardingStrings } from '../i18n/onboardingStrings';
-import { Button, Callout, CheckIcon, LockIcon, ModalSheet, ShieldCheckIcon, UserIcon } from './ui';
+import { Button, CheckIcon, LockIcon, ModalSheet, ShieldCheckIcon, UserIcon } from './ui';
 
 export interface AccountCompareDialogProps {
   open: boolean;
-  showIosSevenDayNote?: boolean;
   onClose: () => void;
 }
 
@@ -44,7 +43,6 @@ function CellValue({
 
 export function AccountCompareDialog({
   open,
-  showIosSevenDayNote = false,
   onClose,
 }: AccountCompareDialogProps) {
   const { locale } = useI18n();
@@ -193,12 +191,6 @@ export function AccountCompareDialog({
             </tbody>
           </table>
         </div>
-
-        {showIosSevenDayNote && (
-          <Callout variant="neutral" size="xs">
-            {obs.guestInfoIosSevenDayNote}
-          </Callout>
-        )}
       </div>
     </ModalSheet>
   );

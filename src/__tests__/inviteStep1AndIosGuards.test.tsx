@@ -189,12 +189,12 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(screen.getByTestId('auth-tab-create')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();
 
-    // (i) toggle expands neutral guest explanation
-    const infoBtn = screen.getByTestId('invite-guest-info-toggle-btn');
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(infoBtn);
-    expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('invite-guest-info-callout')).toBeInTheDocument();
+    // Redundant (i) toggle is removed; Compare options opens compact 4-column comparison dialog directly
+    expect(screen.queryByTestId('invite-guest-info-toggle-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('invite-guest-info-callout')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('invite-compare-options-btn'));
+    expect(await screen.findByTestId('account-compare-dialog')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
     // Continue as guest advances to Step 2, writes per-trip rm_invite_guest_step1_v1, and shows Krok 2 z 2
     fireEvent.click(screen.getByTestId('invite-continue-as-guest-btn'));
@@ -283,105 +283,73 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(screen.getByTestId('tunneled-invite-header')).toBeInTheDocument();
   });
 
-  it('keeps chat-webview guest guidance mutually exclusive from green iOS guide, auto-reveals raw link on clipboard failure without mutating URL, and supports non-Safari iOS browser copy', async () => {
-    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    const origExecCommand = document.execCommand;
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: vi.fn().mockRejectedValue(new Error('Blocked in webview')),
-        readText: vi.fn().mockResolvedValue(''),
-      },
+  it('advances Continue as guest to Step 2 in 1 tap on iOS chat webviews and non-webview iOS browsers with zero pre-join walls or Safari 7-day notes', async () => {
+    // Part A: iOS + Webview simultaneously -> 1-tap straight to Step 2 (zero webview/iOS walls, ?k= stripped)
+    window.__RM_FORCE_IOS_INSTALL_GUIDE__ = true;
+    window.__RM_FORCE_IN_APP_WEBVIEW__ = true;
+
+    const repoA = makeFirebaseMockRepo({
+      getAccountStatus: vi.fn(async () => ({
+        uid: 'uid_webview_guest',
+        isAnonymous: true,
+        linkedProvider: null,
+        displayName: '',
+        email: null,
+      })),
+      listJoinedTrips: vi.fn(async () => []),
+      listMyTripRequests: vi.fn(async () => []),
+      previewInvite: vi.fn(async () => ({
+        tripId: 'trip_wv_1',
+        tripName: 'Webview Trip',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          { id: 'm1', nickname: 'Petra', isClaimed: false, isLocked: false, isClaimedByMe: false, protectionMode: 'open' as const, isInUse: false },
+        ],
+      })),
     });
-    document.execCommand = vi.fn().mockReturnValue(false);
 
+    window.history.replaceState(null, '', '/#/t/trip_wv_1?k=secret_wv_1234567890&flag_guest=on');
+    const viewA = renderWithApp(repoA, 'sk');
+    fireEvent.click(await screen.findByTestId('invite-continue-as-guest-btn'));
+
+    expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
+    expect(screen.queryByTestId('invite-webview-guest-callout')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('invite-ios-install-first-callout')).not.toBeInTheDocument();
+    expect(window.location.href).not.toContain('secret_wv_1234567890');
+    viewA.unmount();
+
+    // Part B: Non-webview iOS Safari/Chrome -> AccountCompareDialog omits Safari 7-day note and Continue as guest jumps straight to Step 2 in 1 tap
+    delete window.__RM_FORCE_IN_APP_WEBVIEW__;
+    window.sessionStorage.clear();
+    const origUa = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1',
+    });
     try {
-      // Part A: iOS + Webview simultaneously -> renders ONLY webview warning card (never stacks green iOS guide!)
-      window.__RM_FORCE_IOS_INSTALL_GUIDE__ = true;
-      window.__RM_FORCE_IN_APP_WEBVIEW__ = true;
-
-      const repoA = makeFirebaseMockRepo({
-        getAccountStatus: vi.fn(async () => ({
-          uid: 'uid_webview_guest',
-          isAnonymous: true,
-          linkedProvider: null,
-          displayName: '',
-          email: null,
-        })),
-        listJoinedTrips: vi.fn(async () => []),
-        listMyTripRequests: vi.fn(async () => []),
-        previewInvite: vi.fn(async () => ({
-          tripId: 'trip_wv_1',
-          tripName: 'Webview Trip',
-          baseCurrency: 'EUR' as const,
-          isSettled: false,
-          members: [
-            { id: 'm1', nickname: 'Petra', isClaimed: false, isLocked: false, isClaimedByMe: false, protectionMode: 'open' as const, isInUse: false },
-          ],
-        })),
-      });
-
       window.history.replaceState(null, '', '/#/t/trip_wv_1?k=secret_wv_1234567890&flag_guest=on');
-      const viewA = renderWithApp(repoA, 'sk');
-      fireEvent.click(await screen.findByTestId('invite-continue-as-guest-btn'));
+      const viewB = renderWithApp(repoA, 'sk');
+      expect(await screen.findByTestId('invite-step1-card')).toBeInTheDocument();
 
-      expect(screen.getByTestId('invite-webview-guest-callout')).toBeInTheDocument();
-      expect(screen.queryByTestId('invite-ios-install-first-callout')).not.toBeInTheDocument();
-      const showLinkBtn = screen.getByTestId('invite-webview-show-link-btn');
-      expect(showLinkBtn).toHaveAttribute('aria-expanded', 'false');
-      expect(showLinkBtn).toHaveAttribute('aria-controls');
+      // Compare dialog stays compact 4-column modal without Safari 7-day note
+      fireEvent.click(screen.getByTestId('invite-compare-options-btn'));
+      const dialog = await screen.findByTestId('account-compare-dialog');
+      expect(dialog).toBeInTheDocument();
+      expect(dialog).not.toHaveTextContent(/Safari/i);
+      fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
-      // Copy failure auto-reveals read-only invite link input WITHOUT re-inserting ?k= into window.location
-      fireEvent.click(screen.getByTestId('invite-copy-link-btn'));
-      const rawInput = (await screen.findByTestId(
-        'invite-webview-raw-link-input',
-      )) as HTMLInputElement;
-      expect(showLinkBtn).toHaveAttribute('aria-expanded', 'true');
-      expect(rawInput.id).toBe(showLinkBtn.getAttribute('aria-controls'));
-      expect(rawInput.readOnly).toBe(true);
-      expect(rawInput.value).toContain('#/t/trip_wv_1?k=secret_wv_1234567890');
-      expect(window.location.href).not.toContain('secret_wv_1234567890');
-
-      // Secondary zero-trap escape enters Step 2 cleanly
-      fireEvent.click(screen.getByTestId('invite-webview-continue-btn'));
+      fireEvent.click(screen.getByTestId('invite-continue-as-guest-btn'));
       expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
-      viewA.unmount();
-
-      // Part B: Non-webview iOS Chrome (CriOS) -> shows 3-step `nainštalujete` guide using "v prehliadači"
-      delete window.__RM_FORCE_IN_APP_WEBVIEW__;
-      window.sessionStorage.clear();
-      const origUa = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
-      Object.defineProperty(navigator, 'userAgent', {
-        configurable: true,
-        value:
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1',
-      });
-      try {
-        window.history.replaceState(null, '', '/#/t/trip_wv_1?k=secret_wv_1234567890&flag_guest=on');
-        renderWithApp(repoA, 'sk');
-        fireEvent.click(await screen.findByTestId('invite-continue-as-guest-btn'));
-
-        const iosCallout = screen.getByTestId('invite-ios-install-first-callout');
-        expect(iosCallout).toBeInTheDocument();
-        expect(screen.queryByTestId('invite-webview-guest-callout')).not.toBeInTheDocument();
-        expect(iosCallout).toHaveTextContent(/nainštalujete/i);
-        expect(iosCallout).toHaveTextContent(/v prehliadači/i);
-        expect(screen.getByTestId('invite-ios-continue-browser-btn')).toHaveTextContent(
-          /v prehliadači/i,
-        );
-      } finally {
-        if (origUa) {
-          Object.defineProperty(navigator, 'userAgent', origUa);
-        } else {
-          delete (navigator as unknown as Record<string, unknown>)['userAgent'];
-        }
-      }
+      expect(screen.queryByTestId('invite-ios-install-first-callout')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('invite-webview-guest-callout')).not.toBeInTheDocument();
+      viewB.unmount();
     } finally {
-      document.execCommand = origExecCommand;
-      if (origClipboard) {
-        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      if (origUa) {
+        Object.defineProperty(navigator, 'userAgent', origUa);
       } else {
-        delete (navigator as unknown as Record<string, unknown>)['clipboard'];
+        delete (navigator as unknown as Record<string, unknown>)['userAgent'];
       }
     }
   });
@@ -466,7 +434,9 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     // Step 1b renders inline, moves focus to Step 1b heading, AND suppresses duplicate global-merge-consent-banner
     const step1bCard = await screen.findByTestId('invite-step1b-merge-card');
     expect(step1bCard).toBeInTheDocument();
-    expect(document.activeElement).toBe(step1bCard.querySelector('h2'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(step1bCard.querySelector('h2'));
+    });
     expect(screen.queryByTestId('global-merge-consent-banner')).not.toBeInTheDocument();
 
     // First post-login trips read returned cache-only -> BOTH Merge and Discard are disabled behind inline Retry
@@ -488,7 +458,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(window.location.hash).toBe(`#/t/${invitedTrip.trip.id}`);
   });
 
-  it('shows post-join iOS-1+ guest install guard in PwaInstallBanner, PwaInstallGuideModal (both hosts), and PushAndInstallCard only for non-webview iOS guests with >= 1 trip', async () => {
+  it('keeps optional iOS visual install guide and Apple in-app webview tip intact while omitting post-join iOS guest storage scare banners everywhere', async () => {
     window.__RM_FORCE_IOS_INSTALL_GUIDE__ = true;
 
     const ownerRepo = createLocalRepository({
@@ -514,19 +484,21 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
       newNickname: 'Petra',
     });
 
-    // 1. Inside full App (PwaInstallBanner modal host + AccountSettingsView PushAndInstallCard)
+    // 1. Inside full App (PwaInstallBanner modal host + AccountSettingsView PushAndInstallCard): zero guest storage scare banners
     const appView = renderWithApp(guestRepo, 'sk');
     expect(await screen.findByTestId('pwa-ios-guide')).toBeInTheDocument();
-    expect(screen.getByTestId('pwa-ios-banner-guest-guard')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-ios-banner-guest-guard')).not.toBeInTheDocument();
 
-    // Open PwaInstallGuideModal via PwaInstallBanner host -> warning appears on iOS tab
+    // Open PwaInstallGuideModal via PwaInstallBanner host -> visual steps stay intact with zero guest storage warning
     fireEvent.click(screen.getByTestId('pwa-open-guide-btn'));
-    expect(await screen.findByTestId('pwa-guide-ios-guest-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('pwa-guide-steps-ios')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('pwa-guide-close-btn'));
 
-    // Open Profile -> PushAndInstallCard shows post-join iOS guest guard
+    // Open Profile -> PushAndInstallCard keeps install helper with zero post-join iOS guest storage warning
     fireEvent.click(screen.getByTestId('header-account-btn'));
-    expect(await screen.findByTestId('account-ios-guest-install-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-pwa-install-helper')).toBeInTheDocument();
+    expect(screen.queryByTestId('account-ios-guest-install-guard')).not.toBeInTheDocument();
     appView.unmount();
 
     // 2. Standalone AccountSettingsView fallback modal host (without PwaInstallBanner mounted)
@@ -534,21 +506,26 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
       <ThemeProvider initialTheme="light">
         <I18nProvider initialLocale="sk">
           <SyncProvider repository={guestRepo}>
-            <AccountSettingsView showIosGuestInstallGuard />
+            <AccountSettingsView />
           </SyncProvider>
         </I18nProvider>
       </ThemeProvider>,
     );
-    expect(await screen.findByTestId('account-ios-guest-install-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-pwa-install-helper')).toBeInTheDocument();
+    expect(screen.queryByTestId('account-ios-guest-install-guard')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('account-open-pwa-guide-btn'));
-    expect(await screen.findByTestId('pwa-guide-ios-guest-guard')).toBeInTheDocument();
+    expect(await screen.findByTestId('pwa-guide-steps-ios')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     standaloneView.unmount();
 
-    // 3. Guard MUST NOT appear when inAppWebview === true
+    // 3. In-app webview tip inside PwaInstallGuideModal stays intact (Apple Add to Home Screen limitation)
     window.__RM_FORCE_IN_APP_WEBVIEW__ = true;
     const webviewView = renderWithApp(guestRepo, 'sk');
     expect(await screen.findByTestId('pwa-ios-guide')).toBeInTheDocument();
     expect(screen.queryByTestId('pwa-ios-banner-guest-guard')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('pwa-open-guide-btn'));
+    expect(await screen.findByTestId('pwa-guide-webview-warning')).toBeInTheDocument();
+    expect(screen.queryByTestId('pwa-guide-ios-guest-guard')).not.toBeInTheDocument();
     webviewView.unmount();
   });
 
@@ -974,6 +951,272 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(screen.queryByTestId('invite-step1-revoked-notice')).not.toBeInTheDocument();
   });
 
+  it('D2-01: immediate Continue as guest click right after live-revocation DOM commit (before passive effects flush) advances cleanly to Step 2', async () => {
+    let currentUid = 'uid_live_d201_immediate';
+    let revoked = false;
+    let authChangeCb: (() => void) | null = null;
+    const previewSpy = vi.fn(async () => {
+      if (revoked) {
+        throw new SyncEngineError(
+          'AUTH_ERROR',
+          'Your previous session expired or was revoked. Please log in again.',
+        );
+      }
+      return {
+        tripId: 'trip_d201_immediate',
+        tripName: 'Alpy 2027 Immediate',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_owner',
+            nickname: 'Jana',
+            isClaimed: true,
+            isLocked: false,
+            isClaimedByMe: true,
+            protectionMode: 'open' as const,
+            isInUse: true,
+          },
+        ],
+      };
+    });
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      hasPersistedSignedInSession: () => true,
+      subscribeToAuthChanges: (cb: () => void) => {
+        authChangeCb = cb;
+        return () => {
+          authChangeCb = null;
+        };
+      },
+      getAccountStatus: vi.fn(async () => {
+        if (revoked) {
+          throw new SyncEngineError(
+            'AUTH_ERROR',
+            'Your previous session expired or was revoked. Please log in again.',
+          );
+        }
+        return {
+          uid: currentUid,
+          isAnonymous: false,
+          linkedProvider: 'email' as const,
+          displayName: 'Jana',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      }),
+      previewInvite: previewSpy,
+    });
+
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/trip_d201_immediate?k=secret_d201_imm_123&flag_guest=on',
+    );
+    const { container } = renderWithApp(repo, 'en');
+
+    expect(await screen.findByTestId('invite-already-joined-card')).toBeInTheDocument();
+
+    // Click Continue as guest in the MutationObserver microtask right after Step 1 commits
+    // to the DOM, before React's scheduled passive useEffect flush can run.
+    let clickedImmediately = false;
+    const observer = new MutationObserver(() => {
+      if (clickedImmediately) return;
+      const step1Card = container.querySelector('[data-testid="invite-step1-card"]');
+      const guestBtn = container.querySelector('[data-testid="invite-continue-as-guest-btn"]');
+      if (step1Card && guestBtn) {
+        clickedImmediately = true;
+        observer.disconnect();
+        fireEvent.click(guestBtn);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      currentUid = '';
+      revoked = true;
+      // Deliberately not wrapped in act(): act flushes passive effects synchronously and hides the race.
+      authChangeCb!();
+
+      expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
+      await act(async () => {});
+      expect(screen.getByTestId('invite-step2-member-form')).toBeInTheDocument();
+      expect(clickedImmediately).toBe(true);
+      expect(readInviteGuestStep1TripId()).toBe('trip_d201_immediate');
+      expect(screen.queryByTestId('invite-step1-revoked-notice')).not.toBeInTheDocument();
+      await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('F-1: revoked-card Continue as guest landing directly on already-claimed card focuses heading', async () => {
+    let previewCalls = 0;
+    const previewSpy = vi.fn(async () => {
+      previewCalls += 1;
+      if (previewCalls === 1) {
+        throw new SyncEngineError(
+          'AUTH_ERROR',
+          'Your previous session expired or was revoked. Please log in again.',
+        );
+      }
+      return {
+        tripId: 'trip_f1_focus',
+        tripName: 'F1 Focus Trip',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_owner',
+            nickname: 'Jana',
+            isClaimed: true,
+            isLocked: false,
+            isClaimedByMe: true,
+            protectionMode: 'open' as const,
+            isInUse: true,
+          },
+        ],
+      };
+    });
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () => 'uid_f1_live',
+      hasPersistedSignedInSession: () => true,
+      getAccountStatus: vi.fn(async () => ({
+        uid: 'uid_f1_live',
+        isAnonymous: false,
+        linkedProvider: 'email' as const,
+        displayName: 'Jana',
+        email: 'user@example.com',
+        emailVerified: true,
+      })),
+      previewInvite: previewSpy,
+    });
+
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/trip_f1_focus?k=secret_f1_focus_123&flag_guest=on',
+    );
+    renderWithApp(repo, 'en');
+
+    const guestBtn = await screen.findByTestId('invite-revoked-guest-btn');
+    fireEvent.click(guestBtn);
+
+    const claimedCard = await screen.findByTestId('invite-already-joined-card');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(claimedCard.querySelector('h2'));
+    });
+  });
+
+  it('F-5: immediate Open trip click right after Step 1 sign-in commits does not issue duplicate joinTrip calls', async () => {
+    let signedIn = false;
+    const joinSpy = vi.fn(async () => ({
+      tripId: 'trip_f5_lock',
+      tripName: 'F5 Lock Trip',
+      baseCurrency: 'EUR' as const,
+      memberId: 'm_owner',
+      hydrated: false,
+    }));
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () => (signedIn ? 'uid_f5_signed' : 'uid_f5_anon'),
+      hasPersistedSignedInSession: () => signedIn,
+      getAccountStatus: vi.fn(async () =>
+        signedIn
+          ? {
+              uid: 'uid_f5_signed',
+              isAnonymous: false,
+              linkedProvider: 'email' as const,
+              displayName: 'Jana',
+              email: 'user@example.com',
+              emailVerified: true,
+            }
+          : {
+              uid: 'uid_f5_anon',
+              isAnonymous: true,
+              linkedProvider: null,
+              displayName: '',
+              email: null,
+            },
+      ),
+      signInEmailAccount: vi.fn(async () => {
+        signedIn = true;
+        return {
+          uid: 'uid_f5_signed',
+          isAnonymous: false,
+          linkedProvider: 'email' as const,
+          displayName: 'Jana',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      }),
+      listJoinedTrips: vi.fn(async () => []),
+      listJoinedTripsWithMeta: vi.fn(async () => ({ trips: [], source: 'server' as const })),
+      listMyTripRequests: vi.fn(async () => []),
+      previewInvite: vi.fn(async () => ({
+        tripId: 'trip_f5_lock',
+        tripName: 'F5 Lock Trip',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_owner',
+            nickname: 'Jana',
+            isClaimed: true,
+            isLocked: false,
+            isClaimedByMe: signedIn,
+            protectionMode: 'open' as const,
+            isInUse: true,
+          },
+        ],
+      })),
+      joinTrip: joinSpy,
+    });
+
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/trip_f5_lock?k=secret_f5_lock_123&flag_guest=on',
+    );
+    const { container } = renderWithApp(repo, 'en');
+
+    expect(await screen.findByTestId('invite-step1-card')).toBeInTheDocument();
+
+    let clickedOpenTrip = false;
+    const observer = new MutationObserver(() => {
+      if (clickedOpenTrip) return;
+      const openBtn = container.querySelector('[data-testid="invite-open-trip-btn"]');
+      if (openBtn) {
+        clickedOpenTrip = true;
+        observer.disconnect();
+        fireEvent.click(openBtn);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      fireEvent.click(screen.getByTestId('auth-tab-signin'));
+      fireEvent.change(screen.getByTestId('account-email-input'), {
+        target: { value: 'user@example.com' },
+      });
+      fireEvent.change(screen.getByTestId('account-password-input'), {
+        target: { value: 'StrongPassword123!' },
+      });
+      fireEvent.click(screen.getByTestId('auth-email-submit-btn'));
+
+      await waitFor(() => {
+        expect(clickedOpenTrip).toBe(true);
+        expect(joinSpy).toHaveBeenCalledTimes(1);
+      });
+      await act(async () => {});
+      expect(joinSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it('D2-01: revoked W1 -> Continue as guest (W1b) -> pasting valid invite passes allowAnonymousCreationAfterRevocation and opens invite', async () => {
     let revoked = true;
     const previewSpy = vi.fn(async (_tripId: string, _secret: string, opts?: { allowAnonymousCreationAfterRevocation?: boolean }) => {
@@ -1034,7 +1277,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
                 revision: 1,
                 updatedAtIso: null,
                 allowUrlOverrides: true,
-                flags: { guestMode: true },
+                flags: { guestMode: true, christmasSnow: false },
               }}
             >
               <App />
@@ -1325,25 +1568,20 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
         expect(card.querySelector('[data-testid="onboarding-recaptcha-notice"]')).toBeNull();
         expect(screen.getByTestId('onboarding-recaptcha-notice')).toBeInTheDocument();
 
-        // R3-06: (i) toggle discloses guest-mode details (and 7-day note on iOS)
-        const infoBtn = screen.getByTestId('invite-revoked-guest-info-toggle-btn');
-        expect(infoBtn).toHaveAttribute('aria-expanded', 'false');
-        fireEvent.click(infoBtn);
-        expect(infoBtn).toHaveAttribute('aria-expanded', 'true');
-        const infoCallout = screen.getByTestId('invite-revoked-guest-info-callout');
-        if (mode === 'ios') {
-          expect(infoCallout).toHaveTextContent(/Safari/i);
-        } else {
-          expect(infoCallout).not.toHaveTextContent(/Safari/i);
-        }
+        // R3-06: redundant (i) toggle is removed; Compare options opens compact 4-column modal without Safari 7-day note
+        expect(screen.queryByTestId('invite-revoked-guest-info-toggle-btn')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('invite-revoked-guest-info-callout')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('invite-revoked-compare-options-btn'));
+        const compareDialog = await screen.findByTestId('account-compare-dialog');
+        expect(compareDialog).toBeInTheDocument();
+        expect(compareDialog).not.toHaveTextContent(/Safari/i);
+        fireEvent.click(screen.getByTestId('account-compare-done-btn'));
 
-        // F-2: opting into Guest on iOS or webview opens Step 1 guide AND moves focus to Step 1 H2 (never BODY)
+        // Opting into Guest on iOS or webview goes straight to Step 2 in 1 tap AND moves focus to Step 2 H2 (never BODY)
         fireEvent.click(screen.getByTestId('invite-revoked-guest-btn'));
-        expect(
-          await screen.findByTestId(
-            mode === 'ios' ? 'invite-ios-install-first-callout' : 'invite-webview-guest-callout',
-          ),
-        ).toBeInTheDocument();
+        expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
+        expect(screen.queryByTestId('invite-ios-install-first-callout')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('invite-webview-guest-callout')).not.toBeInTheDocument();
         await waitFor(() => {
           expect(document.activeElement?.tagName).toBe('H2');
           expect(document.activeElement).not.toBe(document.body);
@@ -1369,7 +1607,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
             revision: 1,
             updatedAtIso: null,
             allowUrlOverrides: true,
-            flags: { guestMode: false },
+            flags: { guestMode: false, christmasSnow: false },
           },
           fromCache: false,
         })),
@@ -1415,7 +1653,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
           revision: 1,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
         fromCache: false,
       })),

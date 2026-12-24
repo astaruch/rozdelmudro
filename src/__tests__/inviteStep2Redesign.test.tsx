@@ -10,7 +10,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { enqueueOutboxMutation, wipeAllLocalData } from '../storage';
 import { savePendingExpenseDeepLink } from '../sync/hashRouter';
 import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
-import { SyncProvider } from '../sync/SyncContext';
+import { JOIN_TRIP_TIMEOUT_MS, SyncProvider } from '../sync/SyncContext';
 import { SyncEngineError, type PreviewInviteMember, type TripRepository } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
 
@@ -53,7 +53,7 @@ function renderInviteOnly(
               revision: 1,
               updatedAtIso: null,
               allowUrlOverrides: true,
-              flags: { guestMode: true },
+              flags: { guestMode: true, christmasSnow: false },
             }}
           >
             <InviteJoinView isUpdatingApp={props.isUpdatingApp} onJoined={onJoined} />
@@ -205,8 +205,9 @@ describe('Branch 2 Slice 2E-1 — Invite Step 2 Redesign (isClaimedByMe, D6-A, M
     const finishFirstWipe = resolveFirstWipe as (() => void) | null;
     finishFirstWipe?.();
 
-    // First attempt returns fullyCleared: false -> shows partial-wipe warning + Retry/Dismiss
+    // First attempt returns fullyCleared: false -> shows partial-wipe warning + Retry/Continue anyway
     expect(await screen.findByTestId('invite-switch-account-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('invite-switch-dismiss-btn')).toHaveTextContent('Pokračovať aj tak');
     expect(screen.getByTestId('invite-join-view')).toBeInTheDocument();
     expect(window.location.hash).toBe('#/t/trip_d6a_1');
 
@@ -958,6 +959,192 @@ describe('Branch 2 Slice 2E-1 — Invite Step 2 Redesign (isClaimedByMe, D6-A, M
     expect(screen.queryByTestId('invite-pin-input')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(previewSpy.mock.calls.length).toBeGreaterThan(previewCallsBeforeAcctLocked);
+    });
+  });
+
+  it('F-08: clears stale partial-wipe warning and Retry button as soon as User B signs in after a switch', async () => {
+    let signedInUser: 'a' | 'b' | null = 'a';
+    const wipeSpy = vi.fn(async () => {
+      signedInUser = null;
+      return {
+        fullyCleared: false,
+        remainingDbNames: ['firestore/[DEFAULT]/demo-rozdelmudro/main'],
+      };
+    });
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () =>
+        signedInUser === 'a' ? 'uid_user_a' : signedInUser === 'b' ? 'uid_user_b' : '',
+      getAccountStatus: vi.fn(async () => {
+        if (signedInUser === 'b') {
+          return {
+            uid: 'uid_user_b',
+            isAnonymous: false,
+            linkedProvider: 'email' as const,
+            displayName: 'Bob',
+            email: 'user@example.com',
+            emailVerified: true,
+          };
+        }
+        return {
+          uid: 'uid_user_a',
+          isAnonymous: false,
+          linkedProvider: 'email' as const,
+          displayName: 'Alice',
+          email: 'test@example.com',
+          emailVerified: true,
+        };
+      }),
+      signInEmailAccount: vi.fn(async () => {
+        signedInUser = 'b';
+        return {
+          uid: 'uid_user_b',
+          isAnonymous: false,
+          linkedProvider: 'email' as const,
+          displayName: 'Bob',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      }),
+      listJoinedTrips: vi.fn(async () => []),
+      listMyTripRequests: vi.fn(async () => []),
+      previewInvite: vi.fn(async () => ({
+        tripId: 'trip_f08',
+        tripName: 'Alps 2027',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_bob',
+            nickname: 'Bob',
+            isClaimed: false,
+            isLocked: false,
+            isClaimedByMe: false,
+            protectionMode: 'open' as const,
+            isInUse: false,
+          },
+        ],
+      })),
+      wipeAndSignOut: wipeSpy,
+    });
+
+    window.history.replaceState(null, '', '/#/t/trip_f08?k=secret_f08_1234567890');
+    renderInviteOnly(repo, {}, 'en');
+
+    // Trigger account switch -> partial wipe shows warning + Retry while signed out
+    fireEvent.click(await screen.findByTestId('invite-switch-account-btn'));
+    fireEvent.click(await screen.findByTestId('invite-switch-confirm-btn'));
+    expect(await screen.findByTestId('invite-switch-account-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('invite-switch-retry-btn')).toBeInTheDocument();
+
+    // User B signs in on Step 1 without dismissing the warning first
+    fireEvent.click(screen.getByRole('tab', { name: /log in/i }));
+    fireEvent.change(screen.getByTestId('account-email-input'), {
+      target: { value: 'user@example.com' },
+    });
+    fireEvent.change(screen.getByTestId('account-password-input'), {
+      target: { value: 'valid-passphrase-14' },
+    });
+    fireEvent.click(screen.getByTestId('auth-email-submit-btn'));
+
+    // Warning and Retry button must disappear once User B is authenticated on Step 2
+    await waitFor(() => {
+      expect(screen.queryByTestId('invite-switch-account-warning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('invite-switch-retry-btn')).not.toBeInTheDocument();
+    });
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('F-02 / R2 P2-2: bounds hung joinTrip callables with JOIN_TRIP_TIMEOUT_MS and refreshes preview on newNickname MEMBER_ALREADY_CLAIMED', async () => {
+    let previewCalls = 0;
+    let claimedNow = false;
+    const previewSpy = vi.fn(async () => {
+      previewCalls += 1;
+      return {
+        tripId: 'trip_f02_timeout',
+        tripName: 'Timeout Trip',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: claimedNow
+          ? [
+              {
+                id: 'm_new_late',
+                nickname: 'Lucia',
+                isClaimed: true,
+                isLocked: false,
+                isClaimedByMe: true,
+                protectionMode: 'open' as const,
+                isInUse: true,
+              },
+            ]
+          : [
+              {
+                id: 'm_open_1',
+                nickname: 'Marek',
+                isClaimed: false,
+                isLocked: false,
+                isClaimedByMe: false,
+                protectionMode: 'open' as const,
+                isInUse: false,
+              },
+            ],
+      };
+    });
+    const joinSpy = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<never>(() => undefined))
+      .mockImplementationOnce(async () => {
+        claimedNow = true;
+        throw new SyncEngineError(
+          'MEMBER_ALREADY_CLAIMED',
+          'You have already claimed a member profile',
+        );
+      });
+
+    const repo = makeFirebaseMockRepo({
+      getAccountStatus: vi.fn(async () => ({
+        uid: 'uid_guest_f02',
+        isAnonymous: true,
+        linkedProvider: null,
+        displayName: '',
+        email: null,
+      })),
+      listJoinedTrips: vi.fn(async () => []),
+      listMyTripRequests: vi.fn(async () => []),
+      previewInvite: previewSpy,
+      joinTrip: joinSpy,
+    });
+
+    window.history.replaceState(null, '', '/#/t/trip_f02_timeout?k=secret_f02_1234567890');
+    renderInviteOnly(repo, {}, 'en');
+
+    fireEvent.click(await screen.findByTestId('invite-continue-as-guest-btn'));
+    fireEvent.click(await screen.findByTestId('c1-new-member-radio'));
+    fireEvent.change(await screen.findByTestId('invite-new-member-input'), {
+      target: { value: 'Lucia' },
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      fireEvent.click(screen.getByTestId('invite-step2-submit-btn'));
+      await vi.advanceTimersByTimeAsync(JOIN_TRIP_TIMEOUT_MS + 100);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => {
+      expect(screen.getByTestId('invite-step2-submit-btn')).not.toHaveAttribute(
+        'aria-disabled',
+        'true',
+      );
+    });
+
+    // Retry with newNickname hits MEMBER_ALREADY_CLAIMED -> refreshes preview -> flips to 1-tap Open Trip card
+    const beforeRetryPreviewCalls = previewCalls;
+    fireEvent.click(screen.getByTestId('invite-step2-submit-btn'));
+    await waitFor(() => {
+      expect(previewCalls).toBeGreaterThan(beforeRetryPreviewCalls);
+      expect(screen.getByTestId('invite-open-trip-btn')).toBeInTheDocument();
     });
   });
 });

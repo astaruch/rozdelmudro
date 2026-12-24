@@ -13,7 +13,11 @@ import { encode as bysquareEncode, PaymentOptions } from 'bysquare';
 import QRCode from 'qrcode';
 import { CURRENCY_DECIMALS, type SupportedCurrency } from '../types';
 import {
+  sliceUtf16Safe,
+  sliceUtf8ByteSafe,
+  stripLoneSurrogates,
   transliterateToAscii,
+  utf8ByteLength,
   validateAndNormalizeBic,
   validateAndNormalizeIban,
   validateRevtag,
@@ -95,6 +99,7 @@ export type SepaEpcQrResult =
       iban: string;
       bic: string;
       formattedAmount: string;
+      encodedNote: string;
     }
   | {
       ok: false;
@@ -184,7 +189,7 @@ export function formatMinorUnitsForPayment(
 function stripLineAndTabDelimiters(raw: string | undefined): string {
   if (!raw) return '';
   return (
-    raw
+    stripLoneSurrogates(raw)
       .replace(/[\t\r\n]+/g, ' ')
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u001F\u007F-\u009F\p{Cf}]/gu, '')
@@ -367,8 +372,9 @@ export function encodeCzechSpayd(input: CzechSpaydInput): CzechSpaydResult {
 /**
  * Encodes a European EPC069-12 v002 (`BCD`) SEPA Credit Transfer QR payload.
  * Strictly EUR-only, requires `holderName` (1..70 chars), mandates a valid BIC
- * for non-EEA SEPA IBAN countries (`CH`, `GB`, `MC`, `SM`, etc.), strips `\r\n`,
- * and clamps unstructured remittance text to `<= 140` characters.
+ * for non-EEA SEPA IBAN countries (`CH`, `GB`, `MC`, `SM`, etc.), strips `\r\n`
+ * and lone surrogates, clamps unstructured remittance text to `<= 140` characters,
+ * and enforces EPC069-12's `<= 331` UTF-8 byte payload cap (QR Version 13, ECC M).
  */
 export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
   if (input.currency !== 'EUR') {
@@ -412,7 +418,7 @@ export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
     };
   }
 
-  const sanitizedHolder = stripLineAndTabDelimiters(input.holderName).slice(0, 70);
+  const sanitizedHolder = sliceUtf16Safe(stripLineAndTabDelimiters(input.holderName), 70).trim();
   if (sanitizedHolder.length === 0) {
     return {
       ok: false,
@@ -420,7 +426,7 @@ export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
     };
   }
 
-  const sanitizedNote = stripLineAndTabDelimiters(input.note).slice(0, 140);
+  let sanitizedNote = sliceUtf16Safe(stripLineAndTabDelimiters(input.note), 140).trim();
   const formattedAmount = formatMinorUnitsForPayment(input.amountMinor, 'EUR');
 
   const lines: string[] = [
@@ -434,6 +440,30 @@ export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
     `EUR${formattedAmount}`,
   ];
 
+  // EPC069-12 v3.0 caps the entire BCD payload at 331 UTF-8 bytes (QR Version 13, ECC Level M).
+  const EPC_MAX_UTF8_BYTES = 331;
+  if (sanitizedNote.length > 0) {
+    const headerPayload = lines.join('\n');
+    const maxNoteBytes = EPC_MAX_UTF8_BYTES - utf8ByteLength(headerPayload) - 3; // 3 x '\n'
+    if (maxNoteBytes <= 0) {
+      sanitizedNote = '';
+    } else if (utf8ByteLength(sanitizedNote) > maxNoteBytes) {
+      let trimmed = sliceUtf8ByteSafe(sanitizedNote, maxNoteBytes);
+      if (sanitizedNote[trimmed.length] !== ' ') {
+        const lastSpace = trimmed.lastIndexOf(' ');
+        if (lastSpace > 0 && lastSpace >= Math.floor(trimmed.length * 0.5)) {
+          trimmed = trimmed.slice(0, lastSpace);
+        }
+      }
+      // Strip trailing whitespace/separators so a backtrack never ends with a dangling " -"
+      let end = trimmed.length;
+      while (end > 0 && /[\s_\-:,.;/]/.test(trimmed[end - 1]!)) {
+        end--;
+      }
+      sanitizedNote = trimmed.slice(0, end).trim();
+    }
+  }
+
   if (sanitizedNote.length > 0) {
     lines.push('', '', sanitizedNote);
   }
@@ -444,6 +474,7 @@ export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
     iban: ibanCheck.iban,
     bic: normalizedBic,
     formattedAmount,
+    encodedNote: sanitizedNote,
   };
 }
 

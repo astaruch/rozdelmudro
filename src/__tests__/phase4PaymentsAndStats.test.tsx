@@ -1,7 +1,9 @@
 import 'fake-indexeddb/auto';
 import { createElement } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { decode as bysquareDecode } from 'bysquare';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as paymentsDomain from '../domain/payments';
 import { BalancesView } from '../components/BalancesView';
 import { PaymentModal } from '../components/PaymentModal';
 import { StatsView } from '../components/StatsView';
@@ -535,18 +537,61 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
         expect(screen.getByTestId('payment-qr-img')).toHaveAttribute('data-qr-mode', 'sepa');
       });
 
-      // Revolut deep link with rel="noopener noreferrer"
-      const revolutLink = screen.getByTestId('payment-revolut-link') as HTMLAnchorElement;
-      expect(revolutLink.href).toContain('https://revolut.me/martin_sk');
-      expect(revolutLink.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(revolutLink.getAttribute('target')).toBe('_blank');
+      // Payment note includes brand first + payer before trip, and Copy Note copies it cleanly
+      const expectedNote = 'RozdelMudro: Adam - Tatry Ski Trip';
+      expect(screen.getByTestId('payment-note-display')).toHaveTextContent(expectedNote);
 
-      // Swiss TWINT helper + cached ECB CHF conversion preview (50.00 EUR * 0.94 = 47.00 CHF)
-      expect(screen.getByTestId('payment-section-twint')).toBeInTheDocument();
-      expect(screen.getByTestId('payment-twint-phone-display')).toHaveTextContent('+41 79 123 45 67');
-      const chfPreview = await screen.findByTestId('payment-twint-chf-preview');
-      expect(chfPreview).toHaveTextContent('47.00');
-      expect(chfPreview).toHaveTextContent('2026-11-28');
+      // Verify distinct accessible names (srContext) on repeated Copy Note buttons across IBAN & TWINT before click
+      expect(screen.getByTestId('payment-copy-note')).toHaveAccessibleName(
+        /Copy Note.*Bank Transfer \/ QR Code/i,
+      );
+      expect(screen.getByTestId('payment-twint-copy-note')).toHaveAccessibleName(
+        /Copy Note.*Swiss TWINT/i,
+      );
+
+      const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      const writeTextSpy = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: writeTextSpy },
+        configurable: true,
+      });
+      try {
+        fireEvent.click(screen.getByTestId('payment-copy-note'));
+        await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith(expectedNote));
+
+        // Revolut deep link with rel="noopener noreferrer" and smart-budgeted payer+trip note
+        const revolutLink = screen.getByTestId('payment-revolut-link') as HTMLAnchorElement;
+        expect(revolutLink.href).toBe(
+          'https://revolut.me/martin_sk/eur50.00/RozdelMudro:Adam-Tatry_Ski_Trip',
+        );
+        expect(revolutLink.getAttribute('rel')).toBe('noopener noreferrer');
+        expect(revolutLink.getAttribute('target')).toBe('_blank');
+
+        // Swiss TWINT helper + cached ECB CHF conversion preview + payment note + Copy Note button
+        expect(screen.getByTestId('payment-section-twint')).toBeInTheDocument();
+        expect(screen.getByTestId('payment-twint-phone-display')).toHaveTextContent('+41 79 123 45 67');
+        expect(screen.getByTestId('payment-twint-note-display')).toHaveTextContent(expectedNote);
+        writeTextSpy.mockClear();
+        fireEvent.click(screen.getByTestId('payment-twint-copy-note'));
+        await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith(expectedNote));
+        const chfPreview = await screen.findByTestId('payment-twint-chf-preview');
+        expect(chfPreview).toHaveTextContent('47.00');
+        expect(chfPreview).toHaveTextContent('2026-11-28');
+      } finally {
+        if (origClipboard) {
+          Object.defineProperty(navigator, 'clipboard', origClipboard);
+        } else {
+          delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+        }
+      }
+
+      // After copying, accessible names retain section srContext alongside copied state
+      expect(screen.getByTestId('payment-copy-note')).toHaveAccessibleName(
+        /Note copied.*Bank Transfer \/ QR Code/i,
+      );
+      expect(screen.getByTestId('payment-twint-copy-note')).toHaveAccessibleName(
+        /Note copied.*Swiss TWINT/i,
+      );
 
       // 1-tap Mark as Paid records settlement, closes modal, shows 3s inline Undo row, then All Settled
       fireEvent.click(screen.getByTestId('payment-modal-mark-paid'));
@@ -601,6 +646,175 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
       const qrImg = await screen.findByTestId('payment-qr-img');
       expect(qrImg.getAttribute('src')).toMatch(/^data:image\/svg\+xml/);
       expect(screen.getByTestId('payment-cz-currency-warning')).toBeInTheDocument();
+    });
+
+    it('encodes exact SK PAY by square and CZ SPAYD smart-budgeted notes, freezes names at mount, handles emoji surrogates on SEPA QR, and omits missing payer fallback from notes', async () => {
+      const renderQrSpy = vi.spyOn(paymentsDomain, 'renderQrSvgDataUrl');
+      try {
+        // 1. Slovak PAY by square decodes exact ASCII note; switching to SEPA EPC shows UTF-8 note
+        const skRender = render(
+          <I18nProvider initialLocale="sk">
+            <PaymentModal
+              transfer={{ fromMemberId: 'm1', toMemberId: 'm2', amountMinor: 4250 }}
+              fromMemberName="Ján Kováč"
+              toMemberName="Petra"
+              tripName="Lyžovačka Jasná 2026"
+              baseCurrency="EUR"
+              recipientProfile={{
+                memberId: 'm2',
+                iban: SK_IBAN,
+                holderName: 'Petra Nováková',
+                configuredByOwner: true,
+                updatedAtIso: '2026-12-15T10:00:00.000Z',
+              }}
+              onClose={() => undefined}
+              onMarkPaid={async () => undefined}
+            />
+          </I18nProvider>,
+        );
+
+        await screen.findByTestId('payment-qr-img');
+        expect(screen.getByTestId('payment-note-display')).toHaveTextContent(
+          'RozdelMudro: Jan Kovac - Lyzovacka Jasna 2026',
+        );
+        const skPayload = renderQrSpy.mock.calls.at(-1)?.[0];
+        expect(typeof skPayload).toBe('string');
+        const decodedSk = bysquareDecode(skPayload as string);
+        expect(decodedSk.payments[0]?.paymentNote).toBe(
+          'RozdelMudro: Jan Kovac - Lyzovacka Jasna 2026',
+        );
+
+        // Switching to SEPA EPC shows full UTF-8 note matching the BCD payload
+        fireEvent.click(screen.getByTestId('qr-tab-sepa'));
+        await waitFor(() => {
+          expect(screen.getByTestId('payment-note-display')).toHaveTextContent(
+            'RozdelMudro: Ján Kováč - Lyžovačka Jasná 2026',
+          );
+        });
+
+        // Renaming payer, recipient, or trip live while modal stays open does NOT swap the frozen note/QR;
+        // clicking Refresh QR (after a profile change) atomically updates the frozen names too.
+        skRender.rerender(
+          <I18nProvider initialLocale="sk">
+            <PaymentModal
+              transfer={{ fromMemberId: 'm1', toMemberId: 'm2', amountMinor: 4250 }}
+              fromMemberName="Iné Meno"
+              toMemberName="Petra Premenovaná"
+              tripName="Iný Výlet"
+              baseCurrency="EUR"
+              recipientProfile={{
+                memberId: 'm2',
+                iban: SK_IBAN,
+                holderName: 'Petra Nováková',
+                bic: 'TATRSKBX',
+                configuredByOwner: true,
+                updatedAtIso: '2026-12-15T10:05:00.000Z',
+              }}
+              onClose={() => undefined}
+              onMarkPaid={async () => undefined}
+            />
+          </I18nProvider>,
+        );
+        expect(screen.getByTestId('payment-note-display')).toHaveTextContent(
+          'RozdelMudro: Ján Kováč - Lyžovačka Jasná 2026',
+        );
+        expect(screen.getByTestId('payment-modal')).toHaveTextContent('Ján Kováč → Petra');
+
+        // Refresh QR updates both frozen profile and frozen names together
+        fireEvent.click(screen.getByTestId('payment-modal-refresh-qr-btn'));
+        await waitFor(() => {
+          expect(screen.getByTestId('payment-note-display')).toHaveTextContent(
+            'RozdelMudro: Iné Meno - Iný Výlet',
+          );
+        });
+        expect(screen.getByTestId('payment-modal')).toHaveTextContent(
+          'Iné Meno → Petra Premenovaná',
+        );
+        skRender.unmount();
+
+        // 2. Czech SPAYD encodes exact <= 60-char smart-budgeted note and displays it 1:1
+        renderQrSpy.mockClear();
+        const czRender = render(
+          <I18nProvider initialLocale="cs">
+            <PaymentModal
+              transfer={{ fromMemberId: 'm1', toMemberId: 'm2', amountMinor: 12000 }}
+              fromMemberName="Martin K."
+              toMemberName="Petra"
+              tripName="Silvestrovská lyžovačka vo Vysokých Tatrách s celou partiou 2026"
+              baseCurrency="CZK"
+              recipientProfile={{
+                memberId: 'm2',
+                iban: CZ_IBAN,
+                holderName: 'Petra Nováková',
+                configuredByOwner: true,
+                updatedAtIso: '2026-12-15T10:00:00.000Z',
+              }}
+              onClose={() => undefined}
+              onMarkPaid={async () => undefined}
+            />
+          </I18nProvider>,
+        );
+        await screen.findByTestId('payment-qr-img');
+        const expectedCzNote = 'RozdelMudro: Martin K. - Silvestrovska lyzovacka vo Vysokych';
+        expect(screen.getByTestId('payment-note-display')).toHaveTextContent(expectedCzNote);
+        const czPayload = renderQrSpy.mock.calls.at(-1)?.[0] as string;
+        expect(czPayload).toContain(`*MSG:${expectedCzNote}*`);
+        czRender.unmount();
+
+        // 3. 40-code-point emoji payer on DE SEPA EUR IBAN renders QR cleanly (zero URIError crash)
+        const emojiRender = render(
+          <I18nProvider initialLocale="en">
+            <PaymentModal
+              transfer={{ fromMemberId: 'm1', toMemberId: 'm2', amountMinor: 1500 }}
+              fromMemberName={`a${'\u{1F3D4}'.repeat(39)}`}
+              toMemberName="Hannah"
+              tripName="Alps"
+              baseCurrency="EUR"
+              recipientProfile={{
+                memberId: 'm2',
+                iban: DE_IBAN,
+                holderName: 'Hannah Weber',
+                configuredByOwner: true,
+                updatedAtIso: '2026-12-15T10:00:00.000Z',
+              }}
+              onClose={() => undefined}
+              onMarkPaid={async () => undefined}
+            />
+          </I18nProvider>,
+        );
+        expect(await screen.findByTestId('payment-qr-img')).toBeInTheDocument();
+        expect(screen.queryByTestId('payment-qr-error')).not.toBeInTheDocument();
+        emojiRender.unmount();
+
+        // 4. Bidi/whitespace-only payer omits default "Member" fallback from bank note
+        const emptyPayerRender = render(
+          <I18nProvider initialLocale="en">
+            <PaymentModal
+              transfer={{ fromMemberId: 'm1', toMemberId: 'm2', amountMinor: 1500 }}
+              fromMemberName={'\u202E   '}
+              toMemberName="Hannah"
+              tripName="Alps 2026"
+              baseCurrency="EUR"
+              recipientProfile={{
+                memberId: 'm2',
+                iban: DE_IBAN,
+                holderName: 'Hannah Weber',
+                configuredByOwner: true,
+                updatedAtIso: '2026-12-15T10:00:00.000Z',
+              }}
+              onClose={() => undefined}
+              onMarkPaid={async () => undefined}
+            />
+          </I18nProvider>,
+        );
+        await screen.findByTestId('payment-qr-img');
+        expect(screen.getByTestId('payment-note-display')).toHaveTextContent(
+          'RozdelMudro: Alps 2026',
+        );
+        emptyPayerRender.unmount();
+      } finally {
+        renderQrSpy.mockRestore();
+      }
     });
 
     it('shows non-EEA SEPA missing-BIC note for CH IBAN without BIC, and non-EUR SEPA note for DE IBAN in CHF trip', async () => {

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import {
   AccountSettingsView,
   type AccountAuthOrigin,
@@ -31,11 +39,8 @@ import {
 } from './components/home/WelcomeLandingView';
 import { InviteJoinView } from './components/InviteJoinView';
 import { NotificationInboxModal } from './components/NotificationInboxModal';
-import {
-  isInAppWebview,
-  isIosInstallGuideEligible,
-  PwaInstallBanner,
-} from './components/PwaInstallBanner';
+import { PwaInstallBanner, usePwaInstallState } from './components/PwaInstallBanner';
+import { SnowfallOverlay } from './components/shared/SnowfallOverlay';
 import { StatsView } from './components/StatsView';
 import { TripGroupView } from './components/TripGroupView';
 import { DEMO_TRIP_ID } from './domain/demoTrip';
@@ -46,6 +51,13 @@ import {
   useFeatureFlags,
   useHasFeatureFlagsProvider,
 } from './flags';
+import {
+  resetSnowPreferenceMemory,
+  resolveSnowPresentation,
+  useForcedColors,
+  usePrefersReducedMotion,
+  useSnowPreference,
+} from './theme/snowPreference';
 import { isFinanceSplitBrand, resolveBrandName } from './i18n/brandName';
 import { getAdminFlagsStrings } from './i18n/adminFlagsStrings';
 import { formatLocalizedError } from './i18n/errorMessages';
@@ -190,6 +202,7 @@ function AppShellContent() {
     activeTripId,
     activeWorkspace,
     tripHydration,
+    isTripsDegradedOrCached,
     workspaceError,
     retryTripHydration,
     retryBoot,
@@ -726,6 +739,8 @@ function AppShellContent() {
       setPendingAdminDeepLink(null);
       setAccountSubView('profile');
       mountedAdminNavSeqRef.current = null;
+      resetSnowPreferenceMemory();
+      setSnowAnnouncement('');
     }
   }, [wipeEventCount]);
 
@@ -959,7 +974,7 @@ function AppShellContent() {
   const hasAnyTripOrRequestOrAdmin =
     visibleTrips.length > 0 || myTripRequests.length > 0 || account.isPlatformAdmin === true;
 
-  const { flags: featureFlags } = useFeatureFlags();
+  const { flags: featureFlags, isColdFlagsPending } = useFeatureFlags();
   const isGuestHomeLatched = lastPreAuthEntryScreenRef.current === 'guest-home';
 
   const activeScreenKind: ActiveScreenKind = resolveActiveScreenKind({
@@ -978,7 +993,7 @@ function AppShellContent() {
     guestModeEnabled: featureFlags.guestMode || isGuestHomeLatched,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (authTransition) return;
     if (
       activeScreenKind === 'landing' ||
@@ -991,7 +1006,7 @@ function AppShellContent() {
     }
   }, [activeScreenKind, authTransition]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldFocusEntryHeadingRef.current) return;
     if (
       activeScreenKind === 'landing' ||
@@ -1534,14 +1549,10 @@ function AppShellContent() {
       !pendingInvite.accountResolveError &&
       (!supportsAccountLinking || isNoSession || accountStatus !== 'unresolved'),
   );
-  const showIosGuestInstallGuard =
-    isIosInstallGuideEligible() &&
-    !isInAppWebview() &&
-    sessionMode === 'guest' &&
-    visibleTrips.length > 0;
   const isTunneledChrome =
     activeScreenKind === 'landing' ||
     activeScreenKind === 'booting' ||
+    activeScreenKind === 'degraded' ||
     (activeScreenKind === 'invite' && !isInviteErrorOrHydrateFailed);
   const showSyncStatusBar =
     !isTunneledChrome || !isOnline || totalConflicts.length > 0 || totalQueuedCount > 0;
@@ -1642,8 +1653,211 @@ function AppShellContent() {
   const effectiveAccountSubView =
     accountSubView === 'admin' && showPlatformAdminNav ? 'admin' : 'profile';
 
+  const [snowPreference, setSnowPreference] = useSnowPreference();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const forcedColorsActive = useForcedColors();
+  const { topBannerEligible: pwaTopBannerEligible } = usePwaInstallState();
+  const [snowAnnouncement, setSnowAnnouncement] = useState<string>('');
+  const snowAnnouncementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announcedSnowPrefRef = useRef<'on' | 'off' | null>(null);
+  const mainContainerRef = useRef<HTMLElement | null>(null);
+
+  const suppressPwaInstallBanner =
+    route === 'account' ||
+    activeScreenKind === 'booting' ||
+    activeScreenKind === 'landing' ||
+    activeScreenKind === 'invite' ||
+    authTransition ||
+    showAppUpdateBanner;
+  const isPwaInstallBannerVisible = pwaTopBannerEligible && !suppressPwaInstallBanner;
+
+  const hasHigherPriorityBanner = Boolean(
+    showAppUpdateBanner ||
+      pendingUnsavedNav ||
+      isReadOnlyDemo ||
+      showTopMissingPaymentBanner ||
+      showGuestWelcomeStrip ||
+      isPwaInstallBannerVisible ||
+      (deniedDeepLink && activeScreenKind !== 'trip') ||
+      (pendingAnonymousTransfer && !isInviteStep1bRendered && route !== 'account') ||
+      (autoReturnBanner && route !== 'account'),
+  );
+
+  // Stabilize undecided notice eligibility per screen/route key so background `visibilitychange`
+  // flag flips or dismissing an upper banner never shifts content mid-tap under the user's finger.
+  const snowScreenKey = `${activeScreenKind}:${route}:${activeTrip?.id ?? ''}:${effectiveAccountSubView}`;
+  const [snowNoticeLatch, setSnowNoticeLatch] = useState<{
+    screenKey: string;
+    settled: boolean;
+    blocked: boolean;
+  }>(() => ({
+    screenKey: snowScreenKey,
+    settled: !isColdFlagsPending,
+    blocked: !isColdFlagsPending && (!featureFlags.christmasSnow || hasHigherPriorityBanner),
+  }));
+
+  useEffect(() => {
+    setSnowNoticeLatch((prev) => {
+      if (prev.screenKey !== snowScreenKey) {
+        return {
+          screenKey: snowScreenKey,
+          settled: !isColdFlagsPending,
+          blocked: !isColdFlagsPending && (!featureFlags.christmasSnow || hasHigherPriorityBanner),
+        };
+      }
+      if (!prev.settled && !isColdFlagsPending) {
+        return {
+          screenKey: snowScreenKey,
+          settled: true,
+          blocked: !featureFlags.christmasSnow || hasHigherPriorityBanner,
+        };
+      }
+      return prev;
+    });
+  }, [featureFlags.christmasSnow, hasHigherPriorityBanner, isColdFlagsPending, snowScreenKey]);
+
+  const effectiveNoticeBlocked =
+    snowNoticeLatch.screenKey === snowScreenKey
+      ? snowNoticeLatch.settled && snowNoticeLatch.blocked
+      : !isColdFlagsPending && (!featureFlags.christmasSnow || hasHigherPriorityBanner);
+
+  const snowPresentation = resolveSnowPresentation({
+    flagEnabled: featureFlags.christmasSnow,
+    isColdFlagsPending,
+    prefersReducedMotion,
+    forcedColorsActive,
+    isAccountLoading: isAdminDeepLinkResolving,
+    preference: snowPreference,
+    activeScreenKind,
+    route,
+    accountSubView: effectiveAccountSubView,
+    hasActiveTrip: Boolean(activeTrip),
+    hasHigherPriorityBanner: hasHigherPriorityBanner || effectiveNoticeBlocked,
+  });
+
+  const recoverFocusAfterSnowNotice = useCallback(() => {
+    requestAnimationFrame(() => {
+      if (entryHeadingRef.current) {
+        entryHeadingRef.current.focus();
+        return;
+      }
+      if (homeHeadingRef.current) {
+        homeHeadingRef.current.focus();
+        return;
+      }
+      const fallbackHeading = mainContainerRef.current?.querySelector<HTMLElement>('h1, h2');
+      if (fallbackHeading) {
+        if (!fallbackHeading.hasAttribute('tabindex')) {
+          fallbackHeading.setAttribute('tabindex', '-1');
+        }
+        fallbackHeading.focus();
+        return;
+      }
+      if (mainContainerRef.current) {
+        if (!mainContainerRef.current.hasAttribute('tabindex')) {
+          mainContainerRef.current.setAttribute('tabindex', '-1');
+        }
+        mainContainerRef.current.focus();
+      }
+    });
+  }, []);
+
+  // Track whether keyboard focus was inside `christmas-snow-notice` so automatic dismissal
+  // (e.g. OS reduced motion, cross-tab storage, or arriving higher-priority banner) recovers focus.
+  const focusInsideSnowNoticeRef = useRef<boolean>(false);
+  const prevShowSnowNoticeRef = useRef<boolean>(snowPresentation.showNotice);
+
+  useEffect(() => {
+    if (!snowPresentation.showNotice) {
+      if (prevShowSnowNoticeRef.current && focusInsideSnowNoticeRef.current) {
+        focusInsideSnowNoticeRef.current = false;
+        recoverFocusAfterSnowNotice();
+      }
+      prevShowSnowNoticeRef.current = false;
+      return;
+    }
+    prevShowSnowNoticeRef.current = true;
+    const syncNoticeFocus = () => {
+      const noticeEl = document.querySelector('[data-testid="christmas-snow-notice"]');
+      focusInsideSnowNoticeRef.current = Boolean(
+        noticeEl && document.activeElement && noticeEl.contains(document.activeElement),
+      );
+    };
+    syncNoticeFocus();
+    document.addEventListener('focusin', syncNoticeFocus);
+    return () => {
+      document.removeEventListener('focusin', syncNoticeFocus);
+    };
+  }, [recoverFocusAfterSnowNotice, snowPresentation.showNotice]);
+
+  // Keep the pre-mounted polite live region clean at rest: clear on locale change, external
+  // preference changes (e.g. Profile switch), or after a short timeout.
+  const clearSnowAnnouncement = useCallback(() => {
+    if (snowAnnouncementTimerRef.current !== null) {
+      clearTimeout(snowAnnouncementTimerRef.current);
+      snowAnnouncementTimerRef.current = null;
+    }
+    announcedSnowPrefRef.current = null;
+    setSnowAnnouncement('');
+  }, []);
+
+  useEffect(() => {
+    clearSnowAnnouncement();
+  }, [clearSnowAnnouncement, locale]);
+
+  useEffect(() => {
+    if (announcedSnowPrefRef.current !== null && snowPreference !== announcedSnowPrefRef.current) {
+      clearSnowAnnouncement();
+    }
+  }, [clearSnowAnnouncement, snowPreference]);
+
+  useEffect(() => {
+    return () => {
+      if (snowAnnouncementTimerRef.current !== null) {
+        clearTimeout(snowAnnouncementTimerRef.current);
+      }
+    };
+  }, []);
+
+  const announceSnowChoice = useCallback(
+    (choice: 'on' | 'off', message: string) => {
+      if (snowAnnouncementTimerRef.current !== null) {
+        clearTimeout(snowAnnouncementTimerRef.current);
+      }
+      announcedSnowPrefRef.current = choice;
+      setSnowAnnouncement(message);
+      snowAnnouncementTimerRef.current = setTimeout(() => {
+        snowAnnouncementTimerRef.current = null;
+        announcedSnowPrefRef.current = null;
+        setSnowAnnouncement('');
+      }, 3_000);
+    },
+    [],
+  );
+
+  const handleTurnOffSnowFromNotice = useCallback(() => {
+    focusInsideSnowNoticeRef.current = false;
+    setSnowPreference('off');
+    announceSnowChoice('off', uxs.snowTurnedOffAnnouncement);
+    recoverFocusAfterSnowNotice();
+  }, [announceSnowChoice, recoverFocusAfterSnowNotice, setSnowPreference, uxs.snowTurnedOffAnnouncement]);
+
+  const handleKeepSnowOnFromNotice = useCallback(() => {
+    focusInsideSnowNoticeRef.current = false;
+    setSnowPreference('on');
+    announceSnowChoice('on', uxs.snowKeptOnAnnouncement);
+    recoverFocusAfterSnowNotice();
+  }, [announceSnowChoice, recoverFocusAfterSnowNotice, setSnowPreference, uxs.snowKeptOnAnnouncement]);
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--rm-bg)] text-[var(--rm-text)]">
+    <div className="isolate min-h-screen flex flex-col bg-[var(--rm-bg)] text-[var(--rm-text)]">
+      {snowPresentation.showSnow && <SnowfallOverlay />}
+
+      {/* Pre-mounted polite live region for snowfall notice state changes */}
+      <div role="status" aria-live="polite" className="sr-only" data-testid="snow-status-live-region">
+        {snowAnnouncement}
+      </div>
+
       {/* Top Header — Mobile (<680px) 2-row w/ Segmented Control vs Tablet/Desktop (>=680px incl. 744px iPad Mini) */}
       <AppHeader
         route={route}
@@ -1679,6 +1893,14 @@ function AppShellContent() {
           conflictsCount={isTunneledChrome ? totalConflicts.length : conflicts.length}
           isOnline={isOnline}
           isSyncing={isSyncing}
+          isDegraded={
+            bootPhase === 'degraded' ||
+            isTripsDegradedOrCached ||
+            Boolean(activeWorkspace?.fromCache) ||
+            tripHydration === 'failed' ||
+            pendingInvite?.phase === 'hydrate-failed' ||
+            Boolean(pendingInvite?.accountResolveError || pendingInvite?.previewRefreshError)
+          }
           queuedCount={isTunneledChrome ? totalQueuedCount : queuedCount}
           lastSyncLabel={lastSyncLabel}
           manualSyncFeedback={manualSyncFeedback}
@@ -1691,20 +1913,11 @@ function AppShellContent() {
       )}
 
       {/* Dismissible PWA Install Banner (Android/Desktop beforeinstallprompt + iOS Home Screen Guide) */}
-      <PwaInstallBanner
-        showIosGuestInstallGuard={showIosGuestInstallGuard}
-        suppressBanner={
-          route === 'account' ||
-          activeScreenKind === 'booting' ||
-          activeScreenKind === 'landing' ||
-          activeScreenKind === 'invite' ||
-          authTransition ||
-          showAppUpdateBanner
-        }
-      />
+      <PwaInstallBanner suppressBanner={suppressPwaInstallBanner} />
 
       {/* Centered Responsive Main Content (Unified W3 1152px `max-w-6xl` flush with header!) */}
       <main
+        ref={mainContainerRef}
         aria-busy={isAsyncBusy || isSyncing}
         className={`flex-1 w-full max-w-6xl mx-auto rm-safe-x py-4 ${
           hasFloatingFab
@@ -1775,6 +1988,9 @@ function AppShellContent() {
             onDismissGuestWelcome={handleDismissGuestWelcome}
             onGlobalMergeDecision={handleGlobalMergeDecision}
             onDismissAutoReturnBanner={() => setAutoReturnBanner(null)}
+            showChristmasSnowNotice={snowPresentation.showNotice}
+            onTurnOffSnow={handleTurnOffSnowFromNotice}
+            onKeepSnowOn={handleKeepSnowOnFromNotice}
           />
         </div>
 
@@ -1827,7 +2043,6 @@ function AppShellContent() {
                 initialAuthTab={accountInitialAuthTab}
                 initialSection={accountInitialSection}
                 isUpdatingApp={appUpdateState.isReloading}
-                showIosGuestInstallGuard={showIosGuestInstallGuard}
                 headingRef={accountHeadingRef}
                 onAutoOpenHandled={handleAutoOpenEmailHandled}
                 onInitialSectionHandled={handleInitialAccountSectionHandled}

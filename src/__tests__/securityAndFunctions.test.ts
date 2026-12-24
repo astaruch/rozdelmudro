@@ -4031,8 +4031,30 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
         }),
       ).rejects.toMatchObject({ code: 'invalid-argument' });
 
+      // Empty flags object and non-boolean flag values rejected
+      await expect(
+        handleSetFeatureFlags(store, {
+          uid: 'u_admin',
+          callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+          expectedRevision: 0,
+          allowUrlOverrides: true,
+          flags: {},
+        }),
+      ).rejects.toMatchObject({ code: 'invalid-argument' });
+
+      await expect(
+        handleSetFeatureFlags(store, {
+          uid: 'u_admin',
+          callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+          expectedRevision: 0,
+          allowUrlOverrides: true,
+          flags: { christmasSnow: 'on' as unknown as boolean },
+        }),
+      ).rejects.toMatchObject({ code: 'invalid-argument' });
+
       // First valid write succeeds (rev 0 -> 1) with zero actor/UID fields in public doc
-      // AND strictly passes { bypassCache: true } to tx.getPlatformAdminUids (EXT-P3-4)
+      // AND strictly passes { bypassCache: true } to tx.getPlatformAdminUids (EXT-P3-4).
+      // Omitted christmasSnow defaults to false on fresh doc.
       const observedBypassFlags: Array<boolean | undefined> = [];
       const origRunTx = store.runTransaction.bind(store);
       const spiedStore = {
@@ -4061,7 +4083,7 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       });
       expect(observedBypassFlags).toEqual([true]);
       expect(res1.config.revision).toBe(1);
-      expect(res1.config.flags.guestMode).toBe(true);
+      expect(res1.config.flags).toEqual({ guestMode: true, christmasSnow: false });
       expect(res1.config.allowUrlOverrides).toBe(false);
       const publicDoc = store.peekFeatureFlags();
       expect(publicDoc).not.toBeNull();
@@ -4072,6 +4094,47 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
         'updatedAtIso',
       ]);
 
+      // Subset write toggling ONLY christmasSnow preserves stored guestMode
+      const res2 = await handleSetFeatureFlags(store, {
+        uid: 'u_admin',
+        callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+        expectedRevision: 1,
+        allowUrlOverrides: false,
+        flags: { christmasSnow: true },
+      });
+      expect(res2.config.revision).toBe(2);
+      expect(res2.config.flags).toEqual({ guestMode: true, christmasSnow: true });
+
+      // Stale cached PWA client sending ONLY guestMode preserves stored christmasSnow (zero clobber)
+      const res3 = await handleSetFeatureFlags(store, {
+        uid: 'u_admin',
+        callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+        expectedRevision: 2,
+        allowUrlOverrides: true,
+        flags: { guestMode: false },
+      });
+      expect(res3.config.revision).toBe(3);
+      expect(res3.config.flags).toEqual({ guestMode: false, christmasSnow: true });
+
+      // Legacy Firestore doc omitting christmasSnow merges cleanly on both snow-only and guest-only subsets
+      const legacyStore = new InMemoryBackendStore();
+      legacyStore.seedPlatformAdminUids(['u_admin']);
+      legacyStore.seedFeatureFlags({
+        revision: 4,
+        updatedAtIso: '2026-12-20T10:00:00.000Z',
+        allowUrlOverrides: true,
+        flags: { guestMode: false } as unknown as { guestMode: boolean; christmasSnow: boolean },
+      });
+      const legacyRes1 = await handleSetFeatureFlags(legacyStore, {
+        uid: 'u_admin',
+        callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
+        expectedRevision: 4,
+        allowUrlOverrides: true,
+        flags: { christmasSnow: true },
+      });
+      expect(legacyRes1.config.revision).toBe(5);
+      expect(legacyRes1.config.flags).toEqual({ guestMode: false, christmasSnow: true });
+
       // Stale expectedRevision throws CAS conflict
       await expect(
         handleSetFeatureFlags(store, {
@@ -4079,7 +4142,7 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
           callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
           expectedRevision: 0,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         }),
       ).rejects.toMatchObject({
         code: 'failed-precondition',
@@ -4087,13 +4150,13 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       });
 
       // Ring buffer caps _secrets/featureFlagsAudit at 30 entries
-      for (let rev = 1; rev <= 34; rev += 1) {
+      for (let rev = 3; rev <= 34; rev += 1) {
         await handleSetFeatureFlags(store, {
           uid: 'u_admin',
           callerAuth: { uid: 'u_admin', hasPasswordProvider: true, emailVerified: true },
           expectedRevision: rev,
           allowUrlOverrides: rev % 2 === 0,
-          flags: { guestMode: rev % 2 === 1 },
+          flags: { guestMode: rev % 2 === 1, christmasSnow: rev % 3 === 0 },
         });
       }
       const audit = store.peekFeatureFlagsAudit();
@@ -4101,6 +4164,10 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       expect(audit?.entries[0]?.revision).toBe(6);
       expect(audit?.entries[FEATURE_FLAGS_AUDIT_MAX_ENTRIES - 1]?.revision).toBe(35);
       expect(audit?.entries[FEATURE_FLAGS_AUDIT_MAX_ENTRIES - 1]?.actorUid).toBe('u_admin');
+      expect(audit?.entries[FEATURE_FLAGS_AUDIT_MAX_ENTRIES - 1]?.flags).toEqual({
+        guestMode: false,
+        christmasSnow: false,
+      });
     });
   });
 

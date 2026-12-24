@@ -7,6 +7,9 @@ export default tseslint.config(
     ignores: [
       'dist/**',
       'dist-financesplit/**',
+      'dist-visual-base/**',
+      'dist-visual-head/**',
+      'dist-visual-coverage/**',
       'dev-dist/**',
       'node_modules/**',
       'functions/lib/**',
@@ -14,7 +17,12 @@ export default tseslint.config(
       'tools/firebase-cli/node_modules/**',
       'playwright-report/**',
       'test-results/**',
+      'test-results-visual/**',
+      '.visual-baselines/**',
+      '.visual-worktree-base/**',
+      'visual-gallery/**',
       'coverage/**',
+      'coverage-visual/**',
     ],
   },
   {
