@@ -502,6 +502,8 @@ export function AppStatusBanners({
         <Callout
           variant="neutral"
           size="xs"
+          role="region"
+          aria-label={uxs.snowNoticeAriaLabel}
           data-testid="christmas-snow-notice"
           className="mb-4"
           icon={<SnowflakeIcon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--rm-muted)]" />}

@@ -382,13 +382,20 @@ export function usePwaInstallState(options?: { isModalHost?: boolean }) {
   }, [snap.dismissed, snap.standalone]);
 
   const suppressedAfterInstall = snap.standalone || snap.installedInSession;
+  const iosEligible = !suppressedAfterInstall && isIosInstallGuideEligible();
+  const androidEligible = !suppressedAfterInstall && isAndroidInstallGuideEligible();
+  const topBannerEligible =
+    !suppressedAfterInstall &&
+    !snap.dismissed &&
+    (Boolean(snap.deferredPrompt) || iosEligible || androidEligible);
 
   return {
     ...snap,
     hasModalHost: snap.bannerHostCount > 0,
     canInstallPrompt: Boolean(snap.deferredPrompt) && !suppressedAfterInstall,
-    iosEligible: !suppressedAfterInstall && isIosInstallGuideEligible(),
-    androidEligible: !suppressedAfterInstall && isAndroidInstallGuideEligible(),
+    iosEligible,
+    androidEligible,
+    topBannerEligible,
     inAppWebview: isInAppWebview(),
     triggerInstallPrompt: triggerPwaInstallPrompt,
     dismissTopBanner: dismissPwaTopBanner,

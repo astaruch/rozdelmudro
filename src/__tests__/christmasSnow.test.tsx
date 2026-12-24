@@ -38,23 +38,30 @@ function makeBasePresentationInput(
 
 const originalMatchMedia = window.matchMedia;
 
-function mockMatchMedia(reducedMotion: boolean) {
-  const listeners = new Set<(event: MediaQueryListEvent) => void>();
-  let current = reducedMotion;
+function mockMatchMedia(reducedMotion: boolean, forcedColors: boolean = false) {
+  const listenersByQuery = new Map<string, Set<(event: MediaQueryListEvent) => void>>();
+  let currentReduced = reducedMotion;
+  let currentForced = forcedColors;
   const mockFn = vi.fn((query: string) => ({
-    matches: query.includes('prefers-reduced-motion') ? current : false,
+    matches: query.includes('prefers-reduced-motion')
+      ? currentReduced
+      : query.includes('forced-colors')
+        ? currentForced
+        : false,
     media: query,
     onchange: null,
     addListener: () => undefined,
     removeListener: () => undefined,
     addEventListener: (_type: string, cb: EventListenerOrEventListenerObject) => {
       if (typeof cb === 'function') {
-        listeners.add(cb as (event: MediaQueryListEvent) => void);
+        const set = listenersByQuery.get(query) ?? new Set();
+        set.add(cb as (event: MediaQueryListEvent) => void);
+        listenersByQuery.set(query, set);
       }
     },
     removeEventListener: (_type: string, cb: EventListenerOrEventListenerObject) => {
       if (typeof cb === 'function') {
-        listeners.delete(cb as (event: MediaQueryListEvent) => void);
+        listenersByQuery.get(query)?.delete(cb as (event: MediaQueryListEvent) => void);
       }
     },
     dispatchEvent: () => true,
@@ -67,10 +74,19 @@ function mockMatchMedia(reducedMotion: boolean) {
   return {
     mockFn,
     setReducedMotion(next: boolean) {
-      current = next;
-      const evt = { matches: next, media: '(prefers-reduced-motion: reduce)' } as MediaQueryListEvent;
-      for (const cb of listeners) {
-        cb(evt);
+      currentReduced = next;
+      for (const [query, set] of listenersByQuery.entries()) {
+        if (!query.includes('prefers-reduced-motion')) continue;
+        const evt = { matches: next, media: query } as MediaQueryListEvent;
+        for (const cb of set) cb(evt);
+      }
+    },
+    setForcedColors(next: boolean) {
+      currentForced = next;
+      for (const [query, set] of listenersByQuery.entries()) {
+        if (!query.includes('forced-colors')) continue;
+        const evt = { matches: next, media: query } as MediaQueryListEvent;
+        for (const cb of set) cb(evt);
       }
     },
   };
@@ -407,6 +423,7 @@ describe('Christmas Snowflakes UI — pure gate, preference store, notice & Appe
       expect(screen.getByTestId('snow-status-live-region')).toHaveTextContent('Snow is off.');
 
       // Open Profile -> Appearance switch shows OFF, turning ON starts snow immediately
+      // and clears the stale "Snow is off." live-region text
       fireEvent.click(screen.getByTestId('header-account-btn'));
       const profileSwitch = await screen.findByTestId('appearance-christmas-snow-switch');
       expect(profileSwitch).toHaveAttribute('aria-checked', 'false');
@@ -414,6 +431,9 @@ describe('Christmas Snowflakes UI — pure gate, preference store, notice & Appe
       expect(profileSwitch).toHaveAttribute('aria-checked', 'true');
       expect(screen.getByTestId('christmas-snowfall-overlay')).toBeInTheDocument();
       expect(window.localStorage.getItem(CHRISTMAS_SNOW_STORAGE_KEY)).toBe('on');
+      await waitFor(() => {
+        expect(screen.getByTestId('snow-status-live-region')).toHaveTextContent('');
+      });
 
       // Turn back OFF, unmount, and reload with flag_snow=on URL override -> saved 'off' MUST still win!
       fireEvent.click(profileSwitch);
@@ -511,6 +531,87 @@ describe('Christmas Snowflakes UI — pure gate, preference store, notice & Appe
 
       await waitFor(() => {
         expect(sw).toHaveAttribute('aria-checked', 'false');
+      });
+    });
+
+    it('disables Profile switch truthfully under forced-colors: active', async () => {
+      const mql = mockMatchMedia(false, false);
+      setSnowPreference('on');
+
+      render(
+        <ThemeProvider initialTheme="light">
+          <I18nProvider initialLocale="en">
+            <FeatureFlagsProvider
+              initialRemoteConfig={{
+                revision: 1,
+                updatedAtIso: null,
+                allowUrlOverrides: true,
+                flags: { guestMode: true, christmasSnow: true },
+              }}
+            >
+              <AppearanceCard />
+            </FeatureFlagsProvider>
+          </I18nProvider>
+        </ThemeProvider>,
+      );
+
+      const sw = screen.getByTestId('appearance-christmas-snow-switch');
+      expect(sw).not.toBeDisabled();
+
+      act(() => {
+        mql.setForcedColors(true);
+      });
+
+      await waitFor(() => {
+        expect(sw).toBeDisabled();
+        expect(sw).toHaveAttribute('aria-checked', 'false');
+        expect(
+          screen.getByText('Snow is off while high-contrast (forced colors) mode is active.'),
+        ).toBeInTheDocument();
+      });
+    });
+
+    it('recovers keyboard focus off document.body when OS reduced motion auto-dismisses a focused snow notice', async () => {
+      const mql = mockMatchMedia(false, false);
+      window.localStorage.setItem(
+        'rm_local_feature_flags_v1:/',
+        JSON.stringify({
+          revision: 1,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true, christmasSnow: true },
+        }),
+      );
+      const repo = createLocalRepository({ uidOverride: 'uid_snow_focus_auto' });
+      await repo.createTrip({
+        name: 'Focus Recovery Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Jana',
+      });
+
+      render(
+        <ThemeProvider initialTheme="light">
+          <I18nProvider initialLocale="en">
+            <SyncProvider repository={repo}>
+              <App />
+            </SyncProvider>
+          </I18nProvider>
+        </ThemeProvider>,
+      );
+
+      const keepBtn = await screen.findByTestId('snow-notice-keep-on-btn');
+      act(() => {
+        keepBtn.focus();
+      });
+      expect(document.activeElement).toBe(keepBtn);
+
+      act(() => {
+        mql.setReducedMotion(true);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('christmas-snow-notice')).not.toBeInTheDocument();
+        expect(document.activeElement).not.toBe(document.body);
       });
     });
   });

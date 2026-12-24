@@ -31,8 +31,8 @@ const SNOWFLAKES: readonly SnowflakeDescriptor[] = Object.freeze([
   { id: 6, leftPercent: 58, sizePx: 22, durationSec: 19, delaySec: -13.1, swayPx: -11 },
   { id: 7, leftPercent: 70, sizePx: 16, durationSec: 14.5, delaySec: -3.2, swayPx: 10 },
   { id: 8, leftPercent: 81, sizePx: 20, durationSec: 16.5, delaySec: -9.5, swayPx: -10 },
-  { id: 9, leftPercent: 90, sizePx: 18, durationSec: 15.2, delaySec: -6.3, swayPx: 8 },
-  { id: 10, leftPercent: 96, sizePx: 24, durationSec: 18.5, delaySec: -14.0, swayPx: -8 },
+  { id: 9, leftPercent: 86, sizePx: 18, durationSec: 15.2, delaySec: -6.3, swayPx: 8 },
+  { id: 10, leftPercent: 91, sizePx: 24, durationSec: 18.5, delaySec: -14.0, swayPx: -8 },
   // Indices 10..19: desktop & tablet (`sm:block`) margin enrichment
   { id: 11, leftPercent: 5, sizePx: 20, durationSec: 16.2, delaySec: -9.8, swayPx: 12 },
   { id: 12, leftPercent: 16, sizePx: 17, durationSec: 13.8, delaySec: -1.4, swayPx: -10 },
@@ -59,7 +59,13 @@ export function SnowfallOverlay() {
       aria-hidden="true"
       className="rm-snow-overlay fixed inset-0 -z-10 overflow-hidden pointer-events-none select-none"
     >
-      <svg className="sr-only" aria-hidden="true" focusable="false">
+      <svg
+        width={0}
+        height={0}
+        className="absolute overflow-hidden pointer-events-none"
+        aria-hidden="true"
+        focusable="false"
+      >
         <defs>
           <symbol
             id="rm-snow-crystal"
@@ -102,6 +108,8 @@ export function SnowfallOverlay() {
               width={flake.sizePx}
               height={flake.sizePx}
               viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
               aria-hidden="true"
               focusable="false"
             >

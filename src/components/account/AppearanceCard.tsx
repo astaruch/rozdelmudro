@@ -2,7 +2,11 @@ import type { Locale, ThemePreference } from '../../domain/types';
 import { useFeatureFlags } from '../../flags';
 import { useI18n } from '../../i18n/I18nContext';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
-import { usePrefersReducedMotion, useSnowPreference } from '../../theme/snowPreference';
+import {
+  useForcedColors,
+  usePrefersReducedMotion,
+  useSnowPreference,
+} from '../../theme/snowPreference';
 import { useTheme } from '../../theme/ThemeContext';
 import { Card, SegmentedControl, SnowflakeIcon, SwitchRow } from '../ui';
 
@@ -19,7 +23,9 @@ export function AppearanceCard() {
   const { flags } = useFeatureFlags();
   const [snowPref, setSnowPref] = useSnowPreference();
   const prefersReducedMotion = usePrefersReducedMotion();
-  const snowSwitchChecked = !prefersReducedMotion && snowPref !== 'off';
+  const forcedColorsActive = useForcedColors();
+  const snowSuppressedBySystem = prefersReducedMotion || forcedColorsActive;
+  const snowSwitchChecked = !snowSuppressedBySystem && snowPref !== 'off';
 
   return (
     <Card data-testid="appearance-settings-card" padding="md" className="space-y-4">
@@ -91,7 +97,7 @@ export function AppearanceCard() {
           <SwitchRow
             testId="appearance-christmas-snow-switch"
             checked={snowSwitchChecked}
-            disabled={prefersReducedMotion}
+            disabled={snowSuppressedBySystem}
             onChange={(next) => setSnowPref(next ? 'on' : 'off')}
             label={
               <span className="inline-flex items-center gap-1.5">
@@ -100,7 +106,11 @@ export function AppearanceCard() {
               </span>
             }
             description={
-              prefersReducedMotion ? uxs.snowReducedMotionDesc : uxs.snowSwitchDesc
+              prefersReducedMotion
+                ? uxs.snowReducedMotionDesc
+                : forcedColorsActive
+                  ? uxs.snowForcedColorsDesc
+                  : uxs.snowSwitchDesc
             }
           />
         </div>

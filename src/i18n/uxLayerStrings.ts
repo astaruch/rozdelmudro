@@ -50,6 +50,8 @@ export interface UxLayerDictionary {
   snowSwitchLabel: string;
   snowSwitchDesc: string;
   snowReducedMotionDesc: string;
+  snowForcedColorsDesc: string;
+  snowNoticeAriaLabel: string;
   snowNoticeBody: (appearanceTitle: string) => string;
   snowNoticeTurnOffBtn: string;
   snowNoticeKeepOnBtn: string;
@@ -551,6 +553,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowSwitchDesc: 'Jemné vločky na pozadí aplikácie. Platí len pre toto zariadenie.',
   snowReducedMotionDesc:
     'Sneženie je vypnuté, pretože máte v zariadení zapnuté obmedzenie pohybu.',
+  snowForcedColorsDesc:
+    'Sneženie je vypnuté v režime vysokého kontrastu (forced colors).',
+  snowNoticeAriaLabel: 'Oznámenie o snežení',
   snowNoticeBody: (appearanceTitle) =>
     `Sneží! Sneženie môžete kedykoľvek vypnúť aj v časti ${GLOSSARY.sk.profileDestination} → ${appearanceTitle}.`,
   snowNoticeTurnOffBtn: 'Vypnúť sneženie',
@@ -1154,6 +1159,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowSwitchDesc: 'Jemné vločky na pozadí aplikace. Platí jen pro toto zařízení.',
   snowReducedMotionDesc:
     'Sněžení je vypnuté, protože máte v zařízení zapnuté omezení pohybu.',
+  snowForcedColorsDesc:
+    'Sněžení je vypnuté v režimu vysokého kontrastu (forced colors).',
+  snowNoticeAriaLabel: 'Oznámení o sněžení',
   snowNoticeBody: (appearanceTitle) =>
     `Sněží! Sněžení můžete kdykoli vypnout také v části ${GLOSSARY.cs.profileDestination} → ${appearanceTitle}.`,
   snowNoticeTurnOffBtn: 'Vypnout sněžení',
@@ -1752,8 +1760,10 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowSwitchLabel: 'Snowfall',
   snowSwitchDesc: 'Gentle snowflakes behind the app. Applies to this device only.',
   snowReducedMotionDesc: 'Snow is off because your device is set to reduce motion.',
+  snowForcedColorsDesc: 'Snow is off while high-contrast (forced colors) mode is active.',
+  snowNoticeAriaLabel: 'Snowfall notice',
   snowNoticeBody: (appearanceTitle) =>
-    `It's snowing! You can also turn it off any time in ${GLOSSARY.en.profileDestination} → ${appearanceTitle}.`,
+    `It’s snowing! You can also turn it off any time in ${GLOSSARY.en.profileDestination} → ${appearanceTitle}.`,
   snowNoticeTurnOffBtn: 'Turn off snow',
   snowNoticeKeepOnBtn: 'Keep it snowing',
   snowTurnedOffAnnouncement: 'Snow is off.',
