@@ -951,6 +951,165 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     expect(screen.queryByTestId('invite-step1-revoked-notice')).not.toBeInTheDocument();
   });
 
+  it('D2-01: immediate Continue as guest click right after live-revocation DOM commit (before passive effects flush) advances cleanly to Step 2', async () => {
+    let currentUid = 'uid_live_d201_immediate';
+    let revoked = false;
+    let authChangeCb: (() => void) | null = null;
+    const previewSpy = vi.fn(async () => {
+      if (revoked) {
+        throw new SyncEngineError(
+          'AUTH_ERROR',
+          'Your previous session expired or was revoked. Please log in again.',
+        );
+      }
+      return {
+        tripId: 'trip_d201_immediate',
+        tripName: 'Alpy 2027 Immediate',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_owner',
+            nickname: 'Jana',
+            isClaimed: true,
+            isLocked: false,
+            isClaimedByMe: true,
+            protectionMode: 'open' as const,
+            isInUse: true,
+          },
+        ],
+      };
+    });
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      hasPersistedSignedInSession: () => true,
+      subscribeToAuthChanges: (cb: () => void) => {
+        authChangeCb = cb;
+        return () => {
+          authChangeCb = null;
+        };
+      },
+      getAccountStatus: vi.fn(async () => {
+        if (revoked) {
+          throw new SyncEngineError(
+            'AUTH_ERROR',
+            'Your previous session expired or was revoked. Please log in again.',
+          );
+        }
+        return {
+          uid: currentUid,
+          isAnonymous: false,
+          linkedProvider: 'email' as const,
+          displayName: 'Jana',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      }),
+      previewInvite: previewSpy,
+    });
+
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/trip_d201_immediate?k=secret_d201_imm_123&flag_guest=on',
+    );
+    const { container } = renderWithApp(repo, 'en');
+
+    expect(await screen.findByTestId('invite-already-joined-card')).toBeInTheDocument();
+
+    // Click Continue as guest in the MutationObserver microtask right after Step 1 commits
+    // to the DOM, before React's scheduled passive useEffect flush can run.
+    let clickedImmediately = false;
+    const observer = new MutationObserver(() => {
+      if (clickedImmediately) return;
+      const step1Card = container.querySelector('[data-testid="invite-step1-card"]');
+      const guestBtn = container.querySelector('[data-testid="invite-continue-as-guest-btn"]');
+      if (step1Card && guestBtn) {
+        clickedImmediately = true;
+        observer.disconnect();
+        fireEvent.click(guestBtn);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      currentUid = '';
+      revoked = true;
+      // Deliberately not wrapped in act(): act flushes passive effects synchronously and hides the race.
+      authChangeCb!();
+
+      expect(await screen.findByTestId('invite-step2-member-form')).toBeInTheDocument();
+      await act(async () => {});
+      expect(screen.getByTestId('invite-step2-member-form')).toBeInTheDocument();
+      expect(clickedImmediately).toBe(true);
+      expect(readInviteGuestStep1TripId()).toBe('trip_d201_immediate');
+      expect(screen.queryByTestId('invite-step1-revoked-notice')).not.toBeInTheDocument();
+      await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('F-1: revoked-card Continue as guest landing directly on already-claimed card focuses heading', async () => {
+    let previewCalls = 0;
+    const previewSpy = vi.fn(async () => {
+      previewCalls += 1;
+      if (previewCalls === 1) {
+        throw new SyncEngineError(
+          'AUTH_ERROR',
+          'Your previous session expired or was revoked. Please log in again.',
+        );
+      }
+      return {
+        tripId: 'trip_f1_focus',
+        tripName: 'F1 Focus Trip',
+        baseCurrency: 'EUR' as const,
+        isSettled: false,
+        members: [
+          {
+            id: 'm_owner',
+            nickname: 'Jana',
+            isClaimed: true,
+            isLocked: false,
+            isClaimedByMe: true,
+            protectionMode: 'open' as const,
+            isInUse: true,
+          },
+        ],
+      };
+    });
+
+    const repo = makeFirebaseMockRepo({
+      getCurrentUid: () => 'uid_f1_live',
+      hasPersistedSignedInSession: () => true,
+      getAccountStatus: vi.fn(async () => ({
+        uid: 'uid_f1_live',
+        isAnonymous: false,
+        linkedProvider: 'email' as const,
+        displayName: 'Jana',
+        email: 'user@example.com',
+        emailVerified: true,
+      })),
+      previewInvite: previewSpy,
+    });
+
+    window.history.replaceState(
+      null,
+      '',
+      '/#/t/trip_f1_focus?k=secret_f1_focus_123&flag_guest=on',
+    );
+    renderWithApp(repo, 'en');
+
+    const guestBtn = await screen.findByTestId('invite-revoked-guest-btn');
+    fireEvent.click(guestBtn);
+
+    const claimedCard = await screen.findByTestId('invite-already-joined-card');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(claimedCard.querySelector('h2'));
+    });
+  });
+
   it('D2-01: revoked W1 -> Continue as guest (W1b) -> pasting valid invite passes allowAnonymousCreationAfterRevocation and opens invite', async () => {
     let revoked = true;
     const previewSpy = vi.fn(async (_tripId: string, _secret: string, opts?: { allowAnonymousCreationAfterRevocation?: boolean }) => {

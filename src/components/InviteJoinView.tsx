@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isMemberProtected, memberHasPin } from '../domain/security/accessPolicy';
 import { useFeatureFlags } from '../flags';
 import { ASYNC_BUSY_SHOW_DELAY_MS, useDelayedFlag } from '../hooks/useDelayedFlag';
@@ -165,7 +165,8 @@ export function InviteJoinView({
 
   const activeTripInviteId = pendingInvite?.tripId ?? null;
 
-  useEffect(() => {
+  // Layout phase: reset per-invite state before paint / user clicks can interleave.
+  useLayoutEffect(() => {
     if (prevTripIdRef.current !== activeTripInviteId) {
       prevTripIdRef.current = activeTripInviteId;
       const storedStep1TripId = readInviteGuestStep1TripId();
@@ -173,6 +174,7 @@ export function InviteJoinView({
       setCameFromStep1TripId(storedStep1TripId);
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
+      pendingGuestContinueTripIdRef.current = null;
       autoEnterInFlightRef.current = false;
       setCompareOpen(false);
       setTakeoverConfirmed(false);
@@ -190,13 +192,15 @@ export function InviteJoinView({
     }
   }, [activeTripInviteId]);
 
-  useEffect(() => {
+  // Layout phase: reset wipe-invalidated invite state synchronously during DOM commit.
+  useLayoutEffect(() => {
     if (prevWipeEventCountRef.current !== wipeEventCount) {
       prevWipeEventCountRef.current = wipeEventCount;
       setGuestStep1CompletedTripId(null);
       setCameFromStep1TripId(null);
       setPendingAutoEnterTripId(null);
       setRevokedAuthOriginTripId(null);
+      pendingGuestContinueTripIdRef.current = null;
       autoEnterInFlightRef.current = false;
       setCompareOpen(false);
       setTakeoverConfirmed(false);
@@ -213,7 +217,8 @@ export function InviteJoinView({
     }
   }, [wipeEventCount]);
 
-  useEffect(() => {
+  // Layout phase: restore switch-trigger focus immediately when WipeSessionConfirm unmounts.
+  useLayoutEffect(() => {
     if (!confirmSwitchOpen && restoreSwitchFocusRef.current) {
       restoreSwitchFocusRef.current = false;
       switchTriggerBtnRef.current?.focus();
@@ -347,14 +352,16 @@ export function InviteJoinView({
           ? 'step2'
           : null;
 
-  useEffect(() => {
+  // Layout phase: clear Step 1 guest state before a post-commit click can be clobbered.
+  useLayoutEffect(() => {
     if (authRevokedNoSession) {
       clearInviteGuestStep1Session();
       setGuestStep1CompletedTripId(null);
     }
   }, [authRevokedNoSession]);
 
-  useEffect(() => {
+  // Layout phase: advance revoked-card guest opt-in before paint and before the focus effect below.
+  useLayoutEffect(() => {
     const targetTripId = pendingGuestContinueTripIdRef.current;
     if (!targetTripId || !pendingInvite || pendingInvite.tripId !== targetTripId) return;
     if (pendingInvite.loading || pendingInvite.phase === 'session-revoked') return;
@@ -366,7 +373,8 @@ export function InviteJoinView({
     shouldFocusStepHeadingRef.current = 'step2';
   }, [pendingInvite]);
 
-  useEffect(() => {
+  // Layout phase: hand off heading focus during commit after pendingGuestContinueTripIdRef runs.
+  useLayoutEffect(() => {
     const requested = shouldFocusStepHeadingRef.current;
     if (!requested || !currentVisualStep) return;
     const targetStep: 'step1' | 'step1b' | 'step2' | null =
