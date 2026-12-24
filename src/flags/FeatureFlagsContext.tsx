@@ -77,6 +77,8 @@ const DEFAULT_SESSION_GUARD: FeatureFlagsSessionGuard = {
   authSubEpoch: 0,
 };
 
+const VISIBILITY_RETRY_COOLDOWN_MS = 60_000;
+
 const defaultContextValue: FeatureFlagsContextValue = {
   flags: DEFAULT_FEATURE_FLAGS,
   allowUrlOverrides: DEFAULT_ALLOW_URL_OVERRIDES,
@@ -217,6 +219,7 @@ export function FeatureFlagsProvider({
   const inFlightIsForcedRef = useRef<boolean>(false);
   const fetchSeqRef = useRef<number>(0);
   const lastAuthUidRef = useRef<string | null>(repository?.getCurrentUid?.() || null);
+  const lastVisibilityFailureMsRef = useRef<number | null>(null);
   const coldHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearColdHoldTimer = useCallback(() => {
@@ -322,11 +325,21 @@ export function FeatureFlagsProvider({
       }
 
       if (!force) {
-        const currentEnvelope =
-          lastCacheEnvelopeRef.current ?? readCachedFeatureFlags(localStore, basePath);
-        if (currentEnvelope && !isCachedFeatureFlagsStale(currentEnvelope, nowFnRef.current(), cacheTtlMs)) {
+        const nowMs = nowFnRef.current();
+        let currentEnvelope = lastCacheEnvelopeRef.current;
+        if (!currentEnvelope || isCachedFeatureFlagsStale(currentEnvelope, nowMs, cacheTtlMs)) {
+          const storageEnvelope = readCachedFeatureFlags(localStore, basePath);
+          if (
+            storageEnvelope &&
+            !isCachedFeatureFlagsStale(storageEnvelope, nowMs, cacheTtlMs)
+          ) {
+            currentEnvelope = storageEnvelope;
+          }
+        }
+        if (currentEnvelope && !isCachedFeatureFlagsStale(currentEnvelope, nowMs, cacheTtlMs)) {
           lastCacheEnvelopeRef.current = currentEnvelope;
           hasConfirmedRemoteRef.current = true;
+          lastVisibilityFailureMsRef.current = null;
           if (
             !remoteConfigRef.current ||
             currentEnvelope.config.revision >= remoteConfigRef.current.revision
@@ -507,6 +520,7 @@ export function FeatureFlagsProvider({
       return;
     }
     const handleOnline = () => {
+      lastVisibilityFailureMsRef.current = null;
       if (hasConfirmedRemoteRef.current) return;
       const guard = getSessionGuardRef.current();
       if (guard.isNoSessionNow()) return;
@@ -530,13 +544,34 @@ export function FeatureFlagsProvider({
     }
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const guard = getSessionGuardRef.current();
       if (guard.isNoSessionNow()) return;
       const repo = repositoryRef.current;
       if (!repo || typeof repo.getFeatureFlags !== 'function') return;
       const hasUid = Boolean(lastAuthUidRef.current || repo.getCurrentUid?.());
       if (!hasUid && repo.mode !== 'local') return;
-      void refreshFlags({ force: false });
+      const nowMs = nowFnRef.current();
+      if (
+        lastVisibilityFailureMsRef.current !== null &&
+        nowMs >= lastVisibilityFailureMsRef.current &&
+        nowMs - lastVisibilityFailureMsRef.current < VISIBILITY_RETRY_COOLDOWN_MS
+      ) {
+        return;
+      }
+      void refreshFlags({ force: false }).then(
+        () => {
+          const stillStale = isCachedFeatureFlagsStale(
+            lastCacheEnvelopeRef.current,
+            nowFnRef.current(),
+            cacheTtlMs,
+          );
+          lastVisibilityFailureMsRef.current = stillStale ? nowFnRef.current() : null;
+        },
+        () => {
+          lastVisibilityFailureMsRef.current = nowFnRef.current();
+        },
+      );
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {

@@ -824,4 +824,115 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
       expect(screen.getByTestId('revision').textContent).toBe('2');
     });
   });
+
+  it('rejects partial pre-upgrade cache entries missing newly registered flags (1.2.1 -> 1.3.0 upgrade safety)', () => {
+    window.localStorage.setItem(
+      getFeatureFlagsCacheKey('/'),
+      JSON.stringify({
+        config: {
+          revision: 5,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true },
+        },
+        fetchedAtMs: Date.now(),
+      }),
+    );
+    expect(readCachedFeatureFlags(window.localStorage, '/')).toBeNull();
+  });
+
+  it('skips visibilitychange refresh when offline, throttles failed retries for 60s, and reuses fresh sibling-tab localStorage cache', async () => {
+    let nowMs = 2_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+
+    let shouldFail = true;
+    const getFeatureFlags = vi.fn(async () => {
+      if (shouldFail) {
+        throw new Error('permission-denied');
+      }
+      return {
+        fromCache: false,
+        config: {
+          revision: 2,
+          updatedAtIso: '2026-12-24T12:00:00.000Z',
+          allowUrlOverrides: true,
+          flags: { guestMode: true, christmasSnow: false },
+        },
+      };
+    });
+
+    const repo: FeatureFlagsRepositoryAdapter = {
+      mode: 'firebase',
+      getCurrentUid: () => 'uid_vis_guard',
+      getFeatureFlags,
+      subscribeAuthUid: (cb) => {
+        cb('uid_vis_guard');
+        return () => undefined;
+      },
+    };
+
+    render(
+      <FeatureFlagsProvider repository={repo} cacheTtlMs={FEATURE_FLAGS_CACHE_TTL_MS}>
+        <FlagProbe />
+      </FeatureFlagsProvider>,
+    );
+
+    // Boot attempt fails (1 repo call)
+    await waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+    });
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+
+    // Offline tab return MUST NOT hit Firestore
+    onLineSpy.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+
+    // Online failed visibilitychange triggers 1 call, then 60s failure cooldown suppresses rapid tab switches
+    onLineSpy.mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+    });
+
+    nowMs += 15_000;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+
+    // After 60s cooldown, if a sibling tab wrote a fresh cache entry, adopt it with ZERO extra Firestore reads
+    nowMs += 50_000;
+    shouldFail = false;
+    writeCachedFeatureFlags(
+      {
+        revision: 9,
+        updatedAtIso: '2026-12-24T13:00:00.000Z',
+        allowUrlOverrides: true,
+        flags: { guestMode: true, christmasSnow: true },
+      },
+      nowMs,
+      window.localStorage,
+      '/',
+    );
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('revision').textContent).toBe('9');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+    expect(getFeatureFlags).toHaveBeenCalledTimes(2);
+  });
 });

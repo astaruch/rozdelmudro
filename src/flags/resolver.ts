@@ -223,6 +223,26 @@ export function readCachedFeatureFlags(
     const raw = storage.getItem(getFeatureFlagsCacheKey(basePath));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { config?: unknown; fetchedAtMs?: unknown };
+    const rawConfig =
+      parsed?.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config)
+        ? (parsed.config as Record<string, unknown>)
+        : null;
+    const rawFlags =
+      rawConfig?.flags && typeof rawConfig.flags === 'object' && !Array.isArray(rawConfig.flags)
+        ? (rawConfig.flags as Record<string, unknown>)
+        : null;
+    // Reject partial cache entries written by an older client version missing any newly registered
+    // flag key so an upgraded Admin tab never treats missing keys as fresh `false` and clobbers them.
+    if (
+      !rawFlags ||
+      !FEATURE_FLAG_NAMES.every(
+        (name) =>
+          Object.prototype.hasOwnProperty.call(rawFlags, name) &&
+          typeof rawFlags[name] === 'boolean',
+      )
+    ) {
+      return null;
+    }
     const config = normalizeRemoteFeatureFlagsConfig(parsed?.config);
     if (
       !config ||
