@@ -103,3 +103,166 @@ export async function joinAsMember(
   await expect(page.getByTestId('invite-join-view')).toHaveCount(0);
   await waitForVisualReady(page);
 }
+
+interface E2eLocalSyncBridge {
+  getActiveMemberId: () => string | null;
+  seedServerExpenseForSync: (expense: Record<string, unknown>) => Promise<void>;
+  enqueueOutboxMutation: (input: Record<string, unknown>) => Promise<unknown>;
+  syncNow: () => Promise<void>;
+}
+
+/**
+ * Enables the local onboarding approval gate (must be called before gotoApp)
+ * so Invite Step 1 and pre-auth landing states are reachable in local mode.
+ */
+export async function enableApprovalGateAsAdmin(
+  page: Page,
+  adminUid = 'uid_visual_admin',
+): Promise<void> {
+  await page.addInitScript((uid) => {
+    try {
+      window.localStorage.setItem(
+        'rm_local_approval_gate_v1',
+        JSON.stringify({ enabled: true, platformAdminUids: [uid] }),
+      );
+      if (!window.localStorage.getItem('rm_device_uid')) {
+        window.localStorage.setItem('rm_device_uid', uid);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, adminUid);
+}
+
+export async function getOwnTripInviteUrl(page: Page): Promise<string> {
+  await goToMobileTab(page, 'group');
+  await expect(page.getByTestId('settings-invite-url')).toBeVisible();
+  return page.getByTestId('settings-invite-url').inputValue();
+}
+
+export async function switchToFreshVisitor(
+  page: Page,
+  visitorUid = 'uid_visual_visitor',
+): Promise<void> {
+  await page.evaluate((uid) => {
+    window.localStorage.setItem('rm_device_uid', uid);
+    const navCounter = window.sessionStorage.getItem('__rm_visual_rng_nav__');
+    window.sessionStorage.clear();
+    if (navCounter !== null) {
+      window.sessionStorage.setItem('__rm_visual_rng_nav__', navCounter);
+    }
+  }, visitorUid);
+}
+
+export async function enablePinForCurrentMember(page: Page, pin = '1234'): Promise<void> {
+  await goToMobileTab(page, 'group');
+  await page.getByTestId('trip-pin-disclosure-summary').click();
+  await expect(page.getByTestId('member-pin-input')).toBeVisible();
+  await page.getByTestId('member-pin-input').fill(pin);
+  await page.getByTestId('enable-pin-btn').click();
+  await expect(page.getByTestId('update-pin-btn')).toBeVisible();
+  await waitForVisualReady(page);
+}
+
+export async function seedExpenseConflictViaBridge(
+  page: Page,
+  opts?: { openEditFirst?: boolean },
+): Promise<void> {
+  const hashMatch = /#\/t\/([^/?]+)/.exec(page.url());
+  const tripId = hashMatch?.[1] ?? '';
+  if (!tripId) {
+    throw new Error(`Expected active trip URL when seeding conflict, got: ${page.url()}`);
+  }
+
+  await page.evaluate(async (tId) => {
+    const bridge = (window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: E2eLocalSyncBridge })
+      .__RM_LOCAL_SYNC_BRIDGE__;
+    if (!bridge) throw new Error('Missing __RM_LOCAL_SYNC_BRIDGE__');
+    const memberId = bridge.getActiveMemberId();
+    if (!memberId) throw new Error('Missing active member ID');
+    const baseExpense = {
+      id: 'exp_visual_conflict',
+      tripId: tId,
+      type: 'expense' as const,
+      description: 'Skipass Server v2',
+      payerMemberId: memberId,
+      originalAmountMinor: 9000,
+      originalCurrency: 'EUR' as const,
+      fxRateToBase: 1,
+      fxRateSource: 'same-currency' as const,
+      baseAmountMinor: 9000,
+      splitMode: 'equal' as const,
+      splitInputs: { [memberId]: 1 },
+      splitsBaseMinorUnits: { [memberId]: 9000 },
+      expenseDate: '2026-11-29',
+      revision: 2,
+      createdAtIso: '2026-11-29T10:00:00.000Z',
+      updatedAtIso: '2026-11-29T10:05:00.000Z',
+      createdByMemberId: memberId,
+      createdByUid: 'uid_visual_peer',
+      updatedByMemberId: memberId,
+      updatedByUid: 'uid_visual_peer',
+      isDeleted: false,
+    };
+    await bridge.seedServerExpenseForSync(baseExpense);
+  }, tripId);
+
+  if (opts?.openEditFirst) {
+    await page.getByTestId('toggle-expense-row-exp_visual_conflict').click();
+    await page.getByTestId('edit-expense-exp_visual_conflict').click();
+    await expect(page.getByTestId('expense-form-view')).toBeVisible();
+  }
+
+  await page.evaluate(async (tId) => {
+    const bridge = (window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: E2eLocalSyncBridge })
+      .__RM_LOCAL_SYNC_BRIDGE__;
+    if (!bridge) throw new Error('Missing __RM_LOCAL_SYNC_BRIDGE__');
+    const memberId = bridge.getActiveMemberId();
+    if (!memberId) throw new Error('Missing active member ID');
+    const baseExpense = {
+      id: 'exp_visual_conflict',
+      tripId: tId,
+      type: 'expense' as const,
+      description: 'Skipass Server v2',
+      payerMemberId: memberId,
+      originalAmountMinor: 9000,
+      originalCurrency: 'EUR' as const,
+      fxRateToBase: 1,
+      fxRateSource: 'same-currency' as const,
+      baseAmountMinor: 9000,
+      splitMode: 'equal' as const,
+      splitInputs: { [memberId]: 1 },
+      splitsBaseMinorUnits: { [memberId]: 9000 },
+      expenseDate: '2026-11-29',
+      revision: 2,
+      createdAtIso: '2026-11-29T10:00:00.000Z',
+      updatedAtIso: '2026-11-29T10:05:00.000Z',
+      createdByMemberId: memberId,
+      createdByUid: 'uid_visual_peer',
+      updatedByMemberId: memberId,
+      updatedByUid: 'uid_visual_peer',
+      isDeleted: false,
+    };
+    await bridge.enqueueOutboxMutation({
+      opId: 'op_visual_conflict',
+      tripId: tId,
+      expenseId: 'exp_visual_conflict',
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: { ...baseExpense, revision: 1 },
+      proposedExpense: {
+        ...baseExpense,
+        description: 'Skipass Offline Edit',
+        baseAmountMinor: 8400,
+        originalAmountMinor: 8400,
+        splitsBaseMinorUnits: { [memberId]: 8400 },
+      },
+    });
+    await bridge.syncNow();
+  }, tripId);
+
+  if (!opts?.openEditFirst) {
+    await expect(page.getByTestId('open-conflict-review')).toBeVisible();
+  }
+  await waitForVisualReady(page);
+}

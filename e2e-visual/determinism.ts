@@ -3,20 +3,36 @@ import type { Page } from '@playwright/test';
 
 export const VISUAL_FIXED_NOW_ISO = '2026-12-01T09:41:00Z';
 
-const STUBBED_FX_RESPONSE = {
-  amount: 1,
-  base: 'EUR',
-  date: '2026-12-01',
-  rates: {
-    CHF: 0.94,
-    CZK: 25.1,
-    USD: 1.08,
-    GBP: 0.85,
-    PLN: 4.3,
-    HUF: 410,
-    JPY: 162,
-  },
+const STUBBED_RATES_FROM_EUR: Record<string, number> = {
+  EUR: 1,
+  CHF: 0.94,
+  CZK: 25.1,
+  USD: 1.08,
+  GBP: 0.85,
+  PLN: 4.3,
+  HUF: 410,
+  JPY: 162,
 };
+
+function buildStubbedFxResponse(parsedUrl: URL) {
+  const from = (parsedUrl.searchParams.get('from') || 'EUR').toUpperCase();
+  const toParam = parsedUrl.searchParams.get('to') || '';
+  const targets = toParam
+    ? toParam.split(',').map((c) => c.trim().toUpperCase()).filter(Boolean)
+    : Object.keys(STUBBED_RATES_FROM_EUR).filter((c) => c !== from);
+  const fromRate = STUBBED_RATES_FROM_EUR[from] ?? 1;
+  const rates: Record<string, number> = {};
+  for (const target of targets) {
+    const toRate = STUBBED_RATES_FROM_EUR[target] ?? 1;
+    rates[target] = Number((toRate / fromRate).toFixed(6));
+  }
+  return {
+    amount: 1,
+    base: from,
+    date: '2026-12-01',
+    rates,
+  };
+}
 
 export interface VisualQualityMetrics {
   overflowPx: number;
@@ -161,7 +177,7 @@ export async function installDeterministicEnvironment(page: Page): Promise<strin
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify(STUBBED_FX_RESPONSE),
+        body: JSON.stringify(buildStubbedFxResponse(parsed)),
       });
       return;
     }

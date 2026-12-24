@@ -6,11 +6,12 @@ import {
   installDeterministicEnvironment,
   waitForVisualReady,
 } from './determinism';
-import { VISUAL_SCENARIOS } from './scenarios';
+import { VISUAL_FLOWS, VISUAL_SCENARIOS } from './scenarios';
 
 const GALLERY_DIR = resolve(process.cwd(), 'visual-gallery');
 const IMAGES_DIR = resolve(GALLERY_DIR, 'images');
 const META_DIR = resolve(GALLERY_DIR, '.meta');
+const FLOWS_META_PATH = resolve(GALLERY_DIR, '.flows.json');
 
 const visualMode = (process.env.VISUAL_MODE || 'gallery') as 'gallery' | 'baseline' | 'diff';
 const scenarioFilter = process.env.VISUAL_SCENARIO_IDS
@@ -26,10 +27,11 @@ const activeScenarios = scenarioFilter
   : VISUAL_SCENARIOS;
 
 test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
-  for (const scenario of activeScenarios) {
+  for (const [index, scenario] of activeScenarios.entries()) {
     test(`${scenario.id} — ${scenario.title}`, async ({ page }) => {
       mkdirSync(IMAGES_DIR, { recursive: true });
       mkdirSync(META_DIR, { recursive: true });
+      writeFileSync(FLOWS_META_PATH, JSON.stringify(VISUAL_FLOWS, null, 2), 'utf8');
 
       const consoleErrors = await installDeterministicEnvironment(page);
       await scenario.run(page);
@@ -37,6 +39,14 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
 
       const metrics = await collectQualityMetrics(page, consoleErrors);
       const primaryFullPage = scenario.captureMode === 'fullPage';
+      if (primaryFullPage) {
+        // Reset scroll to top before full-page capture so position: fixed elements
+        // (floating + FAB) stitch at a deterministic viewport offset every run.
+        await page.evaluate(() => {
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        });
+        await waitForVisualReady(page);
+      }
       const primaryImageName = `${scenario.id}.png`;
       const primaryImageAbs = resolve(IMAGES_DIR, primaryImageName);
       const tallImageName = scenario.tallModal ? `${scenario.id}--tall.png` : null;
@@ -57,9 +67,14 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
           JSON.stringify(
             {
               id: scenario.id,
+              order: index,
               flow: scenario.flow,
               flowTitle: scenario.flowTitle,
               title: scenario.title,
+              shortLabel: scenario.shortLabel || scenario.title,
+              summary: scenario.summary || '',
+              nodeKind: scenario.nodeKind || 'screen',
+              next: scenario.next || [],
               phase: scenario.phase,
               smoke: Boolean(scenario.smoke),
               componentFile: scenario.componentFile,
