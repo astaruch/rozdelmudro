@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App, filterValidLedgerExpenses } from '../App';
+import { makeFeatureFlags } from './helpers/featureFlagFixtures';
 import { buildProductionCsp } from '../../vite.config';
 import type { Expense, Locale } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
@@ -1853,30 +1854,30 @@ describe('Phase 2 — URL Secret Stripping, Local Sync Repository, PIN Lockout, 
     expect(initial?.config).toMatchObject({
       revision: 0,
       allowUrlOverrides: true,
-      flags: { guestMode: true, christmasSnow: false },
+      flags: makeFeatureFlags(),
     });
 
     await expect(
       nonAdminRepo.setFeatureFlags!({
         expectedRevision: 0,
         allowUrlOverrides: true,
-        flags: { guestMode: false, christmasSnow: false },
+        flags: makeFeatureFlags({ guestMode: false }),
       }),
     ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 
     const saved = await adminRepo.setFeatureFlags!({
       expectedRevision: 0,
       allowUrlOverrides: false,
-      flags: { guestMode: false, christmasSnow: true },
+      flags: makeFeatureFlags({ guestMode: false, christmasSnow: true }),
     });
     expect(saved.revision).toBe(1);
-    expect(saved.flags).toEqual({ guestMode: false, christmasSnow: true });
+    expect(saved.flags).toEqual(makeFeatureFlags({ guestMode: false, christmasSnow: true }));
 
     await expect(
       adminRepo.setFeatureFlags!({
         expectedRevision: 0,
         allowUrlOverrides: true,
-        flags: { guestMode: true, christmasSnow: false },
+        flags: makeFeatureFlags(),
       }),
     ).rejects.toMatchObject({ code: 'FLAGS_REVISION_CONFLICT' });
 
@@ -1885,7 +1886,9 @@ describe('Phase 2 — URL Secret Stripping, Local Sync Repository, PIN Lockout, 
     window.localStorage.clear();
     const afterPreserve = await adminRepo.getFeatureFlags!();
     expect(afterPreserve?.config.revision).toBe(1);
-    expect(afterPreserve?.config.flags).toEqual({ guestMode: false, christmasSnow: true });
+    expect(afterPreserve?.config.flags).toEqual(
+      makeFeatureFlags({ guestMode: false, christmasSnow: true }),
+    );
 
     // Default close clears memoryLocalFeatureFlags cleanly
     await closeLocalRepositoryDb();

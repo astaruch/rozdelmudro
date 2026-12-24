@@ -10,6 +10,7 @@ import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepo
 import { SyncProvider } from '../sync/SyncContext';
 import { SyncEngineError, type TripRepository } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 
 function renderApp(repo: TripRepository, locale: 'sk' | 'cs' | 'en' = 'en') {
   return render(
@@ -303,12 +304,11 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       returnConfig
         ? {
             fromCache: false,
-            config: {
+            config: makeRemoteFeatureFlagsConfig({
               revision: 2,
               updatedAtIso: '2026-12-20T12:00:00.000Z',
-              allowUrlOverrides: true,
-              flags: { guestMode: false, christmasSnow: false },
-            },
+              flags: { guestMode: false },
+            }),
           }
         : null,
     );
@@ -422,12 +422,11 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       if (callCount === 1) return null;
       return {
         fromCache: false,
-        config: {
+        config: makeRemoteFeatureFlagsConfig({
           revision: 3,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
-          allowUrlOverrides: true,
-          flags: { guestMode: false, christmasSnow: false },
-        },
+          flags: { guestMode: false },
+        }),
       };
     });
     const repo = { ...baseRepo, getFeatureFlags: getFlagsSpy };
