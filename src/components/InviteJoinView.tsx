@@ -1071,30 +1071,43 @@ export function InviteJoinView({
     }
   }
 
+  const canRetryAccountSwitch =
+    !isSignedInAccount && (!supportsAccountLinking || isNoSession || !account.uid);
+
+  function handleDismissSwitchWarning() {
+    clearPendingInviteSwitchError();
+    (step1HeadingRef.current ?? step2HeadingRef.current)?.focus();
+  }
+
   const renderSwitchWarningCallout = () =>
     hasSwitchWarning ? (
-      <Callout variant="warning" role="alert" data-testid="invite-switch-account-warning">
+      <Callout variant="warning" data-testid="invite-switch-account-warning">
         <div className="space-y-2">
-          <p className="break-words [overflow-wrap:anywhere]">{switchWarningText}</p>
+          <p role="alert" className="break-words [overflow-wrap:anywhere]">
+            {switchWarningText}
+          </p>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              busy={switchWipeBusy}
-              disabled={isUpdatingApp}
-              data-testid="invite-switch-retry-btn"
-              onClick={() => void handleConfirmSwitchAccount()}
-            >
-              {uxs.tripHydrationRetryBtn}
-            </Button>
+            {canRetryAccountSwitch && (
+              <Button
+                variant="secondary"
+                size="sm"
+                busy={switchWipeBusy}
+                busyLabel={uxs.busyClearingLabel}
+                disabled={isUpdatingApp}
+                data-testid="invite-switch-retry-btn"
+                onClick={() => void handleConfirmSwitchAccount()}
+              >
+                {uxs.tripHydrationRetryBtn}
+              </Button>
+            )}
             <Button
               variant="subtle"
               size="sm"
               disabled={switchWipeBusy}
               data-testid="invite-switch-dismiss-btn"
-              onClick={clearPendingInviteSwitchError}
+              onClick={handleDismissSwitchWarning}
             >
-              {t.homeCancel}
+              {uxs.inviteSwitchContinueBtn}
             </Button>
           </div>
         </div>
@@ -1666,6 +1679,16 @@ export function InviteJoinView({
         }
       } catch (err: unknown) {
         setActionError(resolveErrorMessage(err));
+        const rawMsgLower = (err instanceof Error ? err.message : '').toLowerCase();
+        if (
+          (err instanceof SyncEngineError &&
+            (err.code === 'MEMBER_ALREADY_CLAIMED' || err.code === 'NETWORK_ERROR')) ||
+          rawMsgLower.includes('timed out')
+        ) {
+          // If a timed-out or concurrent join already claimed a slot for this user, refresh preview
+          // so the UI immediately flips to the 1-tap "Open Trip" card instead of trapping the user.
+          void retryPendingInvitePreviewRefresh();
+        }
       } finally {
         submitInFlightRef.current = false;
         setSubmittingAction(null);

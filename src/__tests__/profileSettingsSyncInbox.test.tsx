@@ -1192,15 +1192,132 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       fireEvent.click(screen.getByTestId('wipe-device-cache'));
       fireEvent.click(await screen.findByTestId('confirm-wipe-device-btn'));
 
-      // Partial warning remains visible on Profile view and typed credentials are cleared
+      // Partial warning remains visible on Profile view with inline Retry, diagnostics list blocked DBs, and typed credentials are cleared
       expect(await screen.findByTestId('wipe-partial-warning')).toBeInTheDocument();
+      expect(screen.getByTestId('wipe-partial-retry-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('wipe-remaining-dbs-row')).toHaveTextContent(
+        'rozdelmudro_outbox_v1',
+      );
       await waitFor(() => {
         expect(screen.getByTestId('account-email-input')).toHaveValue('');
         expect(screen.getByTestId('account-password-input')).toHaveValue('');
       });
+
+      // Releasing the lock and clicking inline Retry completes the wipe cleanly
+      databasesSpy.mockResolvedValue([]);
+      fireEvent.click(screen.getByTestId('wipe-partial-retry-btn'));
+      await waitFor(() => {
+        expect(screen.queryByTestId('wipe-partial-warning')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('wipe-remaining-dbs-row')).not.toBeInTheDocument();
+      });
     } finally {
       databasesSpy.mockRestore();
     }
+  });
+
+  it('R2 P1 / F-1 / F-3: signing in on Profile clears stale DeviceSafetyCard partial-wipe warning and hides 1-tap Retry', async () => {
+    let signedInUser: 'a' | 'b' | null = 'a';
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_profile_f1_a' });
+    let releaseRetryWipe: (() => void) | null = null;
+    let wipeCalls = 0;
+
+    const repo: TripRepository = {
+      ...baseRepo,
+      mode: 'firebase',
+      getCurrentUid: () =>
+        signedInUser === 'a' ? 'uid_profile_f1_a' : signedInUser === 'b' ? 'uid_profile_f1_b' : '',
+      getAccountStatus: async () => {
+        if (signedInUser === 'b') {
+          return {
+            uid: 'uid_profile_f1_b',
+            isAnonymous: false,
+            linkedProvider: 'email',
+            displayName: 'Bob',
+            email: 'user@example.com',
+            emailVerified: true,
+          };
+        }
+        return {
+          uid: 'uid_profile_f1_a',
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: 'Alice',
+          email: 'test@example.com',
+          emailVerified: true,
+        };
+      },
+      signInEmailAccount: async () => {
+        signedInUser = 'b';
+        return {
+          uid: 'uid_profile_f1_b',
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: 'Bob',
+          email: 'user@example.com',
+          emailVerified: true,
+        };
+      },
+      listJoinedTrips: async () => [],
+      listMyTripRequests: async () => [],
+      wipeAndSignOut: async () => {
+        wipeCalls += 1;
+        signedInUser = null;
+        if (wipeCalls === 2) {
+          await new Promise<void>((resolve) => {
+            releaseRetryWipe = resolve;
+          });
+        }
+        return {
+          fullyCleared: false,
+          remainingDbNames: ['firestore/[DEFAULT]/demo-rozdelmudro/main'],
+        };
+      },
+    };
+
+    window.location.hash = '#/';
+    renderApp(repo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-account-btn'));
+    expect(await screen.findByTestId('account-settings-view')).toBeInTheDocument();
+    expect(await screen.findByTestId('account-transient-email')).toHaveTextContent(
+      'test@example.com',
+    );
+    fireEvent.click(screen.getByTestId('wipe-device-cache'));
+    fireEvent.click(await screen.findByTestId('confirm-wipe-device-btn'));
+
+    expect(await screen.findByTestId('wipe-partial-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('wipe-partial-retry-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('wipe-remaining-dbs-row')).toHaveTextContent(
+      'firestore/[DEFAULT]/demo-rozdelmudro/main',
+    );
+
+    // F-3: Clicking Retry disables the sibling wipe-device-cache button while busy
+    fireEvent.click(screen.getByTestId('wipe-partial-retry-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('wipe-device-cache')).toBeDisabled();
+    });
+    const finishRetry = releaseRetryWipe as (() => void) | null;
+    finishRetry?.();
+    await waitFor(() => {
+      expect(screen.getByTestId('wipe-device-cache')).not.toBeDisabled();
+    });
+
+    // F-1: User B signs in right above on ProfileIdentityCard -> stale warning, Retry & diagnostics must clear
+    fireEvent.click(await screen.findByTestId('open-signin-form-btn'));
+    fireEvent.change(await screen.findByTestId('account-email-input'), {
+      target: { value: 'user@example.com' },
+    });
+    fireEvent.change(screen.getByTestId('account-password-input'), {
+      target: { value: 'valid-passphrase-14' },
+    });
+    fireEvent.click(screen.getByTestId('auth-email-submit-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('wipe-partial-warning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('wipe-partial-retry-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('wipe-remaining-dbs-row')).not.toBeInTheDocument();
+    });
+    expect(wipeCalls).toBe(2);
   });
 
   it('enforces sessionMode="noSession" after Shared-PC wipe in Firebase mode, blocking all 4 incidental writes with zero storage mutations', async () => {

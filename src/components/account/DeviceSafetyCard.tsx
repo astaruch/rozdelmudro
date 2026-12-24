@@ -24,7 +24,10 @@ export interface DeviceSafetyCardProps {
   totalConflictsCount: number;
   onSyncNow: () => Promise<unknown>;
   onOpenConflictModal: () => void;
-  onWipeDeviceAndSignOut: () => Promise<{ fullyCleared: boolean } | void>;
+  onWipeDeviceAndSignOut: () => Promise<{
+    fullyCleared: boolean;
+    remainingDbNames?: string[];
+  } | void>;
   onWipeAttempted: () => void;
   onWipeCompleted: () => void;
 }
@@ -51,10 +54,17 @@ export function DeviceSafetyCard({
   const [wipeBusy, setWipeBusy] = useState<boolean>(false);
   const [wipeNotice, setWipeNotice] = useState<string | null>(null);
   const [wipeError, setWipeError] = useState<string | null>(null);
-  const [wipePartialWarning, setWipePartialWarning] = useState<string | null>(null);
+  const [wipePartial, setWipePartial] = useState<boolean>(false);
+  const [wipeRemainingDbs, setWipeRemainingDbs] = useState<string[]>([]);
 
   const wipeTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wipeInFlightRef = useRef<boolean>(false);
   const prevConfirmWipeOpenRef = useRef<boolean>(false);
+  const prevUidRef = useRef<string>(uid);
+
+  const isSignedInAccount = supportsAccountLinking && !isAnonymous;
+  const canRetryPartialWipe = !isSignedInAccount;
+  const versionDisplay = formatAppVersionDisplay(APP_VERSION, readRunningBuildId());
 
   useEffect(() => {
     const wasOpen = prevConfirmWipeOpenRef.current;
@@ -64,11 +74,22 @@ export function DeviceSafetyCard({
     }
   }, [confirmWipeOpen]);
 
-  const isSignedInAccount = supportsAccountLinking && !isAnonymous;
-  const versionDisplay = formatAppVersionDisplay(APP_VERSION, readRunningBuildId());
+  // Clear stale partial-wipe warnings & diagnostics whenever a new user signs in on Profile
+  // so a leftover Retry button can never bypass WipeSessionConfirm and wipe User B in 1 tap.
+  useEffect(() => {
+    const prevUid = prevUidRef.current;
+    prevUidRef.current = uid;
+    if ((Boolean(uid) && uid !== prevUid) || isSignedInAccount) {
+      setWipePartial(false);
+      setWipeRemainingDbs([]);
+      setWipeError(null);
+      setWipeNotice(null);
+    }
+  }, [uid, isSignedInAccount]);
 
   async function handleConfirmWipeDevice() {
-    if (wipeBusy || isUpdatingApp) return;
+    if (wipeInFlightRef.current || wipeBusy || isUpdatingApp) return;
+    wipeInFlightRef.current = true;
     setWipeBusy(true);
     setWipeError(null);
     try {
@@ -77,15 +98,22 @@ export function DeviceSafetyCard({
       onWipeAttempted();
       if (wipeResult && !wipeResult.fullyCleared) {
         setWipeNotice(null);
-        setWipePartialWarning(t.settingsWipePartialWarning);
+        setWipePartial(true);
+        setWipeRemainingDbs(
+          Array.isArray(wipeResult.remainingDbNames) ? wipeResult.remainingDbNames : [],
+        );
         return;
       }
-      setWipePartialWarning(null);
+      setWipePartial(false);
+      setWipeRemainingDbs([]);
       setWipeNotice(t.settingsWipeDoneNotice);
       onWipeCompleted();
     } catch (err: unknown) {
+      setWipePartial(false);
+      setWipeRemainingDbs([]);
       setWipeError(formatLocalizedError(err, locale, t.settingsWipePartialWarning));
     } finally {
+      wipeInFlightRef.current = false;
       setWipeBusy(false);
     }
   }
@@ -135,6 +163,16 @@ export function DeviceSafetyCard({
               </div>
             </div>
           )}
+          {wipeRemainingDbs.length > 0 && (
+            <div data-testid="wipe-remaining-dbs-row" className="min-w-0 space-y-0.5">
+              <span className="font-semibold text-[var(--rm-muted)]">
+                {uxs.wipeBlockedDbsLabel}:
+              </span>{' '}
+              <code className="font-mono text-[var(--rm-text)] break-all">
+                {wipeRemainingDbs.join(', ')}
+              </code>
+            </div>
+          )}
         </div>
       </InlineDisclosure>
 
@@ -144,12 +182,13 @@ export function DeviceSafetyCard({
             ref={wipeTriggerBtnRef}
             variant="danger"
             size="sm"
-            disabled={isUpdatingApp}
+            disabled={isUpdatingApp || wipeBusy}
             data-testid="wipe-device-cache"
             onClick={() => {
               setWipeNotice(null);
               setWipeError(null);
-              setWipePartialWarning(null);
+              setWipePartial(false);
+              setWipeRemainingDbs([]);
               setConfirmWipeOpen(true);
             }}
             className="text-left break-words [overflow-wrap:anywhere]"
@@ -189,9 +228,28 @@ export function DeviceSafetyCard({
             {wipeError}
           </Callout>
         )}
-        {wipePartialWarning && (
-          <Callout variant="warning" role="alert" data-testid="wipe-partial-warning">
-            {wipePartialWarning}
+        {wipePartial && (
+          <Callout variant="warning" data-testid="wipe-partial-warning">
+            <div className="space-y-2">
+              <p role="alert" className="break-words [overflow-wrap:anywhere]">
+                {t.settingsWipePartialWarning}
+              </p>
+              {canRetryPartialWipe && (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    busy={wipeBusy}
+                    busyLabel={uxs.busyClearingLabel}
+                    disabled={isUpdatingApp}
+                    data-testid="wipe-partial-retry-btn"
+                    onClick={() => void handleConfirmWipeDevice()}
+                  >
+                    {uxs.tripHydrationRetryBtn}
+                  </Button>
+                </div>
+              )}
+            </div>
           </Callout>
         )}
         {wipeNotice && (
