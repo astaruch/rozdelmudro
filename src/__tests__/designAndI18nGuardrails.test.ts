@@ -10,8 +10,17 @@ import {
   isDependencyOnlyPackageJsonDiff,
   isUsesOnlyWorkflowDiff,
 } from '../../scripts/check-docs-sync.mjs';
+import {
+  ALLOWED_FEATURE_FLAG_KEYS,
+  DEFAULT_BACKEND_FEATURE_FLAGS,
+} from '../../functions/src/featureFlags';
 import type { Locale } from '../domain/types';
-import { FEATURE_FLAG_REGISTRY } from '../flags/registry';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  FEATURE_FLAG_NAMES,
+  FEATURE_FLAG_REGISTRY,
+} from '../flags/registry';
+import { extractFeatureFlagUrlOverrides } from '../flags/resolver';
 import { ADMIN_FLAGS_STRINGS } from '../i18n/adminFlagsStrings';
 import { formatLocalizedError } from '../i18n/errorMessages';
 import { EXPENSE_FORM_STRINGS } from '../i18n/expenseFormStrings';
@@ -295,28 +304,45 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       ['ADMIN_FLAGS_STRINGS', ADMIN_FLAGS_STRINGS],
     ];
 
-    for (const [dictName, dict] of dictionaries) {
-      const skRecord = dict.sk as Record<string, unknown>;
-      const csRecord = dict.cs as Record<string, unknown>;
-      const enRecord = dict.en as Record<string, unknown>;
+    const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value);
+
+    const inspectDictionaryRecords = (
+      pathPrefix: string,
+      skRecord: Record<string, unknown>,
+      csRecord: Record<string, unknown>,
+      enRecord: Record<string, unknown>,
+    ): void => {
       const skKeys = Object.keys(skRecord).sort();
-      expect(Object.keys(csRecord).sort(), `${dictName}.cs keys`).toEqual(skKeys);
-      expect(Object.keys(enRecord).sort(), `${dictName}.en keys`).toEqual(skKeys);
+      expect(Object.keys(csRecord).sort(), `${pathPrefix}.cs keys`).toEqual(skKeys);
+      expect(Object.keys(enRecord).sort(), `${pathPrefix}.en keys`).toEqual(skKeys);
 
       for (const key of skKeys) {
         const skVal = skRecord[key];
+        const csVal = csRecord[key];
+        const enVal = enRecord[key];
+        const byLocale: Record<Locale, unknown> = { sk: skVal, cs: csVal, en: enVal };
+
+        if (isPlainRecord(skVal)) {
+          expect(isPlainRecord(csVal), `${pathPrefix}.cs.${key} plain object`).toBe(true);
+          expect(isPlainRecord(enVal), `${pathPrefix}.en.${key} plain object`).toBe(true);
+          if (isPlainRecord(csVal) && isPlainRecord(enVal)) {
+            inspectDictionaryRecords(`${pathPrefix}.${key}`, skVal, csVal, enVal);
+          }
+          continue;
+        }
+
         for (const loc of locales) {
-          const val = (dict[loc] as Record<string, unknown>)[key];
-          expect(typeof val, `${dictName}.${loc}.${key} type`).toBe(typeof skVal);
+          const val = byLocale[loc];
+          expect(typeof val, `${pathPrefix}.${loc}.${key} type`).toBe(typeof skVal);
           if (typeof val === 'string') {
-            expect(val.trim().length, `${dictName}.${loc}.${key} non-empty`).toBeGreaterThan(0);
+            expect(val.trim().length, `${pathPrefix}.${loc}.${key} non-empty`).toBeGreaterThan(0);
           } else if (typeof val === 'function' && typeof skVal === 'function') {
-            expect(val.length, `${dictName}.${loc}.${key} arity`).toBe(skVal.length);
+            expect(val.length, `${pathPrefix}.${loc}.${key} arity`).toBe(skVal.length);
           }
         }
 
         // Guard Czech strings & function-valued entries against Slovak calques ("pozvánkový", "na ploche", "hostujíc*", "spolu s osob*", "pozývac*", "zdieľ*")
-        const csVal = csRecord[key];
         const csInspectable =
           typeof csVal === 'string'
             ? csVal.toLowerCase()
@@ -324,36 +350,36 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
               ? csVal.toString().toLowerCase()
               : null;
         if (csInspectable !== null) {
-          expect(csInspectable, `${dictName}.cs.${key} Slovakism check`).not.toContain('pozvánkov');
+          expect(csInspectable, `${pathPrefix}.cs.${key} Slovakism check`).not.toContain('pozvánkov');
           expect(
             csInspectable,
-            `${dictName}.cs.${key} Slovakism na ploche check`,
+            `${pathPrefix}.cs.${key} Slovakism na ploche check`,
           ).not.toContain('na ploche');
           expect(
             csInspectable,
-            `${dictName}.cs.${key} Czech guest-mode phrasing check`,
+            `${pathPrefix}.cs.${key} Czech guest-mode phrasing check`,
           ).not.toContain('hostujíc');
           expect(
             csInspectable,
-            `${dictName}.cs.${key} Slovakism spolu s osobním check`,
+            `${pathPrefix}.cs.${key} Slovakism spolu s osobním check`,
           ).not.toContain('spolu s osobním');
-          expect(csInspectable, `${dictName}.cs.${key} Slovakism pozývací check`).not.toContain(
+          expect(csInspectable, `${pathPrefix}.cs.${key} Slovakism pozývací check`).not.toContain(
             'pozývac',
           );
-          expect(csInspectable, `${dictName}.cs.${key} Slovakism zdieľať check`).not.toContain(
+          expect(csInspectable, `${pathPrefix}.cs.${key} Slovakism zdieľať check`).not.toContain(
             'zdieľ',
           );
-          expect(csInspectable, `${dictName}.cs.${key} Slovakism sneženie check`).not.toContain(
+          expect(csInspectable, `${pathPrefix}.cs.${key} Slovakism sneženie check`).not.toContain(
             'snežen',
           );
-          expect(csInspectable, `${dictName}.cs.${key} Slovakism vianočný check`).not.toContain(
+          expect(csInspectable, `${pathPrefix}.cs.${key} Slovakism vianočný check`).not.toContain(
             'vianoč',
           );
         }
 
         // Guard destination taxonomy across SK/CS/EN: screen destination is "Profil"/"Profile", never "v Účte"/"v Účtu"/"in Account"
         for (const loc of locales) {
-          const locVal = (dict[loc] as Record<string, unknown>)[key];
+          const locVal = byLocale[loc];
           const locInspectable =
             typeof locVal === 'string'
               ? locVal
@@ -363,15 +389,24 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
           if (locInspectable !== null) {
             expect(
               locInspectable,
-              `${dictName}.${loc}.${key} must use Profil/Profile as screen destination`,
+              `${pathPrefix}.${loc}.${key} must use Profil/Profile as screen destination`,
             ).not.toMatch(/v Účte|v Účtu|v sekcii Účet|v sekci Účet|\bin Account\b/i);
             expect(
               locInspectable,
-              `${dictName}.${loc}.${key} must never expose internal engineering jargon (L1/L2/L3, PWA, Open Guest, account_pin, protectionMode)`,
+              `${pathPrefix}.${loc}.${key} must never expose internal engineering jargon (L1/L2/L3, PWA, Open Guest, account_pin, protectionMode)`,
             ).not.toMatch(/\bL[123]\b|\bPWA\b|Open Guest|account_pin|protectionMode|accountOwnerUid|confirmAccountTakeover/);
           }
         }
       }
+    };
+
+    for (const [dictName, dict] of dictionaries) {
+      inspectDictionaryRecords(
+        dictName,
+        dict.sk as Record<string, unknown>,
+        dict.cs as Record<string, unknown>,
+        dict.en as Record<string, unknown>,
+      );
     }
 
     // Enforce destination taxonomy, Czechism, and Onboarding v2 canonical glossary/legacy-drift guardrails across all i18n files
@@ -516,6 +551,28 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
     expect(ADMIN_FLAGS_STRINGS.en.snowFlagDesc).toMatch(
       snowDefaultOn ? /Default ON/i : /Default OFF/i,
     );
+  });
+
+  it('enforces feature-flag registry, backend, and URL-override parity', () => {
+    const registryKeys = Object.keys(FEATURE_FLAG_REGISTRY);
+    expect(registryKeys.length).toBeGreaterThan(0);
+    expect([...FEATURE_FLAG_NAMES]).toEqual(registryKeys);
+    expect([...ALLOWED_FEATURE_FLAG_KEYS].sort()).toEqual([...registryKeys].sort());
+    expect(DEFAULT_BACKEND_FEATURE_FLAGS).toEqual(DEFAULT_FEATURE_FLAGS);
+
+    const seenUrlKeys = new Set<string>();
+    for (const [key, def] of Object.entries(FEATURE_FLAG_REGISTRY)) {
+      expect(def.name, `FEATURE_FLAG_REGISTRY.${key}.name`).toBe(key);
+      expect(def.urlKey, `FEATURE_FLAG_REGISTRY.${key}.urlKey lowercase`).toMatch(
+        /^flag_[a-z0-9_]+$/,
+      );
+      expect(seenUrlKeys.has(def.urlKey), `duplicate urlKey ${def.urlKey}`).toBe(false);
+      seenUrlKeys.add(def.urlKey);
+      expect(
+        extractFeatureFlagUrlOverrides(`#/?${def.urlKey}=on`).overrides,
+        `${key} URL override extraction`,
+      ).toEqual(def.allowUrlOverride ? { [key]: true } : {});
+    }
   });
 
   it('verifies AGENTS.md, CLAUDE.md, CONTRIBUTING.md, and .agents/skills frontmatter & size budgets', () => {
