@@ -40,8 +40,16 @@ export function AdminConsoleView({
     }
   }, [activeTabOverride]);
 
+  const hasRemoteConfig = remoteConfig !== null;
   const liveGuestOn = remoteConfig?.flags.guestMode === true;
   const liveSnowOn = remoteConfig?.flags.christmasSnow === true;
+
+  function switchTabAndFocus(targetTab: AdminConsoleTab) {
+    setActiveTab(targetTab);
+    if (typeof document !== 'undefined') {
+      document.getElementById(`admin-tab-${targetTab}`)?.focus();
+    }
+  }
 
   return (
     <section data-testid="admin-console-view" className="w-full space-y-5">
@@ -54,20 +62,26 @@ export function AdminConsoleView({
           {s.consoleHeading}
         </h2>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge
-            variant={liveGuestOn ? 'primary' : 'neutral'}
-            icon={
-              liveGuestOn ? (
-                <CheckIcon className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <CloseIcon className="h-3.5 w-3.5 shrink-0" />
-              )
-            }
-            data-testid="admin-console-live-status-badge"
-          >
-            {liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}
-          </Badge>
-          {liveSnowOn && (
+          {!hasRemoteConfig ? (
+            <Badge variant="neutral" data-testid="admin-console-live-status-badge">
+              {s.liveNotLoadedBadge}
+            </Badge>
+          ) : (
+            <Badge
+              variant={liveGuestOn ? 'primary' : 'neutral'}
+              icon={
+                liveGuestOn ? (
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <CloseIcon className="h-3.5 w-3.5 shrink-0" />
+                )
+              }
+              data-testid="admin-console-live-status-badge"
+            >
+              {liveGuestOn ? s.liveGuestOnBadge : s.liveGuestOffBadge}
+            </Badge>
+          )}
+          {hasRemoteConfig && liveSnowOn && (
             <Badge
               variant="neutral"
               icon={<SnowflakeIcon className="h-3.5 w-3.5 shrink-0" />}
@@ -146,7 +160,10 @@ export function AdminConsoleView({
         aria-labelledby="admin-tab-flags"
         hidden={activeTab !== 'flags'}
       >
-        <AdminFeatureFlagsTab onDirtyChange={setFlagsDirty} />
+        <AdminFeatureFlagsTab
+          onDirtyChange={setFlagsDirty}
+          onSwitchToLinksTab={() => switchTabAndFocus('links')}
+        />
       </div>
 
       <div
@@ -155,7 +172,7 @@ export function AdminConsoleView({
         aria-labelledby="admin-tab-links"
         hidden={activeTab !== 'links'}
       >
-        <AdminShareLinksTab onSwitchToFlagsTab={() => setActiveTab('flags')} />
+        <AdminShareLinksTab onSwitchToFlagsTab={() => switchTabAndFocus('flags')} />
       </div>
     </section>
   );

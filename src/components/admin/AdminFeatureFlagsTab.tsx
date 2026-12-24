@@ -26,6 +26,7 @@ import {
   SpinnerIcon,
   SwitchRow,
 } from '../ui';
+import { ADMIN_FLAG_PRESENTATION } from './adminFlagPresentation';
 
 function areFlagsEqual(a: FeatureFlagValues, b: FeatureFlagValues): boolean {
   return FEATURE_FLAG_NAMES.every((name) => a[name] === b[name]);
@@ -41,9 +42,13 @@ function cloneFlags(flags: FeatureFlagValues): FeatureFlagValues {
 
 export interface AdminFeatureFlagsTabProps {
   onDirtyChange?: (dirty: boolean) => void;
+  onSwitchToLinksTab?: () => void;
 }
 
-export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProps) {
+export function AdminFeatureFlagsTab({
+  onDirtyChange,
+  onSwitchToLinksTab,
+}: AdminFeatureFlagsTabProps) {
   const { locale, t } = useI18n();
   const s = getAdminFlagsStrings(locale);
   const uxs = getUxLayerStrings(locale);
@@ -223,21 +228,16 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
     nextOn: boolean;
     singlePrompt: string;
   }> = [];
-  if (draftFlags.guestMode !== seededConfig.flags.guestMode) {
-    changedItems.push({
-      key: 'guestMode',
-      label: s.guestFlagTitle,
-      nextOn: draftFlags.guestMode,
-      singlePrompt: s.confirmGuestOnly(draftFlags.guestMode),
-    });
-  }
-  if (draftFlags.christmasSnow !== seededConfig.flags.christmasSnow) {
-    changedItems.push({
-      key: 'christmasSnow',
-      label: s.snowFlagTitle,
-      nextOn: draftFlags.christmasSnow,
-      singlePrompt: s.confirmSnowOnly(draftFlags.christmasSnow),
-    });
+  for (const name of FEATURE_FLAG_NAMES) {
+    if (draftFlags[name] !== seededConfig.flags[name]) {
+      const pres = ADMIN_FLAG_PRESENTATION[name];
+      changedItems.push({
+        key: name,
+        label: s[pres.flagsTitleKey],
+        nextOn: draftFlags[name],
+        singlePrompt: s[pres.confirmKey](draftFlags[name]),
+      });
+    }
   }
   if (draftAllowUrlOverrides !== seededConfig.allowUrlOverrides) {
     changedItems.push({
@@ -360,74 +360,46 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
       )}
 
       <div className="space-y-3">
-        <SwitchRow
-          testId="admin-flag-guest-mode-switch"
-          checked={draftFlags.guestMode}
-          disabled={switchesDisabled}
-          onChange={(next) => {
-            setDraftFlags((prev) => ({ ...prev, guestMode: next }));
-            setConfirmOpen(false);
-            setSavedRevisionNotice(null);
-            setSaveError(null);
-          }}
-          label={
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              <span>{s.guestFlagTitle}</span>
-              <Badge
-                variant={draftFlags.guestMode ? 'primary' : 'neutral'}
-                icon={
-                  draftFlags.guestMode ? (
-                    <CheckIcon className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <CloseIcon className="h-3 w-3 shrink-0" />
-                  )
-                }
-                data-testid="admin-flag-guest-mode-badge"
-              >
-                {draftFlags.guestMode ? s.badgeOn : s.badgeOff}
-              </Badge>
-            </span>
-          }
-          description={s.guestFlagDesc}
-        />
-
-        <SwitchRow
-          testId="admin-flag-christmas-snow-switch"
-          checked={draftFlags.christmasSnow}
-          disabled={switchesDisabled}
-          onChange={(next) => {
-            setDraftFlags((prev) => ({ ...prev, christmasSnow: next }));
-            setConfirmOpen(false);
-            setSavedRevisionNotice(null);
-            setSaveError(null);
-          }}
-          label={
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              <SnowflakeIcon className="h-4 w-4 shrink-0 text-[var(--rm-muted)]" />
-              <span>{s.snowFlagTitle}</span>
-              <Badge
-                variant={draftFlags.christmasSnow ? 'primary' : 'neutral'}
-                icon={
-                  draftFlags.christmasSnow ? (
-                    <CheckIcon className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <CloseIcon className="h-3 w-3 shrink-0" />
-                  )
-                }
-                data-testid="admin-flag-christmas-snow-badge"
-              >
-                {draftFlags.christmasSnow ? s.badgeOn : s.badgeOff}
-              </Badge>
-            </span>
-          }
-          description={
-            <>
-              {s.snowFlagDesc} {s.snowPreviewNotePrefix}{' '}
-              <code className="whitespace-nowrap font-mono">#/?flag_snow=on</code>{' '}
-              {s.snowPreviewNoteSuffix}
-            </>
-          }
-        />
+        {FEATURE_FLAG_NAMES.map((name) => {
+          const pres = ADMIN_FLAG_PRESENTATION[name];
+          const checked = draftFlags[name];
+          return (
+            <SwitchRow
+              key={name}
+              testId={pres.switchTestId}
+              checked={checked}
+              disabled={switchesDisabled}
+              onChange={(next) => {
+                setDraftFlags((prev) => ({ ...prev, [name]: next }));
+                setConfirmOpen(false);
+                setSavedRevisionNotice(null);
+                setSaveError(null);
+              }}
+              label={
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  {pres.iconKind === 'snowflake' && (
+                    <SnowflakeIcon className="h-4 w-4 shrink-0 text-[var(--rm-muted)]" />
+                  )}
+                  <span>{s[pres.flagsTitleKey]}</span>
+                  <Badge
+                    variant={checked ? 'primary' : 'neutral'}
+                    icon={
+                      checked ? (
+                        <CheckIcon className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <CloseIcon className="h-3 w-3 shrink-0" />
+                      )
+                    }
+                    data-testid={pres.badgeTestId}
+                  >
+                    {checked ? s.badgeOn : s.badgeOff}
+                  </Badge>
+                </span>
+              }
+              description={s[pres.flagsDescKey]}
+            />
+          );
+        })}
 
         <SwitchRow
           testId="admin-flag-allow-url-switch"
@@ -459,6 +431,19 @@ export function AdminFeatureFlagsTab({ onDirtyChange }: AdminFeatureFlagsTabProp
           }
           description={s.allowUrlDesc}
         />
+
+        {onSwitchToLinksTab && (
+          <div className="pt-0.5">
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="admin-flags-open-links-btn"
+              onClick={onSwitchToLinksTab}
+            >
+              {s.createInLinksBtn}
+            </Button>
+          </div>
+        )}
       </div>
 
       {!isOnline && (

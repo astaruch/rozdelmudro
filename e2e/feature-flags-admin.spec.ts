@@ -113,42 +113,52 @@ test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (S
       'false',
     );
 
-    // 4. Switch to Links tab -> verify Site link & Trip Invite variant generator
+    // 4. Switch to Links tab -> verify all-Global default (#/) & multi-flag Site + Invite generator at 344x882
     await page.getByTestId('admin-tab-links').click();
     await expect(page.getByTestId('admin-share-links-panel')).toBeVisible();
-    await expect(page.getByTestId('admin-links-generated-url')).toHaveText(/#\/\?flag_guest=on$/);
-    await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Site Tab (344x882 Light)');
-    await assertWcagAA(page, 'Admin Share Links Site Tab (344x882 Light)');
+    await expect(page.getByTestId('admin-links-generated-url')).toHaveText(/#\/$/);
+    await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Site Tab Default (344x882 Light)');
+    await assertWcagAA(page, 'Admin Share Links Site Tab Default (344x882 Light)');
+
+    await page.getByTestId('admin-links-flag-guestMode-on').click();
+    await page.getByTestId('admin-links-flag-christmasSnow-on').click();
+    await expect(page.getByTestId('admin-links-generated-url')).toHaveText(
+      /#\/\?flag_guest=on&flag_snow=on$/,
+    );
+    await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Multi-Flag Site Tab (344x882 Light)');
+    await assertWcagAA(page, 'Admin Share Links Multi-Flag Site Tab (344x882 Light)');
 
     await page.getByTestId('admin-links-kind-invite').click();
     await page.getByTestId('admin-links-invite-input').fill(inviteUrl);
-    await page.getByTestId('admin-links-variant-on').click();
-    const generatedGuestInviteUrl =
+    const generatedMultiFlagInviteUrl =
       (await page.getByTestId('admin-links-generated-url').textContent())?.trim() ?? '';
-    expect(generatedGuestInviteUrl).toContain('#/t/');
-    expect(generatedGuestInviteUrl).toContain('&flag_guest=on');
+    expect(generatedMultiFlagInviteUrl).toContain('#/t/');
+    expect(generatedMultiFlagInviteUrl).toContain('&flag_guest=on&flag_snow=on');
     await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Invite Tab (344x882 Light)');
 
-    // 5. Open generated &flag_guest=on invite URL in a fresh visitor state (global flag is OFF, link wins!)
+    // 5. Open generated &flag_guest=on&flag_snow=on invite URL in a fresh visitor state (global flags are OFF, link wins!)
     await page.evaluate(() => {
       window.localStorage.setItem('rm_device_uid', 'uid_e2e_ff_fresh_visitor');
       window.sessionStorage.clear();
     });
-    await page.goto(generatedGuestInviteUrl);
+    await page.goto(generatedMultiFlagInviteUrl);
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
     expect(page.url()).not.toContain('?k=');
     expect(page.url()).not.toContain('flag_guest');
+    expect(page.url()).not.toContain('flag_snow');
     await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
+    await expect(page.getByTestId('christmas-snow-layer')).toBeVisible();
 
-    // Reloading the page preserves the session-scoped &flag_guest=on override without ?k= or flag_guest in URL
+    // Reloading the page preserves both session-scoped overrides without ?k= or flag_* in URL
     await page.reload();
     await expect(page.getByTestId('invite-step1-card')).toBeVisible();
     await expect(page.getByTestId('invite-continue-as-guest-btn')).toBeVisible();
+    await expect(page.getByTestId('christmas-snow-layer')).toBeVisible();
     await assertNoOverflowAndTouchTargets(
       page,
-      'Fresh Visitor Invite Step 1 via &flag_guest=on (344x882)',
+      'Fresh Visitor Invite Step 1 via &flag_guest=on&flag_snow=on (344x882)',
     );
-    await assertWcagAA(page, 'Fresh Visitor Invite Step 1 via &flag_guest=on (344x882)');
+    await assertWcagAA(page, 'Fresh Visitor Invite Step 1 via &flag_guest=on&flag_snow=on (344x882)');
   });
 
   test('enforces D10 Scope-Aware Option 2 unsaved-draft guard (dirty Admin Flags warns; hidden ExpenseFormView triggers zero false prompt)', async ({

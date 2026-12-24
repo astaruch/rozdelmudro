@@ -14,6 +14,7 @@ import {
   ALLOWED_FEATURE_FLAG_KEYS,
   DEFAULT_BACKEND_FEATURE_FLAGS,
 } from '../../functions/src/featureFlags';
+import { ADMIN_FLAG_PRESENTATION } from '../components/admin/adminFlagPresentation';
 import type { Locale } from '../domain/types';
 import {
   DEFAULT_FEATURE_FLAGS,
@@ -529,36 +530,29 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       }
     }
 
-    // Admin Flags guestMode & christmasSnow descriptions must stay in sync with FEATURE_FLAG_REGISTRY defaults
-    const guestDefaultOn = FEATURE_FLAG_REGISTRY.guestMode.defaultValue === true;
-    expect(ADMIN_FLAGS_STRINGS.sk.guestFlagDesc).toMatch(
-      guestDefaultOn ? /Predvolene zapnuté/i : /Predvolene vypnuté/i,
-    );
-    expect(ADMIN_FLAGS_STRINGS.cs.guestFlagDesc).toMatch(
-      guestDefaultOn ? /Výchozí zapnuto/i : /Výchozí vypnuto/i,
-    );
-    expect(ADMIN_FLAGS_STRINGS.en.guestFlagDesc).toMatch(
-      guestDefaultOn ? /Default ON/i : /Default OFF/i,
-    );
-
-    const snowDefaultOn = FEATURE_FLAG_REGISTRY.christmasSnow.defaultValue === true;
-    expect(ADMIN_FLAGS_STRINGS.sk.snowFlagDesc).toMatch(
-      snowDefaultOn ? /Predvolene zapnuté/i : /Predvolene vypnuté/i,
-    );
-    expect(ADMIN_FLAGS_STRINGS.cs.snowFlagDesc).toMatch(
-      snowDefaultOn ? /Výchozí zapnuto/i : /Výchozí vypnuto/i,
-    );
-    expect(ADMIN_FLAGS_STRINGS.en.snowFlagDesc).toMatch(
-      snowDefaultOn ? /Default ON/i : /Default OFF/i,
-    );
+    // Every registered feature flag must have complete SK/CS/EN presentation metadata
+    for (const name of FEATURE_FLAG_NAMES) {
+      const pres = ADMIN_FLAG_PRESENTATION[name];
+      expect(pres, `ADMIN_FLAG_PRESENTATION.${name}`).toBeDefined();
+      for (const loc of locales) {
+        const dict = ADMIN_FLAGS_STRINGS[loc];
+        expect(dict[pres.shortTitleKey].trim().length, `${loc}.${pres.shortTitleKey}`).toBeGreaterThan(0);
+        expect(dict[pres.flagsTitleKey].trim().length, `${loc}.${pres.flagsTitleKey}`).toBeGreaterThan(0);
+        expect(dict[pres.flagsDescKey].trim().length, `${loc}.${pres.flagsDescKey}`).toBeGreaterThan(0);
+        expect(dict[pres.linkCaveatKey].trim().length, `${loc}.${pres.linkCaveatKey}`).toBeGreaterThan(0);
+        expect(dict[pres.confirmKey](true).trim().length, `${loc}.${pres.confirmKey}(true)`).toBeGreaterThan(5);
+        expect(dict[pres.confirmKey](false).trim().length, `${loc}.${pres.confirmKey}(false)`).toBeGreaterThan(5);
+      }
+    }
   });
 
-  it('enforces feature-flag registry, backend, and URL-override parity', () => {
+  it('enforces feature-flag registry, backend, URL-override, and Admin UI wiring parity', () => {
     const registryKeys = Object.keys(FEATURE_FLAG_REGISTRY);
     expect(registryKeys.length).toBeGreaterThan(0);
     expect([...FEATURE_FLAG_NAMES]).toEqual(registryKeys);
     expect([...ALLOWED_FEATURE_FLAG_KEYS].sort()).toEqual([...registryKeys].sort());
     expect(DEFAULT_BACKEND_FEATURE_FLAGS).toEqual(DEFAULT_FEATURE_FLAGS);
+    expect(Object.keys(ADMIN_FLAG_PRESENTATION).sort()).toEqual([...registryKeys].sort());
 
     const seenUrlKeys = new Set<string>();
     for (const [key, def] of Object.entries(FEATURE_FLAG_REGISTRY)) {
@@ -573,6 +567,28 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
         `${key} URL override extraction`,
       ).toEqual(def.allowUrlOverride ? { [key]: true } : {});
     }
+
+    // AdminShareLinksTab and AdminFeatureFlagsTab must stay registry-driven (zero hardcoded per-flag keys)
+    const linksTabSource = readFileSync(
+      resolve(ROOT_DIR, 'src/components/admin/AdminShareLinksTab.tsx'),
+      'utf8',
+    );
+    expect(linksTabSource).toContain('FEATURE_FLAG_NAMES');
+    expect(linksTabSource).toContain('FEATURE_FLAG_REGISTRY');
+    expect(linksTabSource).toContain('allowUrlOverride');
+    for (const [key, def] of Object.entries(FEATURE_FLAG_REGISTRY)) {
+      expect(linksTabSource, `AdminShareLinksTab must not hardcode ${key}`).not.toContain(key);
+      expect(linksTabSource, `AdminShareLinksTab must not hardcode ${def.urlKey}`).not.toContain(
+        def.urlKey,
+      );
+    }
+
+    const flagsTabSource = readFileSync(
+      resolve(ROOT_DIR, 'src/components/admin/AdminFeatureFlagsTab.tsx'),
+      'utf8',
+    );
+    expect(flagsTabSource).toContain('FEATURE_FLAG_NAMES');
+    expect(flagsTabSource).toContain('ADMIN_FLAG_PRESENTATION');
   });
 
   it('verifies AGENTS.md, CLAUDE.md, CONTRIBUTING.md, and .agents/skills frontmatter & size budgets', () => {
