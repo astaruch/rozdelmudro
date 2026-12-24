@@ -231,10 +231,9 @@
 16. **Visual Screenshot Harness & Flow-Scoped Review Workbench (`ui_screenshot_testing`):**
     - *What landed:* Zero-new-dep Playwright visual regression & human review suite (`playwright.visual.config.ts`, `e2e-visual/determinism.ts`, `e2e-visual/driver.ts`, `e2e-visual/types.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`) with deterministic clock/PRNG/FX stubs, Base-vs-Head 0-pixel diffing (zero PNGs committed to Git), `7` single-source-of-truth Flow Maps covering `47` iPhone 15 (`393×852` + `393×2400` tall modals) Light-mode scenarios (`Flows 2–8`: Invite, Expenses Feed, Expense Form, Balances/Payments, Stats, Trip/Group, Sync/Conflicts), and the self-contained zero-CDN Option A Flow-Scoped Review Workbench (inline SVG Flow Maps with collision-free edge labels, `Grid | Focus` spotlight, progressive triage, Markdown/JSON feedback export). Verified `47 / 47` `visual:self-test` (`0 px` diff, `0` `axe`/overflow) and `623 / 623` Vitest tests; zero `src/` edits (`package.json` stays `1.2.0`).
     - *Explicitly deferred follow-ups & milestones (agreed right after this branch):*
-      1. **Test & Visual Coverage Instrumentation (immediately after this branch):**
-         - Install `@vitest/coverage-v8` (`npm run test:coverage`) to collect per-file/per-folder unit & component coverage data ahead of architecture refactoring.
-         - Add **Component Inventory Coverage** inside the visual workbench (0 new deps: scan `src/components/**/*.tsx` excluding `ui/` primitives and display covered vs. uncovered components).
-         - Add **Playwright V8 JSX Branch Coverage** (`visual:coverage` via `page.coverage.startJSCoverage()` + sourcemap mapping via `v8-to-istanbul` or `monocart-coverage-reports`) to quantify `%` of `src/components/` lines and conditional JSX branches rendered across visual captures.
+      1. **Test & Visual Coverage Instrumentation:**
+         - ~~Install `@vitest/coverage-v8` (`npm run test:coverage`) to collect per-file/per-folder unit & component coverage data ahead of architecture refactoring.~~ *(Landed in `feat/vitest-coverage`, baseline recorded in item #17 below.)*
+         - **Next — PR 2 (`feat/visual-coverage`):** unified `visual:coverage` mode combining a React Fiber visible-DOM inventory (`primaryIn`, `visibleIn`, `executed`) with Playwright V8 JS coverage (`--sourcemap --minify false` into `dist-visual-coverage/`, `ast-v8-to-istanbul`, output to `coverage-visual/`) and the Workbench Coverage panel.
       2. **PR 3 — Remaining Visual Flows & Hardening:**
          - Flows 1 (Welcome Landing, Home Dashboard, Create Trip, Paste Invite, Approval Gate), 9 (Account Settings), 10 (Platform Admin Console & Feature Flags), and 11 (Global Banners, PWA Install/Guide & Notification Inbox).
          - Vitest contract test pinning `window.__RM_LOCAL_SYNC_BRIDGE__`.
@@ -244,6 +243,23 @@
       4. **Separate `fix/` PRs for UX Bugs Surfaced by the Visual Gallery:**
          - `ExpensesView.tsx` search (`X12`): stop matching `expenseDate` (which made `"2"` match all 18 `2026-*` demo expenses); match `description` only (or `description` + optional formatted amount) and add `NFD` accent-insensitive matching (`"vecera"` → `"Večera"`).
          - `ParticipantsSplitSection.tsx` (`F02`): add active highlight / `aria-pressed` state to `Vybrať všetkých` (`participants-select-all`).
+17. **Pre-Refactor Vitest v8 Coverage Baseline (`feat/vitest-coverage`, `ccf42ed` / `v1.2.2`):**
+    - *Tooling:* Exact `@vitest/coverage-v8@5.1.2` (`+8` packages, `0` shipped lockfile changes, `0` vulnerabilities), explicit `exclude` list (keeping `src/sw.ts`, `src/sync/types.ts`, `src/storage/index.ts`, `src/i18n/**`, and pure `functions/src/**` included while excluding `firestoreRuleEvaluator.ts`, `TripSettingsPanel.tsx`, `src/main.tsx`, and 3 server-only `firebase-admin` wrappers `functions/src/{index,runtime,policyCallable}.ts`), `--maxWorkers=2` on `test:coverage`, `scripts/summarize-coverage.mjs`, `.gitleaks.toml` `^coverage/` allowlist, and `.semgrepignore` visual artifact entries.
+    - *Note:* `src/sync/firebaseRepository.ts` and `functions/src/{index,runtime,policyCallable}.ts` are primarily integration-tested under `npm run test:emulator` (`vitest.emulator.config.ts`). Compare future refactor progress by directory totals and **uncovered branch counts** (not per-file `%`, which shifts when monoliths split).
+
+    | Area | Files | Lines | Functions | Branches | Uncovered Branches |
+    | :--- | ---: | ---: | ---: | ---: | ---: |
+    | `src/domain` | 19 | 89.5% (1236/1381) | 96.3% (131/136) | 82.6% (1063/1287) | 224 |
+    | `src/sync` | 10 | 75.6% (6016/7957) | 77.3% (854/1105) | 67.7% (4840/7151) | 2311 |
+    | `src/storage` | 4 | 83.2% (714/858) | 81.0% (124/153) | 74.1% (480/648) | 168 |
+    | `src/components` | 45 | 84.4% (3998/4736) | 86.1% (859/998) | 80.3% (4457/5551) | 1094 |
+    | `src/components/ui` | 13 | 94.3% (330/350) | 97.4% (74/76) | 85.9% (421/490) | 69 |
+    | `src/App.tsx` | 1 | 81.3% (713/877) | 79.6% (113/142) | 80.6% (618/767) | 149 |
+    | `src/app-infra` | 13 | 88.2% (953/1080) | 86.1% (180/209) | 77.7% (747/961) | 214 |
+    | `functions/src` | 5 | 86.0% (1809/2103) | 87.4% (236/270) | 74.8% (1584/2119) | 535 |
+    | `src/i18n` | 12 | 55.3% (402/727) | 49.1% (240/489) | 44.9% (275/613) | 338 |
+    | `Total (excl. i18n)` | 110 | 81.5% (15769/19342) | 83.2% (2571/3089) | 74.9% (14210/18974) | 4764 |
+    | `Total (all)` | 122 | 80.6% (16171/20069) | 78.6% (2811/3578) | 74.0% (14485/19587) | 5102 |
 
 ---
 
