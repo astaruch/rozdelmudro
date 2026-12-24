@@ -615,4 +615,47 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     expect(screen.getByTestId('trip-group-view')).toBeInTheDocument();
     expect(screen.getByTestId('settings-invite-url')).toBeInTheDocument();
   });
+
+  it('Row 8 immediate retry click right after DOM commit (before passive effects flush) still focuses W2 entry heading', async () => {
+    let tripsSource: 'cache' | 'server' = 'cache';
+    const repo = createFirebaseMockRepo({
+      getAccountStatus: async () => ({
+        uid: 'uid_signed_immediate_retry',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Adam',
+        email: 'adam@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: tripsSource }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+    });
+
+    const { container } = renderAppWithRepo(repo, 'sk');
+
+    // Click Retry in the MutationObserver microtask right after DegradedHomeView commits
+    // to the DOM, before React's scheduled passive useEffect flush can run.
+    let clickedImmediately = false;
+    const observer = new MutationObserver(() => {
+      if (clickedImmediately) return;
+      const retryBtn = container.querySelector('[data-testid="degraded-retry-boot-btn"]');
+      if (retryBtn) {
+        clickedImmediately = true;
+        observer.disconnect();
+        tripsSource = 'server';
+        fireEvent.click(retryBtn);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      const signedEmptyView = await screen.findByTestId('signed-empty-view');
+      expect(clickedImmediately).toBe(true);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(signedEmptyView.querySelector('h2'));
+      });
+    } finally {
+      observer.disconnect();
+    }
+  });
 });

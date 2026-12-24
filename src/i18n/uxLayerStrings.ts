@@ -336,8 +336,12 @@ export interface UxLayerDictionary {
   manualSyncBtnLabel: string;
   manualSyncBtnAriaLabel: string;
   statusOnlineCompact: (hhmm: string) => string;
+  statusLastSyncedAt: (hhmm: string) => string;
+  statusNotSyncedYet: string;
+  statusOfflineUnsynced: string;
   manualSyncUpdatedAt: (hhmm: string) => string;
   manualSyncJustUpdated: string;
+  manualSyncFailed: string;
   passiveSyncUpdatedCue: string;
 
   homeReturningUserHint: string;
@@ -429,6 +433,9 @@ export interface UxLayerDictionary {
   tripHydrationRetryingBtn: string;
   tripHydrationDiagnosticsSummary: string;
   tripHydrationErrorCodeLabel: string;
+  diagnosticsEmptyLabel: string;
+  copyDiagnosticsBtn: string;
+  diagnosticsCopiedNotice: string;
   profileNoSessionHint: string;
   defaultProfileSaveErrorFallback: string;
 
@@ -874,8 +881,12 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnoviť',
   manualSyncBtnAriaLabel: 'Obnoviť · skontrolovať nové zmeny',
   statusOnlineCompact: (hhmm) => `Synchronizované · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Posledná synchronizácia ${hhmm}`,
+  statusNotSyncedYet: 'Zatiaľ nesynchronizované',
+  statusOfflineUnsynced: 'Ste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizované · ${hhmm}`,
   manualSyncJustUpdated: 'Práve aktualizované',
+  manualSyncFailed: 'Nepodarilo sa aktualizovať',
   passiveSyncUpdatedCue: 'Výlet bol aktualizovaný',
 
   homeReturningUserHint: 'Máte už výlety na inom zariadení?',
@@ -1001,6 +1012,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítavam…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatiaľ bez zaznamenaných krokov',
+  copyDiagnosticsBtn: 'Kopírovať podrobnosti',
+  diagnosticsCopiedNotice: 'Skopírované',
   profileNoSessionHint:
     'Predvolené meno a nastavenia si môžete uložiť, keď vytvoríte výlet, pripojíte sa k výletu alebo sa prihlásite.',
   defaultProfileSaveErrorFallback: 'Predvolené meno sa nepodarilo uložiť.',
@@ -1457,8 +1471,12 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Obnovit',
   manualSyncBtnAriaLabel: 'Obnovit · zkontrolovat nové změny',
   statusOnlineCompact: (hhmm) => `Synchronizováno · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Poslední synchronizace ${hhmm}`,
+  statusNotSyncedYet: 'Zatím nesynchronizováno',
+  statusOfflineUnsynced: 'Jste offline',
   manualSyncUpdatedAt: (hhmm) => `Aktualizováno · ${hhmm}`,
   manualSyncJustUpdated: 'Právě aktualizováno',
+  manualSyncFailed: 'Nepodařilo se aktualizovat',
   passiveSyncUpdatedCue: 'Výlet byl aktualizován',
 
   homeReturningUserHint: 'Máte již výlety na jiném zařízení?',
@@ -1584,6 +1602,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Načítám…',
   tripHydrationDiagnosticsSummary: 'Technické podrobnosti',
   tripHydrationErrorCodeLabel: 'Kód chyby:',
+  diagnosticsEmptyLabel: 'Zatím bez zaznamenaných kroků',
+  copyDiagnosticsBtn: 'Kopírovat podrobnosti',
+  diagnosticsCopiedNotice: 'Zkopírováno',
   profileNoSessionHint:
     'Výchozí jméno a nastavení si můžete uložit, až vytvoříte výlet, připojíte se k výletu nebo se přihlásíte.',
   defaultProfileSaveErrorFallback: 'Výchozí jméno se nepodařilo uložit.',
@@ -2025,8 +2046,12 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   manualSyncBtnLabel: 'Refresh',
   manualSyncBtnAriaLabel: 'Refresh · check for updates',
   statusOnlineCompact: (hhmm) => `Synced · ${hhmm}`,
+  statusLastSyncedAt: (hhmm) => `Last synced ${hhmm}`,
+  statusNotSyncedYet: 'Not synced yet',
+  statusOfflineUnsynced: 'Offline',
   manualSyncUpdatedAt: (hhmm) => `Updated · ${hhmm}`,
   manualSyncJustUpdated: 'Just updated',
+  manualSyncFailed: 'Could not refresh',
   passiveSyncUpdatedCue: 'Trip updated',
 
   homeReturningUserHint: 'Already have trips on another device?',
@@ -2141,6 +2166,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   tripHydrationRetryingBtn: 'Loading…',
   tripHydrationDiagnosticsSummary: 'Technical details',
   tripHydrationErrorCodeLabel: 'Error code:',
+  diagnosticsEmptyLabel: 'No steps recorded yet',
+  copyDiagnosticsBtn: 'Copy details',
+  diagnosticsCopiedNotice: 'Copied',
   profileNoSessionHint:
     'You can save your default name and settings once you create or join a trip, or log in.',
   defaultProfileSaveErrorFallback: 'Could not save default display name.',

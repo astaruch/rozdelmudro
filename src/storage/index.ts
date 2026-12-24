@@ -29,24 +29,31 @@ export {
 
 export {
   applyOutboxOverlay,
+  areExpenseContentsEqual,
+  claimOutboxMutationForSync,
   clearAllOutboxMutations,
   closeAndDeleteOutboxDb,
+  completeCommittedOutboxMutation,
   enqueueOutboxMutation,
   getAllOutboxMutations,
   getOutboxMutation,
   getOutboxMutationsForTrip,
   isOutboxSyncingRaceError,
   markOutboxConflict,
+  markOutboxConflictIfAttemptMatches,
   markOutboxSyncing,
   OUTBOX_DB_NAME,
   reassignOutboxMutationAuthorForTrips,
   recoverStaleSyncingMutations,
   removeOutboxMutation,
+  removeOutboxMutationIfAttemptMatches,
   requeueOutboxMutationAfterError,
+  requeueOutboxMutationIfAttemptMatches,
   resolveOutboxConflict,
   STALE_OUTBOX_SYNCING_MS,
   type ConflictResolutionChoice,
   type EnqueueOutboxMutationInput,
+  type EnqueueOutboxMutationOptions,
 } from './outbox';
 
 export {

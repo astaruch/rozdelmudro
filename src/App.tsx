@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import {
   AccountSettingsView,
   type AccountAuthOrigin,
@@ -186,6 +194,7 @@ function AppShellContent() {
     activeTripId,
     activeWorkspace,
     tripHydration,
+    isTripsDegradedOrCached,
     workspaceError,
     retryTripHydration,
     retryBoot,
@@ -974,7 +983,7 @@ function AppShellContent() {
     guestModeEnabled: featureFlags.guestMode || isGuestHomeLatched,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (authTransition) return;
     if (
       activeScreenKind === 'landing' ||
@@ -987,7 +996,7 @@ function AppShellContent() {
     }
   }, [activeScreenKind, authTransition]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldFocusEntryHeadingRef.current) return;
     if (
       activeScreenKind === 'landing' ||
@@ -1533,6 +1542,7 @@ function AppShellContent() {
   const isTunneledChrome =
     activeScreenKind === 'landing' ||
     activeScreenKind === 'booting' ||
+    activeScreenKind === 'degraded' ||
     (activeScreenKind === 'invite' && !isInviteErrorOrHydrateFailed);
   const showSyncStatusBar =
     !isTunneledChrome || !isOnline || totalConflicts.length > 0 || totalQueuedCount > 0;
@@ -1670,6 +1680,14 @@ function AppShellContent() {
           conflictsCount={isTunneledChrome ? totalConflicts.length : conflicts.length}
           isOnline={isOnline}
           isSyncing={isSyncing}
+          isDegraded={
+            bootPhase === 'degraded' ||
+            isTripsDegradedOrCached ||
+            Boolean(activeWorkspace?.fromCache) ||
+            tripHydration === 'failed' ||
+            pendingInvite?.phase === 'hydrate-failed' ||
+            Boolean(pendingInvite?.accountResolveError || pendingInvite?.previewRefreshError)
+          }
           queuedCount={isTunneledChrome ? totalQueuedCount : queuedCount}
           lastSyncLabel={lastSyncLabel}
           manualSyncFeedback={manualSyncFeedback}

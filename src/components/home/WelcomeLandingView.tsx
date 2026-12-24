@@ -17,6 +17,7 @@ import {
   isStandaloneDisplayMode,
   usePwaInstallState,
 } from '../PwaInstallBanner';
+import { SyncDiagnosticsDisclosure } from '../shared/SyncDiagnosticsDisclosure';
 import {
   AlertTriangleIcon,
   Badge,
@@ -789,6 +790,11 @@ export function DegradedHomeView({
             </Button>
           )}
         </div>
+        <SyncDiagnosticsDisclosure
+          detailsTestId="degraded-home-diagnostic-details"
+          stagesTestId="degraded-home-stage-diagnostics"
+          copyBtnTestId="copy-degraded-diagnostics-btn"
+        />
       </Card>
 
       <DemoTripEntryCard onOpenDemoTrip={onOpenDemoTrip} />

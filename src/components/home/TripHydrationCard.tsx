@@ -4,6 +4,7 @@ import { resolveBrandName } from '../../i18n/brandName';
 import { useI18n } from '../../i18n/I18nContext';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
 import { getSyncErrorDiagnosticCode, isTerminalAccessError } from '../../sync/types';
+import { SyncDiagnosticsDisclosure } from '../shared/SyncDiagnosticsDisclosure';
 import { Button, Callout, Card, SpinnerIcon } from '../ui';
 
 export interface TripHydrationCardProps {
@@ -101,17 +102,12 @@ export function TripHydrationCard({
                 {t.inviteBackHome}
               </Button>
             </div>
-            <details
-              data-testid="trip-hydrate-diagnostic-details"
-              className="border-t border-[var(--rm-border)] pt-2 text-xs text-[var(--rm-muted)]"
-            >
-              <summary className="cursor-pointer min-h-[44px] py-2 inline-flex items-center font-medium text-[var(--rm-text)]">
-                {uxs.tripHydrationDiagnosticsSummary}
-              </summary>
-              <p className="pt-1 font-mono break-all">
-                {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
-              </p>
-            </details>
+            <SyncDiagnosticsDisclosure
+              diagnosticCode={diagnosticCode}
+              detailsTestId="trip-hydrate-diagnostic-details"
+              stagesTestId="trip-hydrate-stage-diagnostics"
+              copyBtnTestId="copy-trip-hydrate-diagnostics-btn"
+            />
           </>
         )}
       </Card>

@@ -25,6 +25,10 @@ const firebaseMocks = vi.hoisted(() => {
     getApps: vi.fn(() => []),
     deleteApp: vi.fn(async () => undefined),
     getAuth: vi.fn(() => authMock),
+    initializeAuth: vi.fn(() => authMock),
+    indexedDBLocalPersistence: { type: 'LOCAL_IDB' },
+    browserLocalPersistence: { type: 'LOCAL' },
+    browserSessionPersistence: { type: 'SESSION' },
     onAuthStateChanged: vi.fn(() => vi.fn()),
     signInAnonymously: vi.fn(),
     signInWithEmailAndPassword: vi.fn(),
@@ -36,6 +40,8 @@ const firebaseMocks = vi.hoisted(() => {
     }),
     getFirestore: vi.fn(() => dbMock),
     initializeFirestore: vi.fn(() => dbMock),
+    disableNetwork: vi.fn(async () => undefined),
+    enableNetwork: vi.fn(async () => undefined),
     terminate: vi.fn(async () => undefined),
     doc: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
     collection: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
@@ -69,10 +75,14 @@ vi.mock('firebase/app-check', () => ({
 }));
 
 vi.mock('firebase/auth', () => ({
+  browserLocalPersistence: firebaseMocks.browserLocalPersistence,
+  browserSessionPersistence: firebaseMocks.browserSessionPersistence,
   connectAuthEmulator: vi.fn(),
   createUserWithEmailAndPassword: firebaseMocks.createUserWithEmailAndPassword,
   EmailAuthProvider: firebaseMocks.EmailAuthProvider,
   getAuth: firebaseMocks.getAuth,
+  indexedDBLocalPersistence: firebaseMocks.indexedDBLocalPersistence,
+  initializeAuth: firebaseMocks.initializeAuth,
   linkWithCredential: firebaseMocks.linkWithCredential,
   onAuthStateChanged: firebaseMocks.onAuthStateChanged,
   reload: vi.fn(async () => undefined),
@@ -87,8 +97,10 @@ vi.mock('firebase/firestore', () => ({
   collection: firebaseMocks.collection,
   connectFirestoreEmulator: vi.fn(),
   deleteDoc: vi.fn(async () => undefined),
+  disableNetwork: firebaseMocks.disableNetwork,
   doc: firebaseMocks.doc,
   documentId: vi.fn(),
+  enableNetwork: firebaseMocks.enableNetwork,
   getDoc: firebaseMocks.getDoc,
   getDocFromServer: firebaseMocks.getDocFromServer,
   getDocs: firebaseMocks.getDocs,
@@ -861,5 +873,145 @@ describe('firebaseRepository auth resilience', () => {
         nextSavedPayments: legacyIban,
       }),
     ).toEqual(legacyIban);
+  });
+
+  it('initializes Auth via initializeAuth without popupRedirectResolver and falls back to getAuth on duplicate init', async () => {
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ uid: 'uid_init_auth', displayName: 'Guest' }),
+    });
+
+    const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo.getAccountStatus();
+
+    expect(firebaseMocks.initializeAuth).toHaveBeenCalledTimes(1);
+    const [appArg, optionsArg] = firebaseMocks.initializeAuth.mock.calls[0] as unknown as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(appArg).toBe(firebaseMocks.appMock);
+    expect(optionsArg).toEqual({
+      persistence: [
+        firebaseMocks.indexedDBLocalPersistence,
+        firebaseMocks.browserLocalPersistence,
+        firebaseMocks.browserSessionPersistence,
+      ],
+    });
+    expect('popupRedirectResolver' in optionsArg).toBe(false);
+
+    // Wipe runtime to force re-init and verify duplicate-init error falls back to getAuth
+    await repo.wipeAndSignOut();
+    firebaseMocks.getApps.mockReturnValueOnce([]);
+    firebaseMocks.initializeAuth.mockImplementationOnce(() => {
+      throw new Error('auth/already-initialized');
+    });
+    firebaseMocks.authState.currentUser = {
+      uid: 'uid_init_auth_2',
+      isAnonymous: true,
+      providerData: [],
+      email: null,
+    };
+    const repo2 = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+    await repo2.getAccountStatus();
+    expect(firebaseMocks.getAuth).toHaveBeenCalled();
+  });
+
+  it('bounds getAccountStatus profile lookup timeout and resets stalled reads in recoverConnection', async () => {
+    vi.useFakeTimers();
+    try {
+      firebaseMocks.authState.currentUser = {
+        uid: 'uid_hung_profile',
+        isAnonymous: true,
+        providerData: [],
+        email: null,
+      };
+      firebaseMocks.getDoc.mockImplementationOnce(() => new Promise(() => undefined));
+
+      const repo = createFirebaseRepository(TEST_FIREBASE_CONFIG);
+      const statusPromise = repo.getAccountStatus();
+      await vi.advanceTimersByTimeAsync(3_600);
+      const status = await statusPromise;
+
+      expect(status.uid).toBe('uid_hung_profile');
+      expect(status.displayName).toBe('');
+
+      // recoverConnection resets network and resolves true on healthy disable/enable in order
+      const callOrder: string[] = [];
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('disable');
+      });
+      firebaseMocks.enableNetwork.mockImplementationOnce(async () => {
+        callOrder.push('enable');
+      });
+      const recovered = await repo.recoverConnection?.();
+      expect(recovered).toBe(true);
+      expect(callOrder).toEqual(['disable', 'enable']);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection still calls enableNetwork when disableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockRejectedValueOnce(new Error('disable failed'));
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // recoverConnection issues best-effort enableNetwork if enableNetwork rejects
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockRejectedValueOnce(new Error('enable failed'));
+      expect(await repo.recoverConnection?.()).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(2);
+
+      // concurrent recoverConnection calls coalesce to one reset
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      let releaseDisable!: () => void;
+      firebaseMocks.disableNetwork.mockImplementationOnce(
+        () =>
+          new Promise<undefined>((resolve) => {
+            releaseDisable = () => resolve(undefined);
+          }),
+      );
+      const c1 = repo.recoverConnection?.();
+      const c2 = repo.recoverConnection?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      releaseDisable();
+      expect(await Promise.all([c1, c2])).toEqual([true, true]);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(1);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+
+      // synchronous throw in disableNetwork never wedges inFlightRecoverPromise for later retries
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(() => {
+        throw new Error('sync disable throw');
+      });
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+      // Subsequent call starts fresh rather than reusing a stuck settled promise
+      expect(await repo.recoverConnection?.()).toBe(true);
+      expect(firebaseMocks.disableNetwork).toHaveBeenCalledTimes(2);
+
+      // recoverConnection returns false if disableNetwork itself hangs past 5s
+      firebaseMocks.disableNetwork.mockClear();
+      firebaseMocks.enableNetwork.mockClear();
+      firebaseMocks.disableNetwork.mockImplementationOnce(() => new Promise(() => undefined));
+      const hungRecoverPromise = repo.recoverConnection?.();
+      await vi.advanceTimersByTimeAsync(5_100);
+      expect(await hungRecoverPromise).toBe(false);
+      expect(firebaseMocks.enableNetwork).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -790,9 +790,10 @@ describe('Branch 3 Commit 1 — Frozen Expense Anchor & Centralized Own-Commit T
       await ctxApi!.softDeleteExpense(rev1);
     });
 
-    // Workspace remained stale at rev 1 because post-delete refresh threw transiently,
-    // yet ownCommitRegistry recorded rev 2 -> immediate undo succeeds cleanly as rev 3!
-    expect(ctxApi!.activeWorkspace?.expenses.find((e) => e.id === rev1.id)?.revision).toBe(1);
+    // Committed soft-delete rev 2 is spliced locally even when post-delete refresh threw transiently,
+    // and immediate undo succeeds cleanly as rev 3!
+    expect(ctxApi!.activeWorkspace?.expenses.find((e) => e.id === rev1.id)?.revision).toBe(2);
+    expect(ctxApi!.activeWorkspace?.expenses.find((e) => e.id === rev1.id)?.isDeleted).toBe(true);
     await act(async () => {
       await ctxApi!.restoreExpense(rev1);
     });

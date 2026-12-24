@@ -20,6 +20,7 @@ import { WipeSessionConfirm } from './account/WipeSessionConfirm';
 import { InlineAuthForm, type InlineAuthSignInOutcome } from './auth/InlineAuthForm';
 import { RecaptchaNotice } from './home/WelcomeLandingView';
 import { resolveInstallBrandName } from './PwaInstallBanner';
+import { SyncDiagnosticsDisclosure } from './shared/SyncDiagnosticsDisclosure';
 import {
   AlertTriangleIcon,
   Badge,
@@ -587,17 +588,12 @@ export function InviteJoinView({
               {t.inviteBackHome}
             </Button>
           </div>
-          <details
-            data-testid="invite-hydrate-diagnostic-details"
-            className="border-t border-[var(--rm-border)] pt-2 text-xs text-[var(--rm-muted)]"
-          >
-            <summary className="cursor-pointer min-h-[44px] py-2 inline-flex items-center font-medium text-[var(--rm-text)]">
-              {uxs.tripHydrationDiagnosticsSummary}
-            </summary>
-            <p className="pt-1 font-mono break-all">
-              {uxs.tripHydrationErrorCodeLabel} {diagnosticCode}
-            </p>
-          </details>
+          <SyncDiagnosticsDisclosure
+            diagnosticCode={diagnosticCode}
+            detailsTestId="invite-hydrate-diagnostic-details"
+            stagesTestId="invite-hydrate-stage-diagnostics"
+            copyBtnTestId="copy-invite-hydrate-diagnostics-btn"
+          />
         </Card>
       </section>
     );
