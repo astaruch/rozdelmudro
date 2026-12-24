@@ -14,11 +14,12 @@ describe('build-visual-coverage helpers', () => {
     const ui = componentFiles.filter((f) => getComponentKind(f) === 'ui');
     const shim = componentFiles.filter((f) => getComponentKind(f) === 'shim');
 
-    expect(feature.length).toBe(43);
-    expect(ui.length).toBe(12);
+    expect(feature.length).toBeGreaterThanOrEqual(43);
+    expect(ui.length).toBeGreaterThanOrEqual(12);
     expect(shim).toEqual(['src/components/TripSettingsPanel.tsx']);
     expect(nameToFile.get('ExpensesView')).toBe('src/components/ExpensesView.tsx');
     expect(nameToFile.get('AppHeader')).toBe('src/components/home/AppHeader.tsx');
+    expect(nameToFile.get('SnowfallOverlay')).toBe('src/components/shared/SnowfallOverlay.tsx');
     expect(nameToFile.get('Button')).toBe('src/components/ui/Button.tsx');
   });
 

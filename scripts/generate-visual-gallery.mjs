@@ -666,10 +666,14 @@ function buildHtml(manifest) {
   .cov-section-title { font-size: 14px; font-weight: 700; margin: 18px 0 8px; }
   .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; margin-bottom: 16px; }
   .cov-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .cov-table th { text-align: left; padding: 9px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: #f8fafc; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .cov-table td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  .cov-table th { text-align: left; padding: 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: #f8fafc; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .cov-table td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
   .cov-table tr:last-child td { border-bottom: none; }
   .cov-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-word; }
+  .cov-file-cell { white-space: nowrap; }
+  .cov-file-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .cov-file-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
+  .cov-num-sub { font-size: 10px; color: var(--muted); }
   .cov-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
   .cov-pill.primary { background: #dcfce7; color: #14532d; border-color: #15803d; }
   .cov-pill.visible-only { background: #e0f2fe; color: #0c4a6e; border-color: #0284c7; }
@@ -1894,6 +1898,16 @@ function buildHtml(manifest) {
 
   let covFilter = 'all';
 
+  const formatCovCell = (m) => {
+    if (!m || !m.total) {
+      return el('td', { className: 'cov-num' }, [el('div', { text: '—' }), el('div', { className: 'cov-num-sub', text: '0/0' })]);
+    }
+    return el('td', { className: 'cov-num' }, [
+      el('div', { style: 'font-weight:600;', text: m.pct.toFixed(1) + '%' }),
+      el('div', { className: 'cov-num-sub', text: m.covered + '/' + m.total }),
+    ]);
+  };
+
   const formatCovMetric = (m) => {
     if (!m || !m.total) return '— (0/0)';
     return m.pct.toFixed(1) + '% (' + m.covered + '/' + m.total + ')';
@@ -1905,6 +1919,19 @@ function buildHtml(manifest) {
     if (status === 'transit-only') return { symbol: '↦', label: 'Transit only' };
     if (status === 'test-compat-shim') return { symbol: '○', label: 'Test shim' };
     return { symbol: '✕', label: 'Uncovered' };
+  };
+
+  const buildFileCell = (fullPath) => {
+    const slash = fullPath.lastIndexOf('/');
+    const fileName = slash >= 0 ? fullPath.slice(slash + 1) : fullPath;
+    const rawDir = slash >= 0 ? fullPath.slice(0, slash) : '';
+    let dirLabel = rawDir ? rawDir + '/' : '';
+    if (rawDir === 'src/components') dirLabel = 'components/';
+    else if (rawDir.startsWith('src/components/')) dirLabel = rawDir.slice('src/components/'.length) + '/';
+    return el('td', { className: 'cov-file-cell', title: fullPath }, [
+      el('div', { className: 'cov-file-name', text: fileName }),
+      dirLabel ? el('div', { className: 'cov-file-dir', text: dirLabel }) : null,
+    ]);
   };
 
   const jumpToScenarioFocus = (scenarioRef) => {
@@ -2010,11 +2037,11 @@ function buildHtml(manifest) {
       const table = el('table', { className: 'cov-table' });
       table.appendChild(el('thead', {}, [
         el('tr', {}, [
-          el('th', { text: 'Component File' }),
-          el('th', { text: 'Visual Status' }),
-          el('th', { text: 'Visible / Primary Scenarios' }),
-          el('th', { text: 'JS Exec Branches' }),
-          el('th', { text: 'JS Exec Lines' }),
+          el('th', { text: 'Component' }),
+          el('th', { text: 'Status' }),
+          el('th', { text: 'Scenarios' }),
+          el('th', { text: 'Branches', className: 'cov-num' }),
+          el('th', { text: 'Lines', className: 'cov-num' }),
         ]),
       ]));
       const tbody = el('tbody');
@@ -2045,11 +2072,11 @@ function buildHtml(manifest) {
         }
 
         tbody.appendChild(el('tr', {}, [
-          el('td', { className: 'cov-file', text: c.file }),
+          buildFileCell(c.file),
           el('td', {}, [el('span', { className: 'cov-pill ' + c.status, text: meta.symbol + ' ' + meta.label })]),
           el('td', {}, [chips]),
-          el('td', { className: 'cov-num', text: formatCovMetric(c.executed && c.executed.branches) }),
-          el('td', { className: 'cov-num', text: formatCovMetric(c.executed && c.executed.lines) }),
+          formatCovCell(c.executed && c.executed.branches),
+          formatCovCell(c.executed && c.executed.lines),
         ]));
       }
       table.appendChild(tbody);
@@ -2088,18 +2115,18 @@ function buildHtml(manifest) {
     monoTable.appendChild(el('thead', {}, [
       el('tr', {}, [
         el('th', { text: 'File' }),
-        el('th', { text: 'JS Exec Lines', className: 'cov-num' }),
-        el('th', { text: 'JS Exec Functions', className: 'cov-num' }),
-        el('th', { text: 'JS Exec Branches', className: 'cov-num' }),
+        el('th', { text: 'Lines', className: 'cov-num' }),
+        el('th', { text: 'Functions', className: 'cov-num' }),
+        el('th', { text: 'Branches', className: 'cov-num' }),
       ]),
     ]));
     const monoBody = el('tbody');
     for (const m of (cov.monoliths || []).filter((x) => !q || x.file.toLowerCase().includes(q))) {
       monoBody.appendChild(el('tr', {}, [
-        el('td', { className: 'cov-file', text: m.file }),
-        el('td', { className: 'cov-num', text: formatCovMetric(m.executed && m.executed.lines) }),
-        el('td', { className: 'cov-num', text: formatCovMetric(m.executed && m.executed.functions) }),
-        el('td', { className: 'cov-num', text: formatCovMetric(m.executed && m.executed.branches) }),
+        buildFileCell(m.file),
+        formatCovCell(m.executed && m.executed.lines),
+        formatCovCell(m.executed && m.executed.functions),
+        formatCovCell(m.executed && m.executed.branches),
       ]));
     }
     monoTable.appendChild(monoBody);
