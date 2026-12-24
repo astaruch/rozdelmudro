@@ -172,9 +172,11 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       ['--rm-text', '--rm-bg'],
       ['--rm-text', '--rm-surface'],
       ['--rm-text', '--rm-subtle'],
+      ['--rm-text', '--rm-snow'],
       ['--rm-muted', '--rm-bg'],
       ['--rm-muted', '--rm-surface'],
       ['--rm-muted', '--rm-tab-strip'],
+      ['--rm-muted', '--rm-snow'],
       ['--rm-header-fg', '--rm-header-bg'],
       ['--rm-header-fg', '--rm-header-active'],
       ['--rm-header-btn-fg', '--rm-header-btn-bg'],
@@ -341,6 +343,12 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
           expect(csInspectable, `${dictName}.cs.${key} Slovakism zdieľať check`).not.toContain(
             'zdieľ',
           );
+          expect(csInspectable, `${dictName}.cs.${key} Slovakism sneženie check`).not.toContain(
+            'snežen',
+          );
+          expect(csInspectable, `${dictName}.cs.${key} Slovakism vianočný check`).not.toContain(
+            'vianoč',
+          );
         }
 
         // Guard destination taxonomy across SK/CS/EN: screen destination is "Profil"/"Profile", never "v Účte"/"v Účtu"/"in Account"
@@ -486,7 +494,7 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       }
     }
 
-    // Admin Flags guestMode description must stay in sync with FEATURE_FLAG_REGISTRY.guestMode.defaultValue (R1-09)
+    // Admin Flags guestMode & christmasSnow descriptions must stay in sync with FEATURE_FLAG_REGISTRY defaults
     const guestDefaultOn = FEATURE_FLAG_REGISTRY.guestMode.defaultValue === true;
     expect(ADMIN_FLAGS_STRINGS.sk.guestFlagDesc).toMatch(
       guestDefaultOn ? /Predvolene zapnuté/i : /Predvolene vypnuté/i,
@@ -496,6 +504,17 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
     );
     expect(ADMIN_FLAGS_STRINGS.en.guestFlagDesc).toMatch(
       guestDefaultOn ? /Default ON/i : /Default OFF/i,
+    );
+
+    const snowDefaultOn = FEATURE_FLAG_REGISTRY.christmasSnow.defaultValue === true;
+    expect(ADMIN_FLAGS_STRINGS.sk.snowFlagDesc).toMatch(
+      snowDefaultOn ? /Predvolene zapnuté/i : /Predvolene vypnuté/i,
+    );
+    expect(ADMIN_FLAGS_STRINGS.cs.snowFlagDesc).toMatch(
+      snowDefaultOn ? /Výchozí zapnuto/i : /Výchozí vypnuto/i,
+    );
+    expect(ADMIN_FLAGS_STRINGS.en.snowFlagDesc).toMatch(
+      snowDefaultOn ? /Default ON/i : /Default OFF/i,
     );
   });
 

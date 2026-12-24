@@ -41,8 +41,10 @@ import type {
 import { wipeAllLocalData, type WipeAllLocalDataResult } from '../storage';
 import {
   DEFAULT_REMOTE_FEATURE_FLAGS_CONFIG,
+  FEATURE_FLAG_NAMES,
   getLocalFeatureFlagsKey,
   normalizeRemoteFeatureFlagsConfig,
+  type FeatureFlagValues,
   type FeatureFlagsFetchResult,
   type RemoteFeatureFlagsConfig,
 } from '../flags';
@@ -1124,11 +1126,15 @@ function readLocalFeatureFlagsConfig(): RemoteFeatureFlagsConfig {
 }
 
 function writeLocalFeatureFlagsConfig(config: RemoteFeatureFlagsConfig): RemoteFeatureFlagsConfig {
+  const serializedFlags = {} as FeatureFlagValues;
+  for (const name of FEATURE_FLAG_NAMES) {
+    serializedFlags[name] = config.flags[name] === true;
+  }
   const cloned: RemoteFeatureFlagsConfig = {
     revision: config.revision,
     updatedAtIso: config.updatedAtIso,
     allowUrlOverrides: config.allowUrlOverrides === true,
-    flags: { guestMode: config.flags.guestMode === true },
+    flags: serializedFlags,
   };
   memoryLocalFeatureFlags = cloned;
   try {
@@ -1667,11 +1673,14 @@ export function createLocalRepository(options: LocalRepositoryOptions = {}): Tri
           'Only a Platform Admin can update feature flags.',
         );
       }
+      const allFlagsBoolean =
+        Boolean(input.flags) &&
+        FEATURE_FLAG_NAMES.every((name) => typeof input.flags[name] === 'boolean');
       if (
         !Number.isSafeInteger(input.expectedRevision) ||
         input.expectedRevision < 0 ||
         typeof input.allowUrlOverrides !== 'boolean' ||
-        typeof input.flags?.guestMode !== 'boolean'
+        !allFlagsBoolean
       ) {
         throw new SyncEngineError('VALIDATION_ERROR', 'Invalid feature flags payload.');
       }
@@ -1680,11 +1689,15 @@ export function createLocalRepository(options: LocalRepositoryOptions = {}): Tri
         throw new SyncEngineError('FLAGS_REVISION_CONFLICT', 'feature_flags_revision_conflict');
       }
       const nowIso = new Date(resolveNowMs()).toISOString();
+      const nextFlags = {} as FeatureFlagValues;
+      for (const name of FEATURE_FLAG_NAMES) {
+        nextFlags[name] = input.flags[name] === true;
+      }
       return writeLocalFeatureFlagsConfig({
         revision: current.revision + 1,
         updatedAtIso: nowIso,
         allowUrlOverrides: input.allowUrlOverrides,
-        flags: { guestMode: input.flags.guestMode },
+        flags: nextFlags,
       });
     },
 

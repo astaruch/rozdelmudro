@@ -1277,7 +1277,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
                 revision: 1,
                 updatedAtIso: null,
                 allowUrlOverrides: true,
-                flags: { guestMode: true },
+                flags: { guestMode: true, christmasSnow: false },
               }}
             >
               <App />
@@ -1607,7 +1607,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
             revision: 1,
             updatedAtIso: null,
             allowUrlOverrides: true,
-            flags: { guestMode: false },
+            flags: { guestMode: false, christmasSnow: false },
           },
           fromCache: false,
         })),
@@ -1653,7 +1653,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
           revision: 1,
           updatedAtIso: null,
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
         fromCache: false,
       })),

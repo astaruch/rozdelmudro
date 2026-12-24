@@ -174,3 +174,19 @@ export function ShareIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps
     </svg>
   );
 }
+
+export function SnowflakeIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <line x1="12" y1="2" x2="12" y2="22" />
+      <line x1="3.34" y1="7" x2="20.66" y2="17" />
+      <line x1="20.66" y1="7" x2="3.34" y2="17" />
+      <polyline points="9 4.8 12 7.8 15 4.8" />
+      <polyline points="9 19.2 12 16.2 15 19.2" />
+      <polyline points="4.5 10.6 7.8 9.2 7.2 5.7" />
+      <polyline points="19.5 13.4 16.2 14.8 16.8 18.3" />
+      <polyline points="19.5 10.6 16.2 9.2 16.8 5.7" />
+      <polyline points="4.5 13.4 7.8 14.8 7.2 18.3" />
+    </svg>
+  );
+}

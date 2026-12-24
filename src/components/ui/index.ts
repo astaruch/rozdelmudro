@@ -43,6 +43,7 @@ export {
   RefreshIcon,
   ShareIcon,
   ShieldCheckIcon,
+  SnowflakeIcon,
   SpinnerIcon,
   UserIcon,
   type IconProps,

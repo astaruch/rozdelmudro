@@ -14,7 +14,7 @@ export const FEATURE_FLAGS_CACHE_STORAGE_PREFIX = 'rm_feature_flags_cache_v1';
 export const FEATURE_FLAGS_URL_OVERRIDE_STORAGE_PREFIX = 'rm_flag_url_overrides_v1';
 export const LOCAL_FEATURE_FLAGS_STORAGE_PREFIX = 'rm_local_feature_flags_v1';
 
-export type FeatureFlagName = 'guestMode';
+export type FeatureFlagName = 'guestMode' | 'christmasSnow';
 
 export interface FeatureFlagDefinition {
   readonly name: FeatureFlagName;
@@ -31,15 +31,25 @@ export const FEATURE_FLAG_REGISTRY: Readonly<Record<FeatureFlagName, FeatureFlag
       urlKey: `${FEATURE_FLAG_URL_PREFIX}guest`,
       allowUrlOverride: true,
     }),
+    christmasSnow: Object.freeze({
+      name: 'christmasSnow',
+      defaultValue: false,
+      urlKey: `${FEATURE_FLAG_URL_PREFIX}snow`,
+      allowUrlOverride: true,
+    }),
   });
 
-export const FEATURE_FLAG_NAMES: readonly FeatureFlagName[] = Object.freeze(['guestMode']);
+export const FEATURE_FLAG_NAMES: readonly FeatureFlagName[] = Object.freeze([
+  'guestMode',
+  'christmasSnow',
+]);
 
 export type FeatureFlagValues = Record<FeatureFlagName, boolean>;
 export type FeatureFlagOverrides = Partial<Record<FeatureFlagName, boolean>>;
 
 export const DEFAULT_FEATURE_FLAGS: Readonly<FeatureFlagValues> = Object.freeze({
   guestMode: FEATURE_FLAG_REGISTRY.guestMode.defaultValue,
+  christmasSnow: FEATURE_FLAG_REGISTRY.christmasSnow.defaultValue,
 });
 
 export const DEFAULT_ALLOW_URL_OVERRIDES = true;
@@ -125,12 +135,13 @@ export function normalizeRemoteFeatureFlagsConfig(
       ? (obj.flags as Record<string, unknown>)
       : null;
 
-  const flags: FeatureFlagValues = {
-    guestMode:
+  const flags = {} as FeatureFlagValues;
+  for (const name of FEATURE_FLAG_NAMES) {
+    flags[name] =
       rawFlags !== null &&
-      Object.prototype.hasOwnProperty.call(rawFlags, 'guestMode') &&
-      rawFlags.guestMode === true,
-  };
+      Object.prototype.hasOwnProperty.call(rawFlags, name) &&
+      rawFlags[name] === true;
+  }
 
   let allowUrlOverrides: boolean;
   if (!Object.prototype.hasOwnProperty.call(obj, 'allowUrlOverrides') || obj.allowUrlOverrides === undefined) {

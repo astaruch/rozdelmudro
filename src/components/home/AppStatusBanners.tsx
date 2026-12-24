@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n/I18nContext';
 import { getOnboardingStrings } from '../../i18n/onboardingStrings';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
 import type { PendingAnonymousTransferState } from '../../sync/SyncContext';
-import { Button, Callout, RefreshIcon } from '../ui';
+import { Button, Callout, RefreshIcon, SnowflakeIcon } from '../ui';
 import type { ActiveRoute } from './AppHeader';
 
 /** Guard window preventing accidental double-click/Enter from immediately confirming draft loss. */
@@ -50,6 +50,9 @@ export interface AppStatusBannersProps {
   onDismissGuestWelcome: () => void;
   onGlobalMergeDecision: (decision: 'merge' | 'discard') => Promise<unknown>;
   onDismissAutoReturnBanner: () => void;
+  showChristmasSnowNotice?: boolean;
+  onTurnOffSnow?: () => void;
+  onKeepSnowOn?: () => void;
 }
 
 export function AppStatusBanners({
@@ -86,6 +89,9 @@ export function AppStatusBanners({
   onDismissGuestWelcome,
   onGlobalMergeDecision,
   onDismissAutoReturnBanner,
+  showChristmasSnowNotice = false,
+  onTurnOffSnow,
+  onKeepSnowOn,
 }: AppStatusBannersProps) {
   const { locale, t } = useI18n();
   const uxs = getUxLayerStrings(locale);
@@ -489,6 +495,40 @@ export function AppStatusBanners({
           }
         >
           {autoReturnBanner}
+        </Callout>
+      )}
+
+      {showChristmasSnowNotice && onTurnOffSnow && onKeepSnowOn && (
+        <Callout
+          variant="neutral"
+          size="xs"
+          role="region"
+          aria-label={uxs.snowNoticeAriaLabel}
+          data-testid="christmas-snow-notice"
+          className="mb-4"
+          icon={<SnowflakeIcon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--rm-muted)]" />}
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="snow-notice-turn-off-btn"
+                onClick={onTurnOffSnow}
+              >
+                {uxs.snowNoticeTurnOffBtn}
+              </Button>
+              <Button
+                variant="subtle"
+                size="xs"
+                data-testid="snow-notice-keep-on-btn"
+                onClick={onKeepSnowOn}
+              >
+                {uxs.snowNoticeKeepOnBtn}
+              </Button>
+            </>
+          }
+        >
+          <p className="break-words">{uxs.snowNoticeBody(uxs.appearanceHeading)}</p>
         </Callout>
       )}
     </>

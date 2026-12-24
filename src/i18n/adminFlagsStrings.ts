@@ -19,12 +19,17 @@ export interface AdminFlagsDictionary {
   tabLinks: string;
   liveGuestOnBadge: string;
   liveGuestOffBadge: string;
+  liveSnowOnBadge: string;
   unsavedBadge: string;
   flagsLoadingText: string;
   flagsLoadErrorText: string;
   flagsRetryBtn: string;
   guestFlagTitle: string;
   guestFlagDesc: string;
+  snowFlagTitle: string;
+  snowFlagDesc: string;
+  snowPreviewNotePrefix: string;
+  snowPreviewNoteSuffix: string;
   allowUrlTitle: string;
   allowUrlDesc: string;
   badgeOn: string;
@@ -34,6 +39,7 @@ export interface AdminFlagsDictionary {
   confirmSaveBtn: string;
   cancelBtn: string;
   confirmGuestOnly: (nextOn: boolean) => string;
+  confirmSnowOnly: (nextOn: boolean) => string;
   confirmUrlOnly: (nextOn: boolean) => string;
   confirmBothTitle: string;
   casConflictNotice: string;
@@ -79,6 +85,7 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   tabLinks: 'Odkazy',
   liveGuestOnBadge: `Aktívne: ${GLOSSARY.sk.guestModeBadge}`,
   liveGuestOffBadge: 'Aktívne: Len s účtom',
+  liveSnowOnBadge: 'Sneženie: ZAP',
   unsavedBadge: 'Neuložené zmeny',
   flagsLoadingText: 'Načítavam nastavenia funkcií…',
   flagsLoadErrorText: 'Nepodarilo sa načítať aktuálne nastavenia funkcií zo servera.',
@@ -86,9 +93,15 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   guestFlagTitle: `${GLOSSARY.sk.guestModeBadge} („${GLOSSARY.sk.continueAsGuest}“)`,
   guestFlagDesc:
     'Predvolene zapnuté (režim bez účtu — platí, keď parameter chýba; prepnite na VYP pre režim len s účtom). Existujúci hostia nestratia prístup.',
+  snowFlagTitle: 'Vianočné sneženie',
+  snowFlagDesc:
+    'Predvolene vypnuté. Po zapnutí jemne sneží na pozadí; každý si sneženie môže vypnúť (automaticky vypnuté pri obmedzení pohybu).',
+  snowPreviewNotePrefix: 'Náhľad v jednej karte:',
+  snowPreviewNoteSuffix:
+    '(vyžaduje povolené prepísanie cez odkazy a nezobrazí sa, ak máte sneženie vypnuté v časti Profil).',
   allowUrlTitle: 'Povoliť prepísanie cez odkazy (flag_*)',
   allowUrlDesc:
-    'Zdieľaný odkaz s flag_guest=on alebo off má prednosť pre danú kartu prehliadača (len pre zobrazenie prihlásenia — prístupové práva výletov zostávajú nezmenené).',
+    'Zdieľaný odkaz s flag_guest alebo flag_snow má prednosť pre danú kartu prehliadača (len pre zobrazenie — prístupové práva výletov zostávajú nezmenené).',
   badgeOn: 'ZAP',
   badgeOff: 'VYP',
   saveGlobalBtn: 'Uložiť globálnu zmenu',
@@ -97,11 +110,15 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   cancelBtn: 'Zrušiť',
   confirmGuestOnly: (nextOn) =>
     `Prepnúť globálny ${GLOSSARY.sk.guestModeBadge} na ${nextOn ? 'ZAPNUTÉ' : 'VYPNUTÉ'} pre všetkých nových návštevníkov?`,
+  confirmSnowOnly: (nextOn) =>
+    nextOn
+      ? 'Zapnúť vianočné sneženie pre všetkých používateľov?'
+      : 'Vypnúť vianočné sneženie pre všetkých používateľov?',
   confirmUrlOnly: (nextOn) =>
     nextOn
       ? 'Povoliť prepisovanie cez odkazy (flag_*)?'
       : 'Zakázať prepisovanie cez odkazy (flag_*)? Zdieľané variantné odkazy sa budú riadiť globálnym nastavením.',
-  confirmBothTitle: 'Potvrdiť obe globálne zmeny pre nových návštevníkov?',
+  confirmBothTitle: 'Potvrdiť tieto globálne zmeny?',
   casConflictNotice:
     'Nastavenie bolo medzitým uložené v inom okne alebo iným správcom. Načítajte najnovšiu verziu a zmenu zopakujte.',
   reloadLatestBtn: 'Načítať najnovšie nastavenie',
@@ -147,6 +164,7 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   tabLinks: 'Odkazy',
   liveGuestOnBadge: `Aktivní: ${GLOSSARY.cs.guestModeBadge}`,
   liveGuestOffBadge: 'Aktivní: Jen s účtem',
+  liveSnowOnBadge: 'Sněžení: ZAP',
   unsavedBadge: 'Neuložené změny',
   flagsLoadingText: 'Načítám nastavení funkcí…',
   flagsLoadErrorText: 'Nepodařilo se načíst aktuální nastavení funkcí ze serveru.',
@@ -154,9 +172,15 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   guestFlagTitle: `${GLOSSARY.cs.guestModeBadge} („${GLOSSARY.cs.continueAsGuest}“)`,
   guestFlagDesc:
     'Výchozí zapnuto (režim bez účtu — platí, když parametr chybí; přepněte na VYP pro režim jen s účtem). Stávající hosté neztratí přístup.',
+  snowFlagTitle: 'Vánoční sněžení',
+  snowFlagDesc:
+    'Výchozí vypnuto. Po zapnutí jemně sněží na pozadí; každý si sněžení může vypnout (automaticky vypnuto při omezení pohybu).',
+  snowPreviewNotePrefix: 'Náhled v jedné kartě:',
+  snowPreviewNoteSuffix:
+    '(vyžaduje povolené přepsání přes odkazy a nezobrazí se, pokud máte sněžení vypnuté v části Profil).',
   allowUrlTitle: 'Povolit přepsání přes odkazy (flag_*)',
   allowUrlDesc:
-    'Sdílený odkaz s flag_guest=on nebo off má přednost pro danou kartu prohlížeče (pouze pro zobrazení přihlášení — oprávnění výletů zůstávají beze změny).',
+    'Sdílený odkaz s flag_guest nebo flag_snow má přednost pro danou kartu prohlížeče (pouze pro zobrazení — oprávnění výletů zůstávají beze změny).',
   badgeOn: 'ZAP',
   badgeOff: 'VYP',
   saveGlobalBtn: 'Uložit globální změnu',
@@ -165,11 +189,15 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   cancelBtn: 'Zrušit',
   confirmGuestOnly: (nextOn) =>
     `Přepnout globální ${GLOSSARY.cs.guestModeBadge} na ${nextOn ? 'ZAPNUTO' : 'VYPNUTO'} pro všechny nové návštěvníky?`,
+  confirmSnowOnly: (nextOn) =>
+    nextOn
+      ? 'Zapnout vánoční sněžení pro všechny uživatele?'
+      : 'Vypnout vánoční sněžení pro všechny uživatele?',
   confirmUrlOnly: (nextOn) =>
     nextOn
       ? 'Povolit přepisování přes odkazy (flag_*)?'
       : 'Zakázat přepisování přes odkazy (flag_*)? Sdílené variantní odkazy se budou řídit globálním nastavením.',
-  confirmBothTitle: 'Potvrdit obě globální změny pro nové návštěvníky?',
+  confirmBothTitle: 'Potvrdit tyto globální změny?',
   casConflictNotice:
     'Nastavení bylo mezitím uloženo v jiném okně nebo jiným správcem. Načtěte nejnovější verzi a změnu zopakujte.',
   reloadLatestBtn: 'Načíst nejnovější nastavení',
@@ -213,6 +241,7 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   tabLinks: 'Links',
   liveGuestOnBadge: `Live: ${GLOSSARY.en.guestModeBadge}`,
   liveGuestOffBadge: 'Live: Account-only',
+  liveSnowOnBadge: 'Snow: ON',
   unsavedBadge: 'Unsaved changes',
   flagsLoadingText: 'Loading feature settings…',
   flagsLoadErrorText: 'Could not load current feature settings from the server.',
@@ -220,9 +249,15 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   guestFlagTitle: `${GLOSSARY.en.guestModeBadge} (“${GLOSSARY.en.continueAsGuest}”)`,
   guestFlagDesc:
     'Default ON (guest mode enabled when flag_guest is omitted; toggle OFF for Account-only). Existing guests keep full access.',
+  snowFlagTitle: 'Christmas snowfall',
+  snowFlagDesc:
+    'Default OFF. When on, gentle snow falls in the background; anyone can turn it off (automatically off when reduced motion is enabled).',
+  snowPreviewNotePrefix: 'Preview in one tab:',
+  snowPreviewNoteSuffix:
+    '(requires link overrides ON and stays hidden if turned off in Profile).',
   allowUrlTitle: 'Allow link overrides (flag_*)',
   allowUrlDesc:
-    'Lets shared flag_guest=on/off links override the global setting for that browser tab (display preference only — trip security rules are unchanged).',
+    'Lets shared flag_guest or flag_snow links override the global setting for that browser tab (display preference only — trip security rules are unchanged).',
   badgeOn: 'ON',
   badgeOff: 'OFF',
   saveGlobalBtn: 'Save global change',
@@ -231,11 +266,15 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   cancelBtn: 'Cancel',
   confirmGuestOnly: (nextOn) =>
     `Switch global ${GLOSSARY.en.guestModeBadge} to ${nextOn ? 'ON' : 'OFF'} for all new visitors?`,
+  confirmSnowOnly: (nextOn) =>
+    nextOn
+      ? 'Turn Christmas snowfall ON for all users?'
+      : 'Turn Christmas snowfall OFF for all users?',
   confirmUrlOnly: (nextOn) =>
     nextOn
       ? 'Enable link overrides (flag_*) globally?'
       : 'Disable link overrides (flag_*) globally? Shared variant links will follow the global setting instead.',
-  confirmBothTitle: 'Confirm both global changes for new visitors?',
+  confirmBothTitle: 'Confirm these global changes?',
   casConflictNotice:
     'Settings were updated in another tab or by another admin. Reload the latest version before saving again.',
   reloadLatestBtn: 'Reload latest settings',

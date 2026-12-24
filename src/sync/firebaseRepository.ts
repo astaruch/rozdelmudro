@@ -76,6 +76,7 @@ import {
 } from '../domain/security/accessPolicy';
 import {
   DEFAULT_REMOTE_FEATURE_FLAGS_CONFIG,
+  FEATURE_FLAG_NAMES,
   normalizeRemoteFeatureFlagsConfig,
   type FeatureFlagsFetchResult,
   type RemoteFeatureFlagsConfig,
@@ -1562,13 +1563,15 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         { config: RemoteFeatureFlagsConfig }
       >(rt.functions, 'tripCreationGate', MUTATION_CALLABLE_OPTIONS);
       try {
+        const serializedFlags: Record<string, boolean> = {};
+        for (const name of FEATURE_FLAG_NAMES) {
+          serializedFlags[name] = input.flags[name] === true;
+        }
         const res = await gateRpc({
           action: 'setFeatureFlags',
           expectedRevision: input.expectedRevision,
           allowUrlOverrides: input.allowUrlOverrides,
-          flags: {
-            guestMode: input.flags.guestMode === true,
-          },
+          flags: serializedFlags,
         });
         const normalized = normalizeRemoteFeatureFlagsConfig(res.data?.config);
         if (!normalized) {

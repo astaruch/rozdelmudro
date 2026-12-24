@@ -298,7 +298,7 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
               revision: 2,
               updatedAtIso: '2026-12-20T12:00:00.000Z',
               allowUrlOverrides: true,
-              flags: { guestMode: false },
+              flags: { guestMode: false, christmasSnow: false },
             },
           }
         : null,
@@ -417,7 +417,7 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
           revision: 3,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
           allowUrlOverrides: true,
-          flags: { guestMode: false },
+          flags: { guestMode: false, christmasSnow: false },
         },
       };
     });
@@ -451,5 +451,60 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     } finally {
       observer.disconnect();
     }
+  });
+
+  it('shows snow-specific confirmation for snow-only toggle, bullet list for multi-flag changes, and renders the live Snow: ON header badge only when active', async () => {
+    const repo = createLocalRepository({
+      uidOverride: 'uid_snow_admin',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_snow_admin'],
+    });
+    await repo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+
+    renderApp(repo, 'en');
+    fireEvent.click(await screen.findByTestId('header-admin-btn'));
+    expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+
+    // Live Snow badge MUST NOT appear when christmasSnow is OFF
+    expect(screen.queryByTestId('admin-console-live-snow-badge')).not.toBeInTheDocument();
+
+    const snowSwitch = await screen.findByTestId('admin-flag-christmas-snow-switch');
+    await waitFor(() => {
+      expect(snowSwitch).not.toBeDisabled();
+    });
+    expect(snowSwitch).toHaveAttribute('aria-checked', 'false');
+
+    // Toggle ONLY christmasSnow -> confirm prompt MUST ask about snowfall, NOT link overrides
+    fireEvent.click(snowSwitch);
+    expect(snowSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByTestId('admin-flags-save-btn'));
+    expect(screen.getByText('Turn Christmas snowfall ON for all users?')).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Enable link overrides|Disable link overrides/i),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('admin-flags-confirm-save-btn'));
+    await waitFor(() => {
+      const snowBadge = screen.getByTestId('admin-console-live-snow-badge');
+      expect(snowBadge).toHaveTextContent('Snow: ON');
+      // Badge icon MUST be a direct child of the inline-flex Badge wrapper (never nested inside the text <span>)
+      expect(snowBadge.querySelector(':scope > svg')).not.toBeNull();
+      expect(snowBadge.querySelector(':scope > span > svg')).toBeNull();
+    });
+    const guestBadge = screen.getByTestId('admin-flag-guest-mode-badge');
+    expect(guestBadge.querySelector(':scope > svg')).not.toBeNull();
+    expect(guestBadge.querySelector(':scope > span > svg')).toBeNull();
+
+    // Toggle BOTH guestMode and christmasSnow -> combined multi-change bullet list
+    fireEvent.click(screen.getByTestId('admin-flag-guest-mode-switch'));
+    fireEvent.click(screen.getByTestId('admin-flag-christmas-snow-switch'));
+    fireEvent.click(screen.getByTestId('admin-flags-save-btn'));
+    expect(screen.getByText('Confirm these global changes?')).toBeInTheDocument();
+    expect(screen.getByText(/Christmas snowfall:/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('admin-flags-confirm-save-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-console-live-snow-badge')).not.toBeInTheDocument();
+    });
   });
 });
