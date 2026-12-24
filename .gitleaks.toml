@@ -11,7 +11,13 @@ paths = [
   '''^tools/firebase-cli/node_modules/''',
   '''^dist/''',
   '''^dist-financesplit/''',
+  '''^dist-visual-base/''',
+  '''^dist-visual-head/''',
   '''^functions/lib/''',
+  '''^test-results-visual/''',
+  '''^\.visual-baselines/''',
+  '''^\.visual-worktree-base/''',
+  '''^visual-gallery/''',
   '''^\.security-reports/''',
 ]
 regexTarget = "line"

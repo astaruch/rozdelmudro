@@ -37,6 +37,9 @@
     "test:emulator": "node scripts/wait-for-emulator.mjs && vitest run --config vitest.emulator.config.ts",
     "test:e2e": "playwright test --project=tier-a-chromium",
     "test:e2e:all": "playwright test",
+    "visual:gallery": "node scripts/run-visual-diff.mjs --mode=gallery",
+    "visual:self-test": "node scripts/run-visual-diff.mjs --mode=self-test",
+    "visual:diff": "node scripts/run-visual-diff.mjs --mode=diff",
     "verify:phase": "npm run check:pii && npm run check:docs && npm run check:version && npm run typecheck && npm run lint && npm test && npm run build && npm run test:e2e:all"
   },
   "dependencies": {
