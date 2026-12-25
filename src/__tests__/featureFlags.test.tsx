@@ -324,6 +324,12 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
     ).toBe('/financesplit/');
     expect(extractKnownBrandBasePath(builtPlain)).toBe('/rozdelmudro/');
     expect(extractKnownBrandBasePath('#/t/trip_1?k=sec_123456')).toBeNull();
+    // Multi-URL paste binds strictly to the first valid invite URL (never borrows a later invite's base path)
+    expect(
+      extractKnownBrandBasePath(
+        `https://example.com/other/#/t/first?k=sec_111111 and ${builtMulti}`,
+      ),
+    ).toBeNull();
 
     savePendingInviteSession('trip_1', 'sec_123456', window.sessionStorage);
     expect(readPendingInviteSession('trip_1', window.sessionStorage)).toEqual({

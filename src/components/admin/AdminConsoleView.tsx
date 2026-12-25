@@ -4,7 +4,7 @@ import { getAdminFlagsStrings } from '../../i18n/adminFlagsStrings';
 import { useI18n } from '../../i18n/I18nContext';
 import { useSync } from '../../sync/SyncContext';
 import { AdminApprovalQueueCard } from '../account/AdminApprovalQueueCard';
-import { Badge, CheckIcon, CloseIcon, SegmentedControl, SnowflakeIcon } from '../ui';
+import { Badge, CheckIcon, ClockIcon, CloseIcon, SegmentedControl, SnowflakeIcon } from '../ui';
 import { AdminFeatureFlagsTab } from './AdminFeatureFlagsTab';
 import { AdminShareLinksTab } from './AdminShareLinksTab';
 
@@ -32,6 +32,7 @@ export function AdminConsoleView({
   );
   const [flagsDirty, setFlagsDirty] = useState<boolean>(false);
   const approvalsCardRef = useRef<HTMLDivElement | null>(null);
+  const pendingFocusTabRef = useRef<AdminConsoleTab | null>(null);
 
   // In-place lossless tab jump (e.g. Bell CTA or SW #/account while AdminConsoleView is already mounted)
   useEffect(() => {
@@ -40,15 +41,22 @@ export function AdminConsoleView({
     }
   }, [activeTabOverride]);
 
+  // Focus destination tab button after React commits aria-selected="true" and unhides the panel
+  useEffect(() => {
+    const target = pendingFocusTabRef.current;
+    if (target && target === activeTab && typeof document !== 'undefined') {
+      pendingFocusTabRef.current = null;
+      document.getElementById(`admin-tab-${target}`)?.focus();
+    }
+  }, [activeTab]);
+
   const hasRemoteConfig = remoteConfig !== null;
   const liveGuestOn = remoteConfig?.flags.guestMode === true;
   const liveSnowOn = remoteConfig?.flags.christmasSnow === true;
 
   function switchTabAndFocus(targetTab: AdminConsoleTab) {
+    pendingFocusTabRef.current = targetTab;
     setActiveTab(targetTab);
-    if (typeof document !== 'undefined') {
-      document.getElementById(`admin-tab-${targetTab}`)?.focus();
-    }
   }
 
   return (
@@ -63,7 +71,11 @@ export function AdminConsoleView({
         </h2>
         <div className="flex flex-wrap items-center gap-1.5">
           {!hasRemoteConfig ? (
-            <Badge variant="neutral" data-testid="admin-console-live-status-badge">
+            <Badge
+              variant="neutral"
+              icon={<ClockIcon className="h-3.5 w-3.5 shrink-0" />}
+              data-testid="admin-console-live-status-badge"
+            >
               {s.liveNotLoadedBadge}
             </Badge>
           ) : (

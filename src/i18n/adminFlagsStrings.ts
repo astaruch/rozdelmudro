@@ -59,7 +59,9 @@ export interface AdminFlagsDictionary {
   busyPastingLabel: string;
   clearInputBtn: string;
   clipboardFailedErr: string;
+  clipboardEmptyErr: string;
   invalidInviteErr: string;
+  invalidInviteOutputHint: string;
   linkGuestTitle: string;
   linkSnowTitle: string;
   linkGuestCaveat: string;
@@ -73,12 +75,12 @@ export interface AdminFlagsDictionary {
   overridesCountSummary: (count: number) => string;
   overridesCountDisabledSummary: (count: number) => string;
   resetOverridesBtn: string;
-  overridesResetAnnouncement: string;
   emptyInviteOutputHint: string;
   pastedOverridesLoadedNotice: (flags: string) => string;
   pastedOverridesKeptNotice: (flags: string) => string;
   loadPastedOverridesBtn: string;
   testingHint: string;
+  testingInviteSnowHint: string;
   copyLinkBtn: string;
   copiedLinkBtn: string;
   shareLinkBtn: string;
@@ -103,7 +105,7 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   tabLinks: 'Odkazy',
   liveGuestOnBadge: `Aktívne: ${GLOSSARY.sk.guestModeBadge}`,
   liveGuestOffBadge: 'Aktívne: Len s účtom',
-  liveNotLoadedBadge: 'Globálne: Nenačítané',
+  liveNotLoadedBadge: 'Aktívne: Nenačítané',
   liveSnowOnBadge: 'Sneženie: ZAP',
   unsavedBadge: 'Neuložené zmeny',
   flagsLoadingText: 'Načítavam nastavenia funkcií…',
@@ -154,11 +156,14 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   busyPastingLabel: 'Vkladám…',
   clearInputBtn: 'Vymazať',
   clipboardFailedErr: 'Nepodarilo sa prečítať schránku. Vložte odkaz manuálne.',
+  clipboardEmptyErr: 'Schránka je prázdna. Vložte odkaz manuálne.',
   invalidInviteErr: 'Vložte platný pozývací odkaz obsahujúci #/t/<výlet>?k=<kľúč>.',
+  invalidInviteOutputHint: 'Odkaz sa vytvorí po vložení platného pozývacieho odkazu.',
   linkGuestTitle: GLOSSARY.sk.guestModeBadge,
   linkSnowTitle: 'Vianočné sneženie',
   linkGuestCaveat: 'Pri VYP je potrebný účet.',
-  linkSnowCaveat: 'Nezobrazí sa pri vypnutom snežení alebo obmedzenom pohybe.',
+  linkSnowCaveat:
+    'Nezobrazí sa, ak má príjemca sneženie vypnuté v časti Profil alebo má zapnuté obmedzenie pohybu.',
   overrideGlobalOption: 'Globálne',
   overrideGlobalOptionAria: (isOn) =>
     isOn === null
@@ -166,23 +171,23 @@ const SK_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
       : `Globálne (aktuálne ${isOn ? 'ZAP' : 'VYP'})`,
   globalIsOnText: 'Globálne je ZAP.',
   globalIsOffText: 'Globálne je VYP.',
-  globalNotLoadedText: 'Globálne nastavenie sa nepodarilo načítať.',
+  globalNotLoadedText: 'Globálne nastavenie nie je načítané.',
   noOverridesSummary: 'Bez prepísaní — odkaz sa riadi globálnym nastavením.',
   overridesCountSummary: (count) => `Prepísania v odkaze: ${count}`,
   overridesCountDisabledSummary: (count) => `Prepísania v odkaze: ${count} — teraz sa nepoužijú`,
   resetOverridesBtn: 'Všetko na globálne',
-  overridesResetAnnouncement: 'Prepísania funkcií boli zrušené.',
   emptyInviteOutputHint: 'Najprv vložte pozývací odkaz.',
   pastedOverridesLoadedNotice: (flags) => `Prevzaté z vloženého odkazu: ${flags}`,
   pastedOverridesKeptNotice: (flags) =>
-    `Vložený odkaz obsahoval iné prepísania (${flags}) — ponechané vaše voľby nižšie.`,
-  loadPastedOverridesBtn: 'Načítať z odkazu',
+    `Vložený odkaz obsahoval iné prepísania (${flags}). Vaše voľby nižšie zostali zachované.`,
+  loadPastedOverridesBtn: 'Nahradiť voľbami z odkazu',
   testingHint:
     'Na vyskúšanie otvorte odkaz v novom súkromnom okne. Prepísanie platí v karte, kým ju nezatvoríte.',
+  testingInviteSnowHint: 'Sneženie sa zobrazí až po vstupe do výletu.',
   copyLinkBtn: 'Skopírovať odkaz',
   copiedLinkBtn: 'Skopírované!',
   shareLinkBtn: 'Zdieľať',
-  sharedLinkBtn: 'Otvorené zdieľanie!',
+  sharedLinkBtn: 'Zdieľanie otvorené!',
   urlDisabledWarn:
     'Prepísanie cez odkaz je momentálne VYPNUTÉ — príjemcovia uvidia globálne nastavenie.',
   enableInFlagsBtn: 'Povoliť v záložke Funkcie →',
@@ -204,7 +209,7 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   tabLinks: 'Odkazy',
   liveGuestOnBadge: `Aktivní: ${GLOSSARY.cs.guestModeBadge}`,
   liveGuestOffBadge: 'Aktivní: Jen s účtem',
-  liveNotLoadedBadge: 'Globální: Nenačteno',
+  liveNotLoadedBadge: 'Aktivní: Nenačteno',
   liveSnowOnBadge: 'Sněžení: ZAP',
   unsavedBadge: 'Neuložené změny',
   flagsLoadingText: 'Načítám nastavení funkcí…',
@@ -255,11 +260,14 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   busyPastingLabel: 'Vkládám…',
   clearInputBtn: 'Vymazat',
   clipboardFailedErr: 'Nepodařilo se přečíst schránku. Vložte odkaz ručně.',
+  clipboardEmptyErr: 'Schránka je prázdná. Vložte odkaz ručně.',
   invalidInviteErr: 'Vložte platný zvací odkaz obsahující #/t/<výlet>?k=<klíč>.',
+  invalidInviteOutputHint: 'Odkaz se vytvoří po vložení platného zvacího odkazu.',
   linkGuestTitle: GLOSSARY.cs.guestModeBadge,
   linkSnowTitle: 'Vánoční sněžení',
   linkGuestCaveat: 'Při VYP je potřeba účet.',
-  linkSnowCaveat: 'Nezobrazí se při vypnutém sněžení nebo omezeném pohybu.',
+  linkSnowCaveat:
+    'Nezobrazí se, pokud má příjemce sněžení vypnuté v části Profil nebo má zapnuté omezení pohybu.',
   overrideGlobalOption: 'Globální',
   overrideGlobalOptionAria: (isOn) =>
     isOn === null
@@ -267,19 +275,19 @@ const CS_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
       : `Globální (aktuálně ${isOn ? 'ZAP' : 'VYP'})`,
   globalIsOnText: 'Globálně je ZAP.',
   globalIsOffText: 'Globálně je VYP.',
-  globalNotLoadedText: 'Globální nastavení se nepodařilo načíst.',
+  globalNotLoadedText: 'Globální nastavení není načteno.',
   noOverridesSummary: 'Bez přepsání — odkaz se řídí globálním nastavením.',
   overridesCountSummary: (count) => `Přepsání v odkazu: ${count}`,
   overridesCountDisabledSummary: (count) => `Přepsání v odkazu: ${count} — teď se nepoužijí`,
   resetOverridesBtn: 'Vše na globální',
-  overridesResetAnnouncement: 'Přepsání funkcí byla zrušena.',
   emptyInviteOutputHint: 'Nejprve vložte zvací odkaz.',
   pastedOverridesLoadedNotice: (flags) => `Převzato z vloženého odkazu: ${flags}`,
   pastedOverridesKeptNotice: (flags) =>
-    `Vložený odkaz obsahoval jiná přepsání (${flags}) — ponechány vaše volby níže.`,
-  loadPastedOverridesBtn: 'Načíst z odkazu',
+    `Vložený odkaz obsahoval jiná přepsání (${flags}). Vaše volby níže zůstaly zachovány.`,
+  loadPastedOverridesBtn: 'Nahradit volbami z odkazu',
   testingHint:
     'Pro vyzkoušení otevřete odkaz v novém soukromém okně. Přepsání platí v kartě, dokud ji nezavřete.',
+  testingInviteSnowHint: 'Sněžení se zobrazí až po vstupu do výletu.',
   copyLinkBtn: 'Zkopírovat odkaz',
   copiedLinkBtn: 'Zkopírováno!',
   shareLinkBtn: 'Sdílet',
@@ -354,11 +362,13 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   busyPastingLabel: 'Pasting…',
   clearInputBtn: 'Clear',
   clipboardFailedErr: 'Could not read the clipboard. Please paste the link manually.',
+  clipboardEmptyErr: 'Clipboard is empty. Please paste the link manually.',
   invalidInviteErr: 'Paste a valid trip invite link containing #/t/<trip>?k=<secret>.',
+  invalidInviteOutputHint: 'Enter a valid invite link above to generate a URL.',
   linkGuestTitle: GLOSSARY.en.guestModeBadge,
   linkSnowTitle: 'Christmas snowfall',
   linkGuestCaveat: 'OFF requires an account.',
-  linkSnowCaveat: 'Hidden if the recipient turned snow off or uses reduced motion.',
+  linkSnowCaveat: 'Hidden if the recipient turned snow off in Profile or uses reduced motion.',
   overrideGlobalOption: 'Global',
   overrideGlobalOptionAria: (isOn) =>
     isOn === null ? 'Global (not loaded)' : `Global (currently ${isOn ? 'ON' : 'OFF'})`,
@@ -369,14 +379,14 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   overridesCountSummary: (count) => `Overrides in this link: ${count}`,
   overridesCountDisabledSummary: (count) => `Overrides in this link: ${count} — not applied right now`,
   resetOverridesBtn: 'Reset all to global',
-  overridesResetAnnouncement: 'Feature overrides reset.',
   emptyInviteOutputHint: 'Paste an invite link first.',
   pastedOverridesLoadedNotice: (flags) => `Taken from the pasted link: ${flags}`,
   pastedOverridesKeptNotice: (flags) =>
-    `Pasted link included different overrides (${flags}) — keeping your selections below.`,
-  loadPastedOverridesBtn: 'Load from link',
+    `Pasted link included different overrides (${flags}). Your selections below were kept.`,
+  loadPastedOverridesBtn: 'Replace with link’s flags',
   testingHint:
     'To test, open the link in a new private window. An override stays active in that tab until you close it.',
+  testingInviteSnowHint: 'Snow appears only after joining the trip.',
   copyLinkBtn: 'Copy link',
   copiedLinkBtn: 'Copied!',
   shareLinkBtn: 'Share',

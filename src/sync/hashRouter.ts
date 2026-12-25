@@ -534,6 +534,8 @@ export function extractKnownBrandBasePath(rawInput: string): KnownAppBasePath | 
           return known;
         }
       }
+      // Bind strictly to the first valid invite URL (same URL parsePastedInviteInput selects)
+      return null;
     } catch {
       continue;
     }

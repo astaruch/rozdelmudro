@@ -524,7 +524,8 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     });
     await repo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
 
-    // First verify null remoteConfig shows "Live: Not loaded" (never false "Live: Account-only")
+    // First verify null remoteConfig shows "Live: Not loaded" (never false "Live: Account-only") + Retry callout on Links
+    window.history.replaceState(null, '', '/rozdelmudro/');
     const getFlagsSpy = vi.spyOn(repo, 'getFeatureFlags').mockResolvedValue(null);
 
     renderApp(repo, 'en');
@@ -560,20 +561,30 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       }
     }
 
-    // Switch to Invite -> empty state shows helpful prompt, Copy disabled
+    // Null-remoteConfig Retry callout appears on Links and loads live config when clicked (B2)
+    expect(screen.getByTestId('admin-links-not-loaded-callout')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('admin-links-retry-flags-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-links-not-loaded-callout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('admin-console-live-status-badge')).toHaveTextContent(
+        'Live: Guest mode',
+      );
+    });
+
+    // Switch to Invite -> empty state shows helpful prompt, Copy disabled, testing hint hidden at 0 overrides
     fireEvent.click(screen.getByTestId('admin-links-kind-invite'));
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
       'Paste an invite link first.',
     );
     expect(screen.getByTestId('admin-links-copy-btn')).toBeDisabled();
+    expect(screen.queryByTestId('admin-links-testing-hint')).not.toBeInTheDocument();
 
-    // Smart non-clobbering paste: when all rows are Global, pasting a FinanceSplit expense link with flags auto-seeds them & preserves /financesplit/ + /e/exp_42
+    // Real onPaste event: pasting a FinanceSplit expense link with flags auto-seeds them & preserves /financesplit/ + /e/exp_42
     const inviteInput = screen.getByTestId('admin-links-invite-input');
-    fireEvent.change(inviteInput, {
-      target: {
-        value:
-          'https://astaruch.github.io/financesplit/#/t/alpy-2026/e/exp_42?k=secToken99&flag_guest=off&flag_snow=on',
-      },
+    const flaggedFinanceSplitUrl =
+      'https://astaruch.github.io/financesplit/#/t/alpy-2026/e/exp_42?k=secToken99&flag_guest=off&flag_snow=on';
+    fireEvent.paste(inviteInput, {
+      clipboardData: { getData: () => flaggedFinanceSplitUrl },
     });
     expect(screen.getByTestId('admin-links-flag-guestMode-off')).toHaveAttribute(
       'aria-checked',
@@ -589,11 +600,35 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
       '/financesplit/#/t/alpy-2026/e/exp_42?k=secToken99&flag_guest=off&flag_snow=on',
     );
+    expect(screen.getByTestId('admin-links-testing-hint')).toHaveTextContent(
+      'Snow appears only after joining the trip.',
+    );
 
-    // Pasting a different flagged link while manual overrides are active preserves manual choices & offers Load from link
-    fireEvent.change(inviteInput, {
-      target: {
-        value: 'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
+    // P2-2: pasting a PLAIN trip B link after auto-seeded link A MUST clear pasted flags (zero leakage!)
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () => 'https://astaruch.github.io/rozdelmudro/#/t/plain-trip?k=secPlain77',
+      },
+    });
+    expect(screen.getByTestId('admin-links-flag-guestMode-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      /\/rozdelmudro\/#\/t\/plain-trip\?k=secPlain77$/,
+    );
+
+    // Manual selection sets source='manual'; pasting a different flagged link keeps manual choices & offers Replace
+    fireEvent.click(screen.getByTestId('admin-links-flag-guestMode-off'));
+    fireEvent.click(screen.getByTestId('admin-links-flag-christmasSnow-on'));
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () =>
+          'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
       },
     });
     expect(screen.getByTestId('admin-links-flag-guestMode-off')).toHaveAttribute(
@@ -606,6 +641,7 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     );
     expect(screen.getByTestId('admin-links-load-pasted-btn')).toBeInTheDocument();
 
+    // Clicking "Replace with link's flags" replaces overrides & restores focus to the overridden radio (P2-3)
     fireEvent.click(screen.getByTestId('admin-links-load-pasted-btn'));
     expect(screen.getByTestId('admin-links-flag-guestMode-global')).toHaveAttribute(
       'aria-checked',
@@ -615,12 +651,14 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       'aria-checked',
       'true',
     );
+    expect(document.activeElement).toBe(screen.getByTestId('admin-links-flag-christmasSnow-off'));
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
       '/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
     );
 
-    // Reset all to global returns to plain invite URL and focuses the first flag's Global radio
+    // P2-1: Reset clears pasteNotice & lastPastedFlagsKeyRef and focuses first Global radio; re-pasting the same link reloads it!
     fireEvent.click(screen.getByTestId('admin-links-reset-overrides-btn'));
+    expect(screen.queryByTestId('admin-links-pasted-overrides-notice')).not.toBeInTheDocument();
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
       /\/rozdelmudro\/#\/t\/tatry-2026\?k=secToken88$/,
     );
@@ -628,8 +666,42 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       screen.getByTestId(`admin-links-flag-${FEATURE_FLAG_NAMES[0]}-global`),
     );
 
-    // Clear focuses the invite input
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () =>
+          'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
+      },
+    });
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-off')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    // Clear removes pasted overrides and focuses the invite input
     fireEvent.click(screen.getByTestId('admin-links-clear-btn'));
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
     expect(document.activeElement).toBe(inviteInput);
+
+    // Empty clipboard shows distinct empty-clipboard error (B3)
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: vi.fn(async () => '   ') },
+    });
+    try {
+      fireEvent.click(screen.getByTestId('admin-links-paste-btn'));
+      expect(await screen.findByTestId('admin-links-clipboard-error')).toHaveTextContent(
+        'Clipboard is empty.',
+      );
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 });

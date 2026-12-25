@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   FEATURE_FLAG_NAMES,
   FEATURE_FLAG_REGISTRY,
@@ -25,6 +25,8 @@ import {
   Card,
   CopyButton,
   copyTextWithFallback,
+  ErrorCircleIcon,
+  InfoCircleIcon,
   SegmentedControl,
   ShareIcon,
   SnowflakeIcon,
@@ -38,6 +40,7 @@ export interface AdminShareLinksTabProps {
 
 type ShareLinkKind = 'site' | 'invite';
 type FlagOverrideChoice = 'global' | 'on' | 'off';
+type OverridesSource = 'none' | 'manual' | 'pasted';
 
 interface PastedOverrideNotice {
   kind: 'loaded' | 'kept';
@@ -70,11 +73,17 @@ function areOverridesEqual(a: FeatureFlagOverrides, b: FeatureFlagOverrides): bo
   return true;
 }
 
+function isDeployedBrandBasePath(pathname: string | undefined): boolean {
+  if (!pathname) return false;
+  const normalized = pathname.endsWith('/') ? pathname : `${pathname}/`;
+  return normalized === '/rozdelmudro/' || normalized === '/financesplit/';
+}
+
 export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabProps) {
   const { locale, t } = useI18n();
   const s = getAdminFlagsStrings(locale);
   const uxs = getUxLayerStrings(locale);
-  const { allowUrlOverrides, remoteConfig } = useFeatureFlags();
+  const { allowUrlOverrides, remoteConfig, isFetchingFlags, refreshFlags } = useFeatureFlags();
 
   const overridableFlags = useMemo(
     () => FEATURE_FLAG_NAMES.filter((name) => FEATURE_FLAG_REGISTRY[name].allowUrlOverride),
@@ -87,17 +96,29 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   const [showInvalidInviteError, setShowInvalidInviteError] = useState<boolean>(false);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [pasteNotice, setPasteNotice] = useState<PastedOverrideNotice | null>(null);
-  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const [lastShareUsedNative, setLastShareUsedNative] = useState<boolean>(false);
   const pasteAction = useAsyncAction();
+  const retryFlagsAction = useAsyncAction();
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
+  const overridesRef = useRef<FeatureFlagOverrides>({});
+  const overridesSourceRef = useRef<OverridesSource>('none');
   const lastPastedFlagsKeyRef = useRef<string>('');
+  const pendingFocusIdRef = useRef<string | null>(null);
   const baseId = useId();
   const inviteInputId = `${baseId}-invite-input`;
   const inviteErrorId = `${baseId}-invite-error`;
   const firstFlagGlobalRadioId = overridableFlags[0]
     ? `${baseId}-flag-${overridableFlags[0]}-global`
     : undefined;
+
+  // Focus target radio after React commits updated aria-checked / tabIndex state
+  useEffect(() => {
+    const targetId = pendingFocusIdRef.current;
+    if (targetId && typeof document !== 'undefined') {
+      pendingFocusIdRef.current = null;
+      document.getElementById(targetId)?.focus();
+    }
+  }, [overrides, pasteNotice]);
 
   const overrideCount = useMemo(
     () =>
@@ -132,12 +153,12 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
       return { valid: false, empty: false, url: '' };
     }
     const matchedBasePath = extractKnownBrandBasePath(trimmed);
+    const shouldPreserveMatchedBasePath =
+      matchedBasePath !== null && isDeployedBrandBasePath(loc?.pathname);
     const effectiveLoc =
-      matchedBasePath && loc
+      shouldPreserveMatchedBasePath && loc
         ? { origin: loc.origin, pathname: matchedBasePath }
-        : matchedBasePath
-          ? { origin: 'https://astaruch.github.io', pathname: matchedBasePath }
-          : loc;
+        : loc;
     return {
       valid: true,
       empty: false,
@@ -151,7 +172,13 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   const isInviteInvalidVisible =
     linkKind === 'invite' && !generated.valid && !generated.empty && showInvalidInviteError;
 
-  function applyInviteInput(nextValue: string, validateImmediately: boolean) {
+  function commitOverrides(nextOverrides: FeatureFlagOverrides, nextSource: OverridesSource) {
+    overridesRef.current = nextOverrides;
+    overridesSourceRef.current = nextSource;
+    setOverrides(nextOverrides);
+  }
+
+  function applyInviteInput(nextValue: string, isExplicitPaste: boolean) {
     setPastedInvite(nextValue);
     setClipboardError(null);
     const trimmed = nextValue.trim();
@@ -159,6 +186,9 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
       setShowInvalidInviteError(false);
       setPasteNotice(null);
       lastPastedFlagsKeyRef.current = '';
+      if (overridesSourceRef.current === 'pasted') {
+        commitOverrides({}, 'none');
+      }
       return;
     }
 
@@ -166,7 +196,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     if (!parsed) {
       setPasteNotice(null);
       lastPastedFlagsKeyRef.current = '';
-      if (validateImmediately) {
+      if (isExplicitPaste) {
         setShowInvalidInviteError(true);
       }
       return;
@@ -177,19 +207,23 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     if (!pastedOverrides || Object.keys(pastedOverrides).length === 0) {
       setPasteNotice(null);
       lastPastedFlagsKeyRef.current = '';
+      if (overridesSourceRef.current === 'pasted') {
+        commitOverrides({}, 'none');
+      }
       return;
     }
 
     const label = formatOverridesLabel(pastedOverrides);
-    if (!label || label === lastPastedFlagsKeyRef.current) {
+    const dedupeKey = `${parsed.tripId}:${label}`;
+    if (!label || (!isExplicitPaste && dedupeKey === lastPastedFlagsKeyRef.current)) {
       return;
     }
-    lastPastedFlagsKeyRef.current = label;
+    lastPastedFlagsKeyRef.current = dedupeKey;
 
-    if (overrideCount === 0) {
-      setOverrides({ ...pastedOverrides });
+    if (overridesSourceRef.current !== 'manual') {
+      commitOverrides({ ...pastedOverrides }, 'pasted');
       setPasteNotice({ kind: 'loaded', flags: { ...pastedOverrides }, label });
-    } else if (!areOverridesEqual(overrides, pastedOverrides)) {
+    } else if (!areOverridesEqual(overridesRef.current, pastedOverrides)) {
       setPasteNotice({ kind: 'kept', flags: { ...pastedOverrides }, label });
     } else {
       setPasteNotice(null);
@@ -197,23 +231,49 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   }
 
   function handleFlagChoiceChange(name: FeatureFlagName, next: FlagOverrideChoice) {
-    setOverrides((prev) => {
-      const updated: FeatureFlagOverrides = { ...prev };
-      if (next === 'global') {
-        delete updated[name];
-      } else {
-        updated[name] = next === 'on';
-      }
-      return updated;
-    });
+    const updated: FeatureFlagOverrides = { ...overridesRef.current };
+    if (next === 'global') {
+      delete updated[name];
+    } else {
+      updated[name] = next === 'on';
+    }
+    const nextCount = Object.keys(updated).length;
+    commitOverrides(updated, nextCount > 0 ? 'manual' : 'none');
+    setPasteNotice(null);
   }
 
   function handleResetOverrides() {
-    setOverrides({});
-    setLiveAnnouncement(s.overridesResetAnnouncement);
-    if (firstFlagGlobalRadioId && typeof document !== 'undefined') {
-      document.getElementById(firstFlagGlobalRadioId)?.focus();
+    if (firstFlagGlobalRadioId) {
+      pendingFocusIdRef.current = firstFlagGlobalRadioId;
     }
+    commitOverrides({}, 'none');
+    setPasteNotice(null);
+    lastPastedFlagsKeyRef.current = '';
+  }
+
+  function handleReplaceWithPastedOverrides() {
+    if (!pasteNotice) return;
+    const nextFlags = { ...pasteNotice.flags };
+    const firstOverriddenFlag = overridableFlags.find(
+      (name) =>
+        Object.prototype.hasOwnProperty.call(nextFlags, name) &&
+        typeof nextFlags[name] === 'boolean',
+    );
+    if (firstOverriddenFlag) {
+      pendingFocusIdRef.current = `${baseId}-flag-${firstOverriddenFlag}-${
+        nextFlags[firstOverriddenFlag] ? 'on' : 'off'
+      }`;
+    } else if (firstFlagGlobalRadioId) {
+      pendingFocusIdRef.current = firstFlagGlobalRadioId;
+    }
+    commitOverrides(nextFlags, 'pasted');
+    setPasteNotice({ ...pasteNotice, kind: 'loaded' });
+  }
+
+  async function handleRetryFlags() {
+    await retryFlagsAction.run(async () => {
+      await refreshFlags({ force: true });
+    });
   }
 
   async function handlePasteClipboard() {
@@ -227,6 +287,8 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             applyInviteInput(text.trim(), true);
             return;
           }
+          setClipboardError(s.clipboardEmptyErr);
+          return;
         }
         if (isCurrent()) {
           setClipboardError(s.clipboardFailedErr);
@@ -277,13 +339,41 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
         ? s.overridesCountSummary(overrideCount)
         : s.overridesCountDisabledSummary(overrideCount);
 
+  const showTestingHint = generated.valid && overrideCount > 0 && allowUrlOverrides;
+  const inviteOnExtraHints =
+    showTestingHint && linkKind === 'invite'
+      ? overridableFlags
+          .map((name) => {
+            const hintKey = ADMIN_FLAG_PRESENTATION[name].inviteOnHintKey;
+            return hintKey && overrides[name] === true ? s[hintKey] : null;
+          })
+          .filter((hint): hint is string => hint !== null)
+      : [];
+
   return (
     <Card padding="md" data-testid="admin-share-links-panel" className="space-y-4">
       <h3 className="text-sm sm:text-base font-bold text-[var(--rm-text)]">{s.linksHeading}</h3>
 
-      <div role="status" aria-live="polite" className="sr-only">
-        {liveAnnouncement}
-      </div>
+      {remoteConfig === null && !isFetchingFlags && (
+        <Callout
+          variant="neutral"
+          size="xs"
+          data-testid="admin-links-not-loaded-callout"
+          actions={
+            <Button
+              variant="secondary"
+              size="xs"
+              busy={retryFlagsAction.isBusy}
+              data-testid="admin-links-retry-flags-btn"
+              onClick={() => void handleRetryFlags()}
+            >
+              {s.flagsRetryBtn}
+            </Button>
+          }
+        >
+          {s.flagsLoadErrorText}
+        </Callout>
+      )}
 
       {!allowUrlOverrides && (
         <Callout
@@ -345,7 +435,12 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             onChange={(e) => applyInviteInput(e.target.value, false)}
             onPaste={(e) => {
               const pasted = e.clipboardData?.getData('text');
-              if (typeof pasted === 'string' && pasted.length > 0) {
+              if (typeof pasted !== 'string' || pasted.length === 0) return;
+              const target = e.currentTarget;
+              const isEmptyOrFullySelected =
+                pastedInvite.length === 0 ||
+                (target.selectionStart === 0 && target.selectionEnd === pastedInvite.length);
+              if (isEmptyOrFullySelected || parsePastedInviteInput(pasted) !== null) {
                 e.preventDefault();
                 applyInviteInput(pasted, true);
               }
@@ -359,6 +454,33 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             data-testid="admin-links-invite-input"
             className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] text-base font-mono"
           />
+          {/* Permanently reserved error/status slot prevents blur-time layout shifts from swallowing clicks */}
+          <div className="min-h-[2.75rem] flex items-start">
+            {isInviteInvalidVisible ? (
+              <p
+                id={inviteErrorId}
+                role="alert"
+                data-testid="admin-links-invalid-error"
+                className="inline-flex items-start gap-1.5 text-xs font-medium text-[var(--rm-neg)] leading-snug break-words"
+              >
+                <ErrorCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{s.invalidInviteErr}</span>
+              </p>
+            ) : clipboardError ? (
+              <p
+                role="alert"
+                data-testid="admin-links-clipboard-error"
+                className="inline-flex items-start gap-1.5 text-xs font-medium text-[var(--rm-neg)] leading-snug break-words"
+              >
+                <ErrorCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{clipboardError}</span>
+              </p>
+            ) : (
+              <p className="text-xs text-[var(--rm-muted)] leading-snug">
+                {s.emptyInviteOutputHint}
+              </p>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
@@ -382,6 +504,9 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
                   setClipboardError(null);
                   setPasteNotice(null);
                   lastPastedFlagsKeyRef.current = '';
+                  if (overridesSourceRef.current === 'pasted') {
+                    commitOverrides({}, 'none');
+                  }
                   inviteInputRef.current?.focus();
                 }}
               >
@@ -389,49 +514,42 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
               </Button>
             )}
           </div>
-          {clipboardError && (
-            <Callout variant="danger" size="xs" role="alert" data-testid="admin-links-clipboard-error">
-              {clipboardError}
-            </Callout>
-          )}
-          {isInviteInvalidVisible && (
-            <Callout
-              variant="danger"
-              size="xs"
-              role="alert"
-              id={inviteErrorId}
-              data-testid="admin-links-invalid-error"
-            >
-              {s.invalidInviteErr}
-            </Callout>
-          )}
-          {pasteNotice && (
-            <Callout
-              variant="info"
-              size="xs"
+          {/* Pre-mounted polite live region keeps screen-reader announcements reliable while keeping action button outside role="status" */}
+          <div
+            className={
+              pasteNotice
+                ? 'rounded-lg border border-[var(--rm-diff-border)] bg-[var(--rm-diff-bg)] text-[var(--rm-diff-fg)] px-3 py-2 text-xs space-y-2'
+                : 'sr-only'
+            }
+          >
+            <div
               role="status"
-              data-testid="admin-links-pasted-overrides-notice"
-              actions={
-                pasteNotice.kind === 'kept' ? (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    data-testid="admin-links-load-pasted-btn"
-                    onClick={() => {
-                      setOverrides({ ...pasteNotice.flags });
-                      setPasteNotice({ ...pasteNotice, kind: 'loaded' });
-                    }}
-                  >
-                    {s.loadPastedOverridesBtn}
-                  </Button>
-                ) : undefined
-              }
+              aria-live="polite"
+              data-testid={pasteNotice ? 'admin-links-pasted-overrides-notice' : undefined}
+              className="flex items-start gap-2"
             >
-              {pasteNotice.kind === 'loaded'
-                ? s.pastedOverridesLoadedNotice(pasteNotice.label)
-                : s.pastedOverridesKeptNotice(pasteNotice.label)}
-            </Callout>
-          )}
+              {pasteNotice && <InfoCircleIcon className="mt-0.5 h-4 w-4 shrink-0" />}
+              <span className="min-w-0 flex-1 break-words">
+                {pasteNotice
+                  ? pasteNotice.kind === 'loaded'
+                    ? s.pastedOverridesLoadedNotice(pasteNotice.label)
+                    : s.pastedOverridesKeptNotice(pasteNotice.label)
+                  : ''}
+              </span>
+            </div>
+            {pasteNotice?.kind === 'kept' && (
+              <div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  data-testid="admin-links-load-pasted-btn"
+                  onClick={handleReplaceWithPastedOverrides}
+                >
+                  {s.loadPastedOverridesBtn}
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -439,7 +557,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
         <div className="space-y-1.5">
           <div className="text-xs font-bold text-[var(--rm-text)]">{s.fieldFlagOverrides}</div>
           <div className="divide-y divide-[var(--rm-border)] border-y border-[var(--rm-border)]">
-            {overridableFlags.map((name, idx) => {
+            {overridableFlags.map((name) => {
               const def = FEATURE_FLAG_REGISTRY[name];
               const pres = ADMIN_FLAG_PRESENTATION[name];
               const current: FlagOverrideChoice =
@@ -514,18 +632,20 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
                     options={[
                       {
                         value: 'global',
-                        id: idx === 0 ? firstFlagGlobalRadioId : undefined,
+                        id: `${baseId}-flag-${name}-global`,
                         label: s.overrideGlobalOption,
                         ariaLabel: s.overrideGlobalOptionAria(liveGlobalOn),
                         testId: `admin-links-flag-${name}-global`,
                       },
                       {
                         value: 'on',
+                        id: `${baseId}-flag-${name}-on`,
                         label: s.badgeOn,
                         testId: `admin-links-flag-${name}-on`,
                       },
                       {
                         value: 'off',
+                        id: `${baseId}-flag-${name}-off`,
                         label: s.badgeOff,
                         testId: `admin-links-flag-${name}-off`,
                       },
@@ -536,7 +656,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             })}
           </div>
 
-          <div className="min-h-[48px] pt-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-1.5 min-h-[44px] flex flex-wrap items-center justify-between gap-2">
             <p
               role="status"
               aria-live="polite"
@@ -574,7 +694,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
               data-testid="admin-links-generated-url"
               className="text-xs text-[var(--rm-muted)]"
             >
-              {generated.empty ? s.emptyInviteOutputHint : '—'}
+              {generated.empty ? s.emptyInviteOutputHint : s.invalidInviteOutputHint}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
@@ -600,7 +720,16 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
               testId="admin-links-share-btn"
             />
           </div>
-          <p className="text-xs text-[var(--rm-muted)] leading-snug">{s.testingHint}</p>
+          {showTestingHint && (
+            <p
+              data-testid="admin-links-testing-hint"
+              className="text-xs text-[var(--rm-muted)] leading-snug"
+            >
+              {inviteOnExtraHints.length > 0
+                ? `${s.testingHint} ${inviteOnExtraHints.join(' ')}`
+                : s.testingHint}
+            </p>
+          )}
         </div>
       </div>
     </Card>

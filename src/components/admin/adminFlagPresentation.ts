@@ -23,6 +23,7 @@ export interface AdminFlagPresentation {
   readonly flagsTitleKey: AdminFlagsStringKey;
   readonly flagsDescKey: AdminFlagsStringKey;
   readonly linkCaveatKey: AdminFlagsStringKey;
+  readonly inviteOnHintKey?: AdminFlagsStringKey;
   readonly confirmKey: AdminFlagsConfirmKey;
   readonly switchTestId: string;
   readonly badgeTestId: string;
@@ -45,6 +46,7 @@ export const ADMIN_FLAG_PRESENTATION: Readonly<Record<FeatureFlagName, AdminFlag
       flagsTitleKey: 'snowFlagTitle',
       flagsDescKey: 'snowFlagDesc',
       linkCaveatKey: 'linkSnowCaveat',
+      inviteOnHintKey: 'testingInviteSnowHint',
       confirmKey: 'confirmSnowOnly',
       switchTestId: 'admin-flag-christmas-snow-switch',
       badgeTestId: 'admin-flag-christmas-snow-badge',
