@@ -313,7 +313,7 @@ async function main() {
   const chunkCache = new Map();
   let keptChunks = 0;
   let vendorSkippedChunks = 0;
-  let missingMapChunks = 0;
+  const missingMapFiles = [];
   const loadChunk = async (chunkUrl) => {
     const match = chunkUrl.match(/\/assets\/([^/?#]+\.js)(?:$|\?)/);
     if (!match) return null;
@@ -323,7 +323,7 @@ async function main() {
     const jsPath = resolve(distDir, 'assets', fileName);
     const mapPath = `${jsPath}.map`;
     if (!existsSync(jsPath) || !existsSync(mapPath)) {
-      missingMapChunks += 1;
+      missingMapFiles.push(fileName);
       chunkCache.set(fileName, null);
       return null;
     }
@@ -483,8 +483,10 @@ async function main() {
       console.log(`  - ${c.file}${tag}`);
     }
   }
+  const missingSuffix =
+    missingMapFiles.length > 0 ? ` (${missingMapFiles.join(', ')})` : '';
   console.log(
-    `[visual-coverage] Chunks: kept=${keptChunks}, vendorSkipped=${vendorSkippedChunks}, missingMap=${missingMapChunks}`,
+    `[visual-coverage] Chunks: kept=${keptChunks}, vendorSkipped=${vendorSkippedChunks}, missingMap=${missingMapFiles.length}${missingSuffix}`,
   );
   console.log('');
 

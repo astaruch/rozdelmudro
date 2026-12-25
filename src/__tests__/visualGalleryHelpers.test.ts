@@ -598,6 +598,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       expect(registry.flowIdByToken.get(String(flow.id))).toBe(flow.id);
       expect(registry.flowIdByToken.get(flow.slug.toLowerCase())).toBe(flow.id);
     }
+    expect(registry.validFlowLabels).toHaveLength(VISUAL_FLOWS.length);
 
     expect(() => validateFiltersPreflight('', undefined)).toThrow(/Invalid empty --scenarios filter/);
     expect(() => validateFiltersPreflight(undefined, '')).toThrow(/Invalid empty --flows filter/);

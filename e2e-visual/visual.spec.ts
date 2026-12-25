@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 import { collectVisibleReactComponents, writeScenarioCoverageRaw } from './coverageProbe';
 import {
   collectQualityMetrics,
+  freezeClock,
   installDeterministicEnvironment,
   waitForVisualReady,
 } from './determinism';
@@ -90,9 +91,8 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       // Lean baseline pass: skip AxeBuilder, layout metrics, gallery PNGs, and metadata writes
       // because the HEAD pass overwrites them immediately afterward.
       if (visualMode === 'baseline') {
-        const frozenNow = await page.evaluate(() => Date.now());
-        await page.clock.pauseAt(frozenNow);
         try {
+          await freezeClock(page);
           await expect.soft(page).toHaveScreenshot(primaryImageName, {
             fullPage: primaryFullPage,
             animations: 'disabled',
@@ -117,9 +117,8 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       // Freeze fake clock around the primary capture + comparison so timed UI states
       // (e.g., B03's 3s Undo row) cannot expire during a 10s toHaveScreenshot retry,
       // then resume before collectQualityMetrics so AxeBuilder async timers run normally.
-      const frozenNow = await page.evaluate(() => Date.now());
-      await page.clock.pauseAt(frozenNow);
       try {
+        await freezeClock(page);
         // Always save current capture to visual-gallery/images/ before asserting
         // so the interactive review gallery remains complete even when a diff fails.
         await page.screenshot({
