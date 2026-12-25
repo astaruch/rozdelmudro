@@ -50,12 +50,13 @@ Define **read-only** explicitly: zero edits to tracked or untracked repo files, 
    - *Tool mapping:* Antigravity → `research` subagent (`Model: "inherit"` when main chat runs the flagship model; never escalate to `Model: "pro"` — if main chat itself runs a lightweight model, flag high-risk T2 work for the user); Claude Code → read-only `Explore` / `Agent` (`opus`) with explicit no-write rule; other agents → fresh read-only session.
    - Include the mandatory leaf-reviewer line in every brief: `"You are a leaf reviewer — apply the rubric only; do not launch reviewers or emit handovers."`
    - Instruct it to read actual files on disk (using the orchestrator's captured git/test context if `git` or cache-writing runners fail in sandbox) and return `file:line` citations, `P0`–`P3` + `INFO` severity, and a verdict (`GO` / `GO WITH MINOR CAVEATS` / `NO-GO`).
+   - **Persist verbatim internal report immediately:** As soon as each internal reviewer completes, save its exact verbatim Markdown report to `<Artifact Directory Path>/scratch/internal-cold-audit-<repo>-<ref-slug>-r<N>.md` (or `internal-ux-review-<repo>-<ref-slug>-r<N>.md` for split UX passes; append `-a`/`-b` in 2-reviewer `single-provider` mode). Keep blind isolation strict (no sibling/external reviewer may read `<Artifact Directory Path>/scratch/`).
 2. **External Cold Reviewer (Second model provider — e.g., Claude Code / Opus):**
    - Immediately after spawning the internal reviewer(s) (without waiting for them), output a copy-ready terminal launch block (`cd <repo-path>` + `claude --model opus`) directly above each **self-contained fenced `markdown` handover prompt** and end your turn so the user can run the external reviewer(s) in parallel.
    - Use **unconditional** file-output wording (never `"inline OR file"`): instruct the external reviewer that it is a **leaf reviewer** (apply the rubric only; never launch sub-reviewers or emit handovers), make zero edits in the repo, skip prior reports in `/tmp` or `~/.gemini`, write the full report to `/tmp/external-cold-audit-<repo>-<ref-slug>-r<N>.md` (and/or `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md` for UX, where `<ref-slug>` replaces `/` with `-`), reply in chat with only the written file path, and ask if the user also wants the report printed in chat.
 3. **Non-Hanging User Checkpoint (`Done` / `Skipped`):**
    - Never poll, set a timer, or block indefinitely waiting for the external pass. End the turn asking the user to reply **`Done`** (once the external report file is ready) or **`Skipped`** (if they choose not to run the external reviewer).
-   - If the internal reviewer finishes before the user replies, summarize that the internal review is ready and restate the short **`Done`** / **`Skipped`** choice without auto-proceeding past the stop gate. Conversely, if the user replies **`Done`** or **`Skipped`** before an in-flight internal reviewer finishes, wait for that internal reviewer to complete before reconciling.
+   - If the internal reviewer finishes before the user replies, save it to scratch immediately, emit a clickable `[basename](file:///...)` link to the saved internal report file alongside a brief ready note, and restate the short **`Done`** / **`Skipped`** choice without auto-proceeding past the stop gate. Conversely, if the user replies **`Done`** or **`Skipped`** before an in-flight internal reviewer finishes, wait for that internal reviewer to complete before reconciling.
    - On **`Done`**: read and archive **only the exact report file path(s) issued in this round's handover** (never glob `/tmp/external-*.md`, which can pull unrelated repos or prior rounds) into the session scratch archive (e.g., `<Artifact Directory Path>/scratch/` in Antigravity), then run Step 3 reconciliation.
    - On **`Skipped`**: for **T1**, proceed immediately to Step 4 using the internal review labeled **`internal-only (external skipped)`**; for **T2**, launch a second disjoint internal reviewer (`single-provider`) before the final verdict unless the user explicitly requested a 1-reviewer `internal-only` pass (never claim dual-model verification).
 4. **Single-Provider Fallback (Explicit Upfront Opt-Out):** If the user explicitly opts out upfront (offline, rate-limited, `"single-provider"` / `"no Opus"`), run **two internal cold reviewers with disjoint lens assignments** for **T2** (and 1 or 2 for **T1** as requested), label the report **`single-provider`** (or **`internal-only`** if 1 ran), and note that explicitly in the verdict.
@@ -67,13 +68,14 @@ Define **read-only** explicitly: zero edits to tracked or untracked repo files, 
 When reviewers disagree:
 - **Never average opinions or guess.**
 - Verify every contested claim against **primary ground truth**: installed package/tarball source (matching lockfile integrity), empirical local runtime/emulator test, or verbatim official vendor documentation.
-- **Anti-bias rule:** The reconciler (often the author agent) **may not downgrade** a reviewer's finding without citing primary evidence, and must link both raw reports.
+- **Anti-bias rule:** The reconciler (often the author agent) **may not downgrade** a reviewer's finding without citing primary evidence, and must emit clickable `[basename](file:///...)` links to **every raw report produced this round** in `<Artifact Directory Path>/scratch/`.
 
 ---
 
 ## Step 4 — Deliver One Unified Report, Enforce Round Cap & Hard-Stop
 
 1. Present **one unified report** containing:
+   - **Source Reports** (clickable `[basename](file:///...)` links to every raw report produced this round in `<Artifact Directory Path>/scratch/` right at the top)
    - **Executive Verdict Table** (Reviewer 1 vs. Reviewer 2 vs. Reconciled Ground Truth, noting `dual-model`, `single-provider`, or `internal-only (external skipped)`)
    - **Reconciled Disagreements** (confirmed bugs vs. disproven false positives with primary evidence)
    - **Prioritized Action List** split cleanly into **Group A — Fix Now** (`P0`/`P1` + quick accuracy polish) and **Group B — Defer / Follow-Up**

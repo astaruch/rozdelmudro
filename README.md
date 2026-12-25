@@ -106,6 +106,8 @@ RozdelMúdro runs as a free, ad-free personal project with clear privacy boundar
 
 ## Developer Guide & Technical Documentation
 
+[![CI](https://github.com/astaruch/rozdelmudro/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/astaruch/rozdelmudro/actions/workflows/ci.yml)
+
 - [`AGENTS.md`](./AGENTS.md) & [`CONTRIBUTING.md`](./CONTRIBUTING.md) — Engineering, zero-PII, CSS, SK/CS/EN localization, and docs-sync guardrails.
 - [`docs/SPEC.md`](./docs/SPEC.md) — Complete audited product & technical specification.
 - [`docs/CLOUD_SETUP.md`](./docs/CLOUD_SETUP.md) — Cloud setup, App Check, API key restrictions, quotas, maintainer bootstrap, and keyless GitHub Actions OIDC setup.

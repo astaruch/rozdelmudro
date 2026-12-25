@@ -1,0 +1,159 @@
+name: Visual Review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - '!src/__tests__/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig*.json'
+      - 'e2e-visual/**'
+      - 'playwright.visual.config.ts'
+      - 'scripts/run-visual-diff.mjs'
+      - 'scripts/generate-visual-gallery.mjs'
+      - '.github/workflows/visual-review.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    name: Visual Diff Review (iPhone 15 · Light)
+    # Never run PR-controlled gallery HTML artifacts for fork PRs to avoid running untrusted JS.
+    if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout PR merge commit with base parent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install Chromium headless shell and system dependencies
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+
+      - name: Run visual regression diff against PR base (HEAD^1)
+        id: visual_diff
+        run: |
+          set +e
+          node scripts/run-visual-diff.mjs --mode=diff --base=HEAD^1
+          DIFF_EXIT=$?
+          set -e
+          echo "exit_code=${DIFF_EXIT}" >> "$GITHUB_OUTPUT"
+          HAS_FINDINGS=$(node -e '
+            const fs = require("node:fs");
+            const p = "visual-gallery/manifest.json";
+            if (!fs.existsSync(p)) {
+              console.log("false");
+              process.exit(0);
+            }
+            try {
+              const s = JSON.parse(fs.readFileSync(p, "utf8")).summary || {};
+              console.log((s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false");
+            } catch {
+              console.log("true");
+            }
+          ')
+          echo "has_findings=${HAS_FINDINGS}" >> "$GITHUB_OUTPUT"
+          if [ "$DIFF_EXIT" -ne 0 ] && [ "$DIFF_EXIT" -ne 2 ]; then
+            exit "$DIFF_EXIT"
+          fi
+
+      - name: Write visual review summary
+        if: '!cancelled()'
+        env:
+          DIFF_EXIT: ${{ steps.visual_diff.outputs.exit_code }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const out = process.env.GITHUB_STEP_SUMMARY;
+            const rawExit = process.env.DIFF_EXIT || "";
+            const exitLabel = /^\d+$/.test(rawExit) ? rawExit : "unknown";
+            const rawSha = process.env.PR_HEAD_SHA || "";
+            const shaLabel = /^[0-9a-fA-F]{7,40}$/.test(rawSha) ? rawSha.slice(0, 12) : "unknown";
+            const safeId = (id) => String(id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "UNKNOWN";
+            const lines = [`### Visual Review (iPhone 15 · Light · \`${shaLabel}\`)`, ""];
+            if (!fs.existsSync("visual-gallery/manifest.json")) {
+              lines.push(`No manifest generated (exit code: \`${exitLabel}\`).`);
+              if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
+              process.exit(0);
+            }
+            let m;
+            try {
+              m = JSON.parse(fs.readFileSync("visual-gallery/manifest.json", "utf8"));
+              if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("invalid");
+            } catch {
+              lines.push(`Manifest unreadable (exit code: \`${exitLabel}\`).`);
+              if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
+              process.exit(1);
+            }
+            const s = m.summary || {};
+            lines.push(
+              "| Total | Same | Changed | New (no baseline) | Base failed | Failed | Axe | Overflow | Console errors |",
+              "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+              `| ${s.total ?? 0} | ${s.same ?? 0} | ${s.changed ?? 0} | ${s.newNoBaseline ?? 0} | ${s.baseFailed ?? 0} | ${s.failed ?? 0} | ${s.axeTotal ?? 0} | ${s.overflowTotal ?? 0} | ${s.consoleErrorTotal ?? 0} |`,
+              "",
+            );
+            if (m.identicalBundle) {
+              lines.push("Base and HEAD share an identical `rm-build-id` (single HEAD pass).");
+            }
+            if (s.baseCrashed) {
+              lines.push("- **Base pass crashed:** baseline comparison incomplete.");
+            }
+            const scenarios = Array.isArray(m.scenarios) ? m.scenarios : [];
+            const listBy = (status, label) => {
+              const ids = scenarios.filter((sc) => sc.diffStatus === status).map((sc) => safeId(sc.id));
+              if (ids.length > 0) lines.push(`- **${label}:** \`${ids.join("`, `")}\``);
+            };
+            listBy("changed", "Changed");
+            listBy("new-no-baseline", "New (no baseline)");
+            listBy("base-failed", "Base failed");
+            listBy("failed", "Failed");
+            const listMetric = (pred, label) => {
+              const ids = scenarios.filter(pred).map((sc) => safeId(sc.id));
+              if (ids.length > 0) lines.push(`- **${label}:** \`${ids.join("`, `")}\``);
+            };
+            listMetric((sc) => (sc.metrics?.axeViolations || 0) > 0, "Axe findings");
+            listMetric((sc) => (sc.metrics?.overflowPx || 0) > 0 || (sc.metrics?.maxRightOverflowPx || 0) > 1, "Horizontal overflow");
+            listMetric((sc) => (sc.metrics?.consoleErrors?.length || 0) > 0, "Console errors");
+            lines.push("", "_Scope note: covers iPhone 15 Light mode only; does not replace 344px–4K, Dark mode, or README screenshots._");
+            if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
+          '
+
+      - name: Upload visual review gallery artifact
+        if: "!cancelled() && steps.visual_diff.outputs.exit_code != '' && (steps.visual_diff.outputs.exit_code != '0' || steps.visual_diff.outputs.has_findings == 'true')"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-review-gallery
+          retention-days: 5
+          if-no-files-found: ignore
+          path: |
+            visual-gallery/index.html
+            visual-gallery/manifest.json
+            visual-gallery/images/**
+
+      - name: Fail on visual quality findings
+        if: steps.visual_diff.outputs.has_findings == 'true'
+        run: |
+          echo "::error::Visual review reported quality findings (axe, overflow, console errors, base crash, or unreadable manifest). Inspect the uploaded visual-review-gallery artifact."
+          exit 1
