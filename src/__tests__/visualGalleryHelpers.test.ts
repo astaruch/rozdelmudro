@@ -611,4 +611,29 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(() => validateVisualWorkersEnv(undefined)).not.toThrow();
     expect(() => validateVisualWorkersEnv('')).not.toThrow();
   });
+
+  it('enforces fork-safe, least-privilege, SHA-pinned invariants in visual-review.yml', () => {
+    const workflowPath = resolve(process.cwd(), '.github/workflows/visual-review.yml');
+    const yml = readFileSync(workflowPath, 'utf8');
+
+    expect(yml).toContain('pull_request:');
+    expect(yml).not.toContain('pull_request_target');
+    expect(yml).toContain('contents: read');
+    expect(yml).toContain('persist-credentials: false');
+    expect(yml).toContain('fetch-depth: 2');
+    expect(yml).toContain('github.event.pull_request.head.repo.full_name == github.repository');
+    expect(yml).toContain('--mode=diff --base=HEAD^1');
+    expect(yml).toContain('retention-days: 5');
+    expect(yml).not.toContain('visual-gallery/.meta');
+    expect(yml).not.toContain('visual-gallery/.flows.json');
+    expect(yml).not.toContain('visual-gallery/playwright-results.json');
+
+    const usesMatches = Array.from(yml.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)).map(
+      (m) => m[1] ?? '',
+    );
+    expect(usesMatches.length).toBeGreaterThanOrEqual(3);
+    for (const ref of usesMatches) {
+      expect(ref).toMatch(/^[^@]+@[0-9a-f]{40}$/);
+    }
+  });
 });
