@@ -1,9 +1,18 @@
+import { availableParallelism } from 'node:os';
 import { defineConfig } from '@playwright/test';
 
 const baseURL = process.env.VISUAL_BASE_URL || 'http://127.0.0.1:4181/rozdelmudro/';
+const parsedWorkers = Number.parseInt(process.env.VISUAL_WORKERS || '', 10);
+const workers =
+  Number.isInteger(parsedWorkers) && parsedWorkers >= 1
+    ? parsedWorkers
+    : availableParallelism() >= 4
+      ? 3
+      : 1;
 
 export default defineConfig({
   testDir: './e2e-visual',
+  globalSetup: './e2e-visual/globalSetup.ts',
   snapshotPathTemplate: '{testDir}/../.visual-baselines/{projectName}/{arg}{ext}',
   outputDir: './test-results-visual',
   updateSnapshots: 'none',
@@ -16,8 +25,8 @@ export default defineConfig({
       maxDiffPixels: 0,
     },
   },
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: true,
+  workers,
   retries: 0,
   forbidOnly: Boolean(process.env.CI),
   reporter: [
