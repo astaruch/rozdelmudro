@@ -2205,7 +2205,7 @@ function buildHtml(manifest) {
 
     if (cov.stale || !cov.complete || MANIFEST.filtered) {
       const reasons = [];
-      if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios)');
+      if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios/--flows)');
       if (!cov.complete) reasons.push('coverage run was partial (' + cov.capturedCount + '/' + cov.totalScenarios + ' scenarios, failed=' + (cov.failedCount || 0) + ')');
       if (cov.shaMismatch) reasons.push('coverage SHA (' + cov.headSha + ') differs from gallery SHA (' + MANIFEST.headSha + ')');
       if (cov.isDirty) reasons.push('working tree had uncommitted changes (' + MANIFEST.headSha + ')');
@@ -2636,7 +2636,9 @@ function main() {
       };
     });
 
-  const isFiltered = Boolean(opts.scenarios || opts.flows);
+  const hasTokens = (raw) =>
+    typeof raw === 'string' && raw.split(',').some((t) => t.trim().length > 0);
+  const isFiltered = hasTokens(opts.scenarios) || hasTokens(opts.flows);
 
   // Validate graph edge integrity so stale/renamed targets never silently break flowcharts
   if (!isFiltered) {

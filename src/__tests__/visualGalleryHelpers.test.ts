@@ -566,5 +566,22 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(() => resolveActiveScenarios({ scenarios, flows, flowIdsRaw: '99' })).toThrow(
       /Unknown flow filter\(s\): 99.*Valid flows: 1 \(entry-home\), 4 \(expense-form\)/,
     );
+    expect(() => resolveActiveScenarios({ scenarios, flows, flowIdsRaw: ' , ' })).toThrow(
+      /Invalid empty --flows filter/,
+    );
+    expect(() => resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: ',,,' })).toThrow(
+      /Invalid empty --scenarios filter/,
+    );
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01, H01, E01' }).map(
+        (s) => s.id,
+      ),
+    ).toEqual(['E01', 'H01']);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, flowIdsRaw: 'Expense-Form,4' }).map((s) => s.id),
+    ).toEqual(['F01', 'F02']);
+    expect(() => resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'h01' })).toThrow(
+      /Unknown scenario ID\(s\): h01/,
+    );
   });
 });

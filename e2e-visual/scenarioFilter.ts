@@ -1,11 +1,15 @@
 import type { FlowMeta, VisualScenario } from './types';
 
-function splitTokens(raw?: string): string[] {
+function splitTokens(raw: string | undefined, label: string): string[] {
   if (!raw) return [];
-  return raw
+  const tokens = raw
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  if (tokens.length === 0) {
+    throw new Error(`Invalid empty ${label} filter "${raw}". Provide at least one valid entry.`);
+  }
+  return tokens;
 }
 
 export interface ResolveActiveScenariosInput {
@@ -26,8 +30,8 @@ export function resolveActiveScenarios({
   scenarioIdsRaw,
   flowIdsRaw,
 }: ResolveActiveScenariosInput): VisualScenario[] {
-  const scenarioTokens = splitTokens(scenarioIdsRaw);
-  const flowTokens = splitTokens(flowIdsRaw);
+  const scenarioTokens = splitTokens(scenarioIdsRaw, '--scenarios');
+  const flowTokens = splitTokens(flowIdsRaw, '--flows');
 
   if (scenarioTokens.length === 0 && flowTokens.length === 0) {
     return [...scenarios];

@@ -132,6 +132,27 @@ describe('build-visual-coverage helpers', () => {
       chunkHasInScopeSource({ sources: ['../../src/sync/SyncContext.tsx'] }, mapDir, rootDir),
     ).toBe(true);
 
+    expect(
+      chunkHasInScopeSource({ sources: ['file:///repo/src/App.tsx?v=1'] }, mapDir, rootDir),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
+        { sourceRoot: 'file:///repo/src', sources: ['components/ExpensesView.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['\0vite/modulepreload-polyfill.js', null as unknown as string] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(false);
+
     expect(chunkHasInScopeSource({ sources: [] }, mapDir, rootDir)).toBe(false);
+    expect(chunkHasInScopeSource(null, mapDir, rootDir)).toBe(false);
   });
 });

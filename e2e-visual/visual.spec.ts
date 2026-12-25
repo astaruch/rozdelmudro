@@ -105,7 +105,6 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         return;
       }
 
-      const metrics = await collectQualityMetrics(page, consoleErrors);
       const primaryImageAbs = resolve(IMAGES_DIR, primaryImageName);
       const tallImageAbs = tallImageName ? resolve(IMAGES_DIR, tallImageName) : null;
 
@@ -116,6 +115,17 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         fullPage: primaryFullPage,
         animations: 'disabled',
       });
+
+      if (visualMode === 'diff') {
+        await expect.soft(page).toHaveScreenshot(primaryImageName, {
+          fullPage: primaryFullPage,
+          animations: 'disabled',
+        });
+      }
+
+      // Run axe + DOM metrics AFTER the primary comparison so baseline and HEAD reach
+      // timed UI states (e.g., B03's 3-second Undo row) with matched timing.
+      const metrics = await collectQualityMetrics(page, consoleErrors);
 
       let tallCaptureDone = false;
       const writeMetadata = () => {
@@ -151,13 +161,6 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
           'utf8',
         );
       };
-
-      if (visualMode === 'diff') {
-        await expect.soft(page).toHaveScreenshot(primaryImageName, {
-          fullPage: primaryFullPage,
-          animations: 'disabled',
-        });
-      }
 
       if (tallImageAbs && scenario.tallModal) {
         await page.setViewportSize({ width: 393, height: 2400 });

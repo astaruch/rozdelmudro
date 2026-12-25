@@ -28,6 +28,20 @@ export default function globalSetup(): void {
     flowIdsRaw: process.env.VISUAL_FLOW_IDS,
   });
 
+  // Always validate flowchart edge integrity against the full registry, even on filtered runs.
+  const allKnownIds = new Set(VISUAL_SCENARIOS.map((s) => s.id));
+  const danglingEdges: string[] = [];
+  for (const s of VISUAL_SCENARIOS) {
+    for (const edge of s.next || []) {
+      if (!allKnownIds.has(edge.to)) {
+        danglingEdges.push(`${s.id} -> ${edge.to}`);
+      }
+    }
+  }
+  if (danglingEdges.length > 0) {
+    console.warn(`[visual] WARNING: dangling flowchart edges: ${danglingEdges.join(', ')}`);
+  }
+
   if (visualMode === 'coverage') {
     writeCoverageRunMeta(
       VISUAL_SCENARIOS.length,

@@ -2,13 +2,13 @@ import { availableParallelism } from 'node:os';
 import { defineConfig } from '@playwright/test';
 
 const baseURL = process.env.VISUAL_BASE_URL || 'http://127.0.0.1:4181/rozdelmudro/';
-const parsedWorkers = Number.parseInt(process.env.VISUAL_WORKERS || '', 10);
-const workers =
-  Number.isInteger(parsedWorkers) && parsedWorkers >= 1
-    ? parsedWorkers
-    : availableParallelism() >= 4
-      ? 3
-      : 1;
+const rawWorkers = (process.env.VISUAL_WORKERS || '').trim();
+if (rawWorkers && !/^[1-9]\d*$/.test(rawWorkers)) {
+  throw new Error(
+    `Invalid VISUAL_WORKERS="${rawWorkers}". Expected a positive integer (e.g., 1, 2, 3).`,
+  );
+}
+const workers = rawWorkers ? Number(rawWorkers) : availableParallelism() >= 4 ? 3 : 1;
 
 export default defineConfig({
   testDir: './e2e-visual',

@@ -16,6 +16,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -509,9 +510,9 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false, flows = '
   const env = {
     VISUAL_BASE_URL: SERVER_URL,
     VISUAL_MODE: visualMode,
+    VISUAL_SCENARIO_IDS: scenarios || '',
+    VISUAL_FLOW_IDS: flows || '',
   };
-  if (scenarios) env.VISUAL_SCENARIO_IDS = scenarios;
-  if (flows) env.VISUAL_FLOW_IDS = flows;
 
   return runChildProcess(process.execPath, args, { cwd: ROOT_DIR, env });
 }
@@ -595,8 +596,63 @@ export function computeVisualExitCode({ mode, summary, generatorExit, playwright
   return playwrightExit !== 0 ? 1 : 0;
 }
 
+function validateFiltersPreflight(scenariosRaw, flowsRaw) {
+  if (!scenariosRaw && !flowsRaw) return;
+  const flowsDir = resolve(ROOT_DIR, 'e2e-visual', 'flows');
+  if (!existsSync(flowsDir)) return;
+
+  const validScenarioIds = new Set();
+  const flowIdByToken = new Map();
+  const validFlowLabels = [];
+  for (const file of readdirSync(flowsDir).sort()) {
+    if (!file.endsWith('.ts')) continue;
+    const src = readFileSync(join(flowsDir, file), 'utf8');
+    const idRe = /^\s+id:\s*['"]([A-Za-z0-9_-]+)['"]\s*,/gm;
+    let m;
+    while ((m = idRe.exec(src)) !== null) {
+      validScenarioIds.add(m[1]);
+    }
+    const metaMatch = src.match(/export const FLOW_\d+_META[^=]*=\s*\{([\s\S]*?)\};/);
+    if (metaMatch) {
+      const numMatch = metaMatch[1].match(/\bid:\s*(\d+)\s*,/);
+      const slugMatch = metaMatch[1].match(/\bslug:\s*['"]([^'"]+)['"]\s*,/);
+      if (numMatch && slugMatch) {
+        flowIdByToken.set(numMatch[1], Number(numMatch[1]));
+        flowIdByToken.set(slugMatch[1].toLowerCase(), Number(numMatch[1]));
+        validFlowLabels.push(`${numMatch[1]} (${slugMatch[1]})`);
+      }
+    }
+  }
+
+  if (scenariosRaw) {
+    const tokens = scenariosRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error(`Invalid empty --scenarios filter "${scenariosRaw}".`);
+    }
+    const unknown = tokens.filter((id) => !validScenarioIds.has(id));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown scenario ID(s): ${unknown.join(', ')}. Valid IDs: ${[...validScenarioIds].join(', ')}`,
+      );
+    }
+  }
+  if (flowsRaw) {
+    const tokens = flowsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error(`Invalid empty --flows filter "${flowsRaw}".`);
+    }
+    const unknown = tokens.filter((tok) => !flowIdByToken.has(tok.toLowerCase()));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown flow filter(s): ${unknown.join(', ')}. Valid flows: ${validFlowLabels.join(', ')}`,
+      );
+    }
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  validateFiltersPreflight(opts.scenarios, opts.flows);
   const rawHeadSha = captureStdout('git', ['rev-parse', '--short', 'HEAD']) || 'head';
   const isDirty = Boolean(captureStdout('git', ['status', '--porcelain']));
   const headSha = isDirty && rawHeadSha !== 'head' ? `${rawHeadSha}-dirty` : rawHeadSha;

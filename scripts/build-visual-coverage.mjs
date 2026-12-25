@@ -12,7 +12,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createCoverageMap } from '@vitest/istanbul-lib-coverage';
 import { create as createReport, createContext } from '@vitest/istanbul-lib-report';
 import astV8ToIstanbul from 'ast-v8-to-istanbul';
@@ -173,14 +173,19 @@ export function buildAreaSummary(fileEntries) {
 function normalizeMappedFilePath(rawPath, rootDir) {
   let clean = rawPath;
   if (clean.startsWith('file://')) {
-    clean = new URL(clean).pathname;
+    clean = fileURLToPath(clean);
   }
-  const rel = toPosix(relative(rootDir, clean));
+  const qIdx = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.slice(0, qIdx);
+  }
+  const cleanPosix = toPosix(clean);
+  const rel = toPosix(relative(rootDir, cleanPosix));
   if (!rel.startsWith('..') && !rel.startsWith('/')) {
     return rel;
   }
-  const idx = toPosix(clean).indexOf('/src/');
-  if (idx >= 0) return toPosix(clean).slice(idx + 1);
+  const idx = cleanPosix.indexOf('/src/');
+  if (idx >= 0) return cleanPosix.slice(idx + 1);
   return null;
 }
 
@@ -201,12 +206,18 @@ function isInVisualCoverageScope(relPath) {
 export function chunkHasInScopeSource(sourceMap, mapDir, rootDir) {
   const sources = sourceMap?.sources;
   if (!Array.isArray(sources) || sources.length === 0) return false;
-  const sourceRoot = typeof sourceMap?.sourceRoot === 'string' ? sourceMap.sourceRoot : '';
+  const rawSourceRoot = typeof sourceMap?.sourceRoot === 'string' ? sourceMap.sourceRoot : '';
+  const sourceRoot = rawSourceRoot.startsWith('file://')
+    ? fileURLToPath(rawSourceRoot)
+    : rawSourceRoot;
   for (const src of sources) {
     if (typeof src !== 'string' || src.length === 0) continue;
-    let resolved = src;
-    if (!src.startsWith('file://') && !src.startsWith('/')) {
-      resolved = sourceRoot ? resolve(mapDir, sourceRoot, src) : resolve(mapDir, src);
+    const normalizedSrc = src.startsWith('file://') ? src : toPosix(src);
+    let resolved = normalizedSrc;
+    if (!normalizedSrc.startsWith('file://') && !normalizedSrc.startsWith('/')) {
+      resolved = sourceRoot
+        ? resolve(mapDir, toPosix(sourceRoot), normalizedSrc)
+        : resolve(mapDir, normalizedSrc);
     }
     const rel = normalizeMappedFilePath(resolved, rootDir);
     if (isInVisualCoverageScope(rel)) {
@@ -216,13 +227,23 @@ export function chunkHasInScopeSource(sourceMap, mapDir, rootDir) {
   return false;
 }
 
+function hasFilterTokens(raw) {
+  if (typeof raw !== 'string') return false;
+  return raw.split(',').some((s) => s.trim().length > 0);
+}
+
 function parseArgs(argv) {
-  const opts = { headSha: '', scenarios: '', playwrightExit: 0 };
+  const opts = { headSha: '', scenarios: '', flows: '', playwrightExit: 0 };
   for (const arg of argv) {
     if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
+    else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else if (arg.startsWith('--playwright-exit=')) {
       opts.playwrightExit = Number(arg.slice('--playwright-exit='.length)) || 0;
+    } else {
+      throw new Error(
+        `Unknown argument: ${arg}. Allowed: --head-sha=, --scenarios=, --flows=, --playwright-exit=`,
+      );
     }
   }
   return opts;
@@ -399,7 +420,7 @@ async function main() {
     executed: executedByFile.get(file) || emptyTotals(),
   }));
 
-  const filtered = Boolean(opts.scenarios);
+  const filtered = hasFilterTokens(opts.scenarios) || hasFilterTokens(opts.flows);
   const failedCount = scenarioRecords.filter((r) => r.failed).length;
   const selfCheckPassed = selfCheckFailures.length === 0;
   const complete =
@@ -455,6 +476,13 @@ async function main() {
     }
   }
   console.log('');
+
+  if (scenarioRecords.length > 0 && executedByFile.size === 0) {
+    console.error(
+      '[visual-coverage] ERROR — zero in-scope source files mapped from V8 coverage (check sourcemap format/paths).',
+    );
+    process.exit(1);
+  }
 
   if (!selfCheckPassed) {
     console.error('[visual-coverage] SELF-CHECK FAILED — scenario componentFile missing from visible DOM:');
