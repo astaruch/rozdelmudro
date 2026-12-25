@@ -41,7 +41,9 @@ import {
 } from '../sync/hashRouter';
 import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
 import { SyncProvider, useSync } from '../sync/SyncContext';
+import { SyncEngineError, type TripRepository } from '../sync/types';
 import { buildCleanProbeUrl } from '../pwa/appUpdateManager';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 
 function FlagProbe(): React.ReactElement {
   const ctx = useFeatureFlags();
@@ -1150,5 +1152,189 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
     unmount();
     await closeLocalRepositoryDb();
     await wipeAllLocalData();
+  });
+
+  it('re-adopts sessionStorage flag_* overrides after Firebase-mode plain wipe (paste + hashchange) and auth revocation without reload', async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+
+    const baseLocal = createLocalRepository({ uidOverride: 'uid_fb_wipe_test' });
+    const created = await baseLocal.createTrip({
+      name: 'Wipe Re-Adopt Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Michal',
+      initialMemberNames: ['Eva'],
+    });
+    const previewSpy = vi.fn(async (tripId: string, secret: string) =>
+      baseLocal.previewInvite(tripId, secret),
+    );
+    let failAccountOnce = false;
+    const firebaseLikeRepo: TripRepository = {
+      ...baseLocal,
+      mode: 'firebase',
+      getAccountStatus: vi.fn(async () => {
+        if (failAccountOnce) {
+          failAccountOnce = false;
+          throw new SyncEngineError('AUTH_ERROR', 'Session revoked');
+        }
+        return baseLocal.getAccountStatus();
+      }),
+      getFeatureFlags: vi.fn(async () => ({
+        fromCache: false,
+        config: makeRemoteFeatureFlagsConfig({
+          revision: 2,
+          allowUrlOverrides: true,
+          flags: { guestMode: false, christmasSnow: false },
+        }),
+      })),
+      previewInvite: previewSpy,
+      wipeAndSignOut: vi.fn(async () => {
+        await wipeAllLocalData();
+        return { fullyCleared: true, remainingDbNames: [] };
+      }),
+    };
+
+    let latestSync: ReturnType<typeof useSync> | null = null;
+    function FirebaseSyncHarness(): React.ReactElement {
+      const sync = useSync();
+      latestSync = sync;
+      return (
+        <FeatureFlagsProvider
+          repository={sync.repository}
+          getSessionGuard={sync.getSessionGuard}
+          authSubEpoch={sync.authSubEpoch}
+          isNoSession={sync.isNoSession}
+          hasActivePendingInvite={Boolean(sync.pendingInvite)}
+        >
+          <FlagProbe />
+          <span data-testid="fb-no-session">{String(sync.isNoSession)}</span>
+        </FeatureFlagsProvider>
+      );
+    }
+
+    const { unmount } = render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={firebaseLikeRepo}>
+          <FirebaseSyncHarness />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(latestSync?.bootPhase).toBe('ready');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+    });
+
+    // 1. Plain wipe enters Firebase isNoSession === true
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('fb-no-session').textContent).toBe('true');
+    });
+
+    // 2. Paste flagged invite (&flag_guest=on&flag_snow=on) after wipe -> React state MUST reflect both overrides immediately
+    const flaggedOnUrl = buildInviteUrl(
+      created.trip.id,
+      created.inviteSecret,
+      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      { flagOverrides: { guestMode: true, christmasSnow: true } },
+    );
+    await act(async () => {
+      await latestSync!.openInviteFromLink(flaggedOnUrl, {
+        guestModeEnabled: false,
+        allowUrlOverrides: undefined,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('fb-no-session').textContent).toBe('false');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+
+    // 3. Plain wipe again -> hashchange navigation with &flag_guest=on&flag_snow=on -> React state MUST reflect both overrides immediately
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('fb-no-session').textContent).toBe('true');
+    });
+    await act(async () => {
+      window.history.replaceState(
+        null,
+        '',
+        `/#/t/${created.trip.id}?k=${created.inviteSecret}&flag_guest=on&flag_snow=on`,
+      );
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('fb-no-session').textContent).toBe('false');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+
+    // 4. Plain wipe -> enterGuestHome -> paste &flag_guest=off with allowUrlOverrides: undefined (remoteConfig === null) -> MUST NOT reuse guest home
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('fb-no-session').textContent).toBe('true');
+    });
+    previewSpy.mockClear();
+    const flaggedOffUrl = buildInviteUrl(
+      created.trip.id,
+      created.inviteSecret,
+      { origin: 'https://astaruch.github.io', pathname: '/rozdelmudro/' },
+      { flagOverrides: { guestMode: false, christmasSnow: true } },
+    );
+    await act(async () => {
+      latestSync!.enterGuestHome();
+      await latestSync!.openInviteFromLink(flaggedOffUrl, {
+        guestModeEnabled: true,
+        allowUrlOverrides: undefined,
+      });
+    });
+    expect(previewSpy).toHaveBeenCalledWith(created.trip.id, created.inviteSecret);
+    await waitFor(() => {
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+
+    unmount();
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+  });
+
+  it('re-adopts sessionStorage overrides written by a child useEffect on cold #/account?flag_snow=on boot', async () => {
+    window.history.replaceState(null, '', '/#/account?flag_snow=on');
+    const repo: FeatureFlagsRepositoryAdapter = {
+      getFeatureFlags: vi.fn(async () => ({
+        fromCache: false,
+        config: makeRemoteFeatureFlagsConfig({
+          revision: 1,
+          allowUrlOverrides: true,
+          flags: { guestMode: true, christmasSnow: false },
+        }),
+      })),
+    };
+
+    function ChildAccountConsumer(): React.ReactElement {
+      React.useEffect(() => {
+        consumeAccountHashRoute(window);
+      }, []);
+      return <FlagProbe />;
+    }
+
+    render(
+      <FeatureFlagsProvider repository={repo}>
+        <ChildAccountConsumer />
+      </FeatureFlagsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('christmas-snow').textContent).toBe('true');
+    });
+    expect(window.location.hash).toBe('');
   });
 });

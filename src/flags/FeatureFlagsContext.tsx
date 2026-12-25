@@ -136,6 +136,16 @@ function getSafeSessionStorage(explicit?: Storage | null): Storage | null {
   }
 }
 
+function areFlagOverridesEqual(a: FeatureFlagOverrides, b: FeatureFlagOverrides): boolean {
+  const aKeys = Object.keys(a) as Array<keyof FeatureFlagOverrides>;
+  const bKeys = Object.keys(b) as Array<keyof FeatureFlagOverrides>;
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 export function FeatureFlagsProvider({
   children,
   repository,
@@ -267,10 +277,11 @@ export function FeatureFlagsProvider({
     if (!isMountedRef.current) return;
     const guard = getSessionGuardRef.current();
     if (guard.isNoSessionNow() && !hasActivePendingInviteRef.current) {
-      setUrlOverrides({});
+      setUrlOverrides((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       return;
     }
-    setUrlOverrides(readSessionFlagOverrides(sessionStore, basePath));
+    const next = readSessionFlagOverrides(sessionStore, basePath);
+    setUrlOverrides((prev) => (areFlagOverridesEqual(prev, next) ? prev : next));
   }, [basePath, sessionStore]);
 
   // Stay synchronized whenever hashRouter/SyncContext writes or clears sessionStorage flag overrides
@@ -279,6 +290,14 @@ export function FeatureFlagsProvider({
       syncUrlOverridesFromSession();
     });
   }, [syncUrlOverridesFromSession]);
+
+  // Re-adopt sessionStorage overrides on mount (covers child-effect writes such as cold #/account?flag_*)
+  // and whenever exiting no-session state or activating an invite after a wipe/revocation.
+  useEffect(() => {
+    if (initialUrlOverrides !== undefined) return;
+    if (isNoSessionProp === true && !hasActivePendingInvite) return;
+    syncUrlOverridesFromSession();
+  }, [hasActivePendingInvite, initialUrlOverrides, isNoSessionProp, syncUrlOverridesFromSession]);
 
   const applySavedRemoteConfig = useCallback(
     (rawConfig: RemoteFeatureFlagsConfig) => {

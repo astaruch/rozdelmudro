@@ -5428,9 +5428,6 @@ export function SyncProvider({
             repository.hasPersistedSignedInSession?.(),
         );
       const { tripId, inviteSecret, pendingExpenseId, flagOverrides } = parsed;
-      if (flagOverrides && Object.keys(flagOverrides).length > 0) {
-        writeSessionFlagOverrides(flagOverrides);
-      }
       const effectiveGuestModeEnabled =
         options?.allowUrlOverrides !== false && typeof flagOverrides?.guestMode === 'boolean'
           ? flagOverrides.guestMode
@@ -5441,6 +5438,9 @@ export function SyncProvider({
       );
       updateWipedSession(false);
       updateAuthRevokedNoSession(false);
+      if (flagOverrides && Object.keys(flagOverrides).length > 0) {
+        writeSessionFlagOverrides(flagOverrides);
+      }
       if (wasWiped || wasRevoked) {
         setAuthSubEpoch((n) => n + 1);
       }
@@ -7421,6 +7421,7 @@ export function SyncProvider({
         if (typeof globalThis !== 'undefined') {
           clearMatchingWebStorage(globalThis.sessionStorage);
         }
+        clearSessionFlagOverrides();
         activeTripIdRef.current = null;
         activeWorkspaceRef.current = null;
         setAuthTransitionActive(false);

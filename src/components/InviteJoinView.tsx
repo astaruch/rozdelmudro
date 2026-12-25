@@ -257,8 +257,15 @@ export function InviteJoinView({
   const currentInviteHasAccountResolveError = Boolean(pendingInvite?.accountResolveError);
   const currentInviteHasPreviewRefreshError = Boolean(pendingInvite?.previewRefreshError);
   const currentInvitePreview = pendingInvite?.preview ?? null;
-  const { flags: featureFlags, allowUrlOverrides, isColdFlagsPending } = useFeatureFlags();
+  const {
+    flags: featureFlags,
+    allowUrlOverrides,
+    remoteConfig: remoteFeatureFlagsConfig,
+    isColdFlagsPending,
+  } = useFeatureFlags();
   const guestModeEnabled = featureFlags.guestMode;
+  const effectiveAllowUrlOverrides =
+    remoteFeatureFlagsConfig === null ? undefined : allowUrlOverrides;
 
   const isWaitingForAccountResolution = Boolean(
     pendingInvite &&
@@ -740,7 +747,7 @@ export function InviteJoinView({
                       {
                         allowAnonymousCreationAfterRevocation: true,
                         guestModeEnabled,
-                        allowUrlOverrides,
+                        allowUrlOverrides: effectiveAllowUrlOverrides,
                       },
                     ).finally(() => {
                       retryPreviewInFlightRef.current = false;
@@ -804,7 +811,7 @@ export function InviteJoinView({
                 setRetryingPreview(true);
                 void openInviteFromLink(
                   buildInviteUrl(pendingInvite.tripId, pendingInvite.inviteSecret),
-                  { guestModeEnabled, allowUrlOverrides },
+                  { guestModeEnabled, allowUrlOverrides: effectiveAllowUrlOverrides },
                 ).finally(() => {
                   retryPreviewInFlightRef.current = false;
                   setRetryingPreview(false);
