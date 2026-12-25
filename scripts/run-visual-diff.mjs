@@ -85,7 +85,7 @@ const MIME_TYPES = {
 };
 
 function parseArgs(argv) {
-  const opts = { mode: 'gallery', base: '', scenarios: '' };
+  const opts = { mode: 'gallery', base: '', scenarios: '', flows: '' };
   let hasBase = false;
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
@@ -93,8 +93,9 @@ function parseArgs(argv) {
       hasBase = true;
       opts.base = arg.slice('--base='.length);
     } else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
+    else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else {
-      throw new Error(`Unknown argument: ${arg}. Allowed: --mode=, --base=, --scenarios=`);
+      throw new Error(`Unknown argument: ${arg}. Allowed: --mode=, --base=, --scenarios=, --flows=`);
     }
   }
   if (!['gallery', 'self-test', 'diff', 'coverage'].includes(opts.mode)) {
@@ -497,7 +498,7 @@ function closeServer(server) {
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
-function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
+function runPlaywright(visualMode, scenarios, updateSnapshots = false, flows = '') {
   const playwrightCli = resolve(ROOT_DIR, 'node_modules/@playwright/test/cli.js');
   const args = [
     playwrightCli,
@@ -510,6 +511,7 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
     VISUAL_MODE: visualMode,
   };
   if (scenarios) env.VISUAL_SCENARIO_IDS = scenarios;
+  if (flows) env.VISUAL_FLOW_IDS = flows;
 
   return runChildProcess(process.execPath, args, { cwd: ROOT_DIR, env });
 }
@@ -601,6 +603,7 @@ async function main() {
   let baseRef = '';
   let baseBuildId = '';
   let headBuildId = '';
+  let identicalBundle = false;
   let server = null;
   let baseTmpDir = '';
   let exitCode = 0;
@@ -662,11 +665,11 @@ async function main() {
     if (opts.mode === 'coverage') {
       headBuildId = await buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
       server = await startStaticServer(DIST_COVERAGE);
-      exitCode = await runPlaywright('coverage', opts.scenarios, false);
+      exitCode = await runPlaywright('coverage', opts.scenarios, false, opts.flows);
     } else if (opts.mode === 'gallery') {
       headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       server = await startStaticServer(DIST_HEAD);
-      exitCode = await runPlaywright('gallery', opts.scenarios, false);
+      exitCode = await runPlaywright('gallery', opts.scenarios, false, opts.flows);
     } else if (opts.mode === 'self-test') {
       headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       baseBuildId = headBuildId;
@@ -676,7 +679,7 @@ async function main() {
 
       server = await startStaticServer(DIST_HEAD);
       console.log('[visual] Step 1/2: Capturing baselines from HEAD...');
-      const baseCode = await runPlaywright('baseline', opts.scenarios, true);
+      const baseCode = await runPlaywright('baseline', opts.scenarios, true, opts.flows);
       const baseStatus = collectBaseStatus(baseCode);
       clearGalleryCaptureOutputs();
       mkdirSync(GALLERY_DIR, { recursive: true });
@@ -689,7 +692,7 @@ async function main() {
         console.warn(`[visual] WARNING: self-test baseline exited ${baseCode} (${baseStatus.failedIds.length} failed); continuing HEAD diff capture to surface failures.`);
       }
       console.log('[visual] Step 2/2: Comparing HEAD against itself (expect visual match)...');
-      const diffCode = await runPlaywright('diff', opts.scenarios, false);
+      const diffCode = await runPlaywright('diff', opts.scenarios, false, opts.flows);
       exitCode = baseCode !== 0 ? 1 : diffCode;
     } else if (opts.mode === 'diff') {
       const { ref, sha } = resolveBaseCommit(opts.base);
@@ -715,31 +718,36 @@ async function main() {
       baseBuildId = await buildBundle(baseTmpDir, DIST_BASE);
       headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       if (baseBuildId && headBuildId && baseBuildId === headBuildId) {
-        console.warn(`[visual] WARNING: base and head share identical rm-build-id (${headBuildId}).`);
+        identicalBundle = true;
+        console.log(
+          `[visual] Base and HEAD share identical rm-build-id (${headBuildId}) — running single HEAD pass (identical bundle).`,
+        );
+        server = await startStaticServer(DIST_HEAD);
+        exitCode = await runPlaywright('gallery', opts.scenarios, false, opts.flows);
+      } else {
+        server = await startStaticServer(DIST_BASE);
+        console.log(`[visual] Step 1/2: Capturing baselines from ${baseRef}...`);
+        const baseCode = await runPlaywright('baseline', opts.scenarios, true, opts.flows);
+        const baseStatus = collectBaseStatus(baseCode);
+        await closeServer(server);
+        server = null;
+
+        // Clear any Step 1 outputs before Step 2 so stale Base artifacts never appear as HEAD.
+        clearGalleryCaptureOutputs();
+        mkdirSync(GALLERY_DIR, { recursive: true });
+        writeFileSync(
+          GALLERY_BASE_STATUS_JSON,
+          JSON.stringify(baseStatus, null, 2),
+          'utf8',
+        );
+        if (baseCode !== 0) {
+          console.warn(`[visual] WARNING: Base pass exited ${baseCode} (${baseStatus.failedIds.length} failed, hasResults=${baseStatus.hasResults}); continuing HEAD pass so new/changed screens are still captured.`);
+        }
+
+        server = await startStaticServer(DIST_HEAD);
+        console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
+        exitCode = await runPlaywright('diff', opts.scenarios, false, opts.flows);
       }
-
-      server = await startStaticServer(DIST_BASE);
-      console.log(`[visual] Step 1/2: Capturing baselines from ${baseRef}...`);
-      const baseCode = await runPlaywright('baseline', opts.scenarios, true);
-      const baseStatus = collectBaseStatus(baseCode);
-      await closeServer(server);
-      server = null;
-
-      // Clear any Step 1 outputs before Step 2 so stale Base artifacts never appear as HEAD.
-      clearGalleryCaptureOutputs();
-      mkdirSync(GALLERY_DIR, { recursive: true });
-      writeFileSync(
-        GALLERY_BASE_STATUS_JSON,
-        JSON.stringify(baseStatus, null, 2),
-        'utf8',
-      );
-      if (baseCode !== 0) {
-        console.warn(`[visual] WARNING: Base pass exited ${baseCode} (${baseStatus.failedIds.length} failed, hasResults=${baseStatus.hasResults}); continuing HEAD pass so new/changed screens are still captured.`);
-      }
-
-      server = await startStaticServer(DIST_HEAD);
-      console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
-      exitCode = await runPlaywright('diff', opts.scenarios, false);
     }
 
     await closeServer(server);
@@ -750,6 +758,7 @@ async function main() {
         resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
         `--head-sha=${headSha}`,
         `--scenarios=${opts.scenarios}`,
+        `--flows=${opts.flows}`,
         `--playwright-exit=${exitCode}`,
       ]);
       if (exitCode === 0 && covStatus !== 0) {
@@ -767,7 +776,11 @@ async function main() {
         `--base-build-id=${baseBuildId}`,
         `--head-build-id=${headBuildId}`,
         `--scenarios=${opts.scenarios}`,
+        `--flows=${opts.flows}`,
       ];
+      if (identicalBundle) {
+        genArgs.push('--identical-bundle=1');
+      }
       if (opts.base) {
         genArgs.push(`--compare-base=${opts.base}`);
       }

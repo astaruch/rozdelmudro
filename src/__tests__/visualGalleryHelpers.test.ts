@@ -16,6 +16,8 @@ import {
   resolveBaseCommit,
   shouldInstallBaseDependencies,
 } from '../../scripts/run-visual-diff.mjs';
+import { resolveActiveScenarios } from '../../e2e-visual/scenarioFilter';
+import type { FlowMeta, VisualScenario } from '../../e2e-visual/types';
 
 describe('generate-visual-gallery scenario diff helpers', () => {
   it('extracts string VisualScenario IDs while ignoring numeric FlowMeta IDs', () => {
@@ -516,5 +518,53 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('filters scenarios strictly by scenario ID, numeric flow ID, or flow slug', () => {
+    const flows: FlowMeta[] = [
+      { id: 1, slug: 'entry-home', title: 'Entry', summary: '', entryLabel: '' },
+      { id: 4, slug: 'expense-form', title: 'Expense Form', summary: '', entryLabel: '' },
+    ];
+    const mk = (id: string, flow: number): VisualScenario => ({
+      id,
+      flow,
+      flowTitle: '',
+      title: id,
+      phase: 'P2',
+      componentFile: 'src/App.tsx',
+      routeHint: '#/',
+      captureMode: 'viewport',
+      run: async () => {},
+    });
+    const scenarios = [mk('E01', 1), mk('H01', 1), mk('F01', 4), mk('F02', 4)];
+
+    expect(resolveActiveScenarios({ scenarios, flows }).map((s) => s.id)).toEqual([
+      'E01',
+      'H01',
+      'F01',
+      'F02',
+    ]);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01, F02' }).map((s) => s.id),
+    ).toEqual(['H01', 'F02']);
+    expect(resolveActiveScenarios({ scenarios, flows, flowIdsRaw: '4' }).map((s) => s.id)).toEqual([
+      'F01',
+      'F02',
+    ]);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, flowIdsRaw: 'entry-home' }).map((s) => s.id),
+    ).toEqual(['E01', 'H01']);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'E01', flowIdsRaw: '4' }).map(
+        (s) => s.id,
+      ),
+    ).toEqual(['E01', 'F01', 'F02']);
+
+    expect(() =>
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01,ZZ9' }),
+    ).toThrow(/Unknown scenario ID\(s\): ZZ9.*Valid IDs: E01, H01, F01, F02/);
+    expect(() => resolveActiveScenarios({ scenarios, flows, flowIdsRaw: '99' })).toThrow(
+      /Unknown flow filter\(s\): 99.*Valid flows: 1 \(entry-home\), 4 \(expense-form\)/,
+    );
   });
 });

@@ -33,7 +33,7 @@ export const VISUAL_FLOWS: FlowMeta[] = [
 
 /**
  * Ordered visual scenario registry (iPhone 15 · Light).
- * Covers Flows 1-11 (76 total).
+ * Covers Flows 1-11 (91 total).
  */
 export const VISUAL_SCENARIOS: VisualScenario[] = [
   ...FLOW_1_SCENARIOS,

@@ -42,6 +42,8 @@ function parseArgs(argv) {
     baseBuildId: '',
     headBuildId: '',
     scenarios: '',
+    flows: '',
+    identicalBundle: false,
   };
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
@@ -51,6 +53,8 @@ function parseArgs(argv) {
     else if (arg.startsWith('--base-build-id=')) opts.baseBuildId = arg.slice('--base-build-id='.length);
     else if (arg.startsWith('--head-build-id=')) opts.headBuildId = arg.slice('--head-build-id='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
+    else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
+    else if (arg === '--identical-bundle=1') opts.identicalBundle = true;
   }
   return opts;
 }
@@ -1770,7 +1774,12 @@ function buildHtml(manifest) {
       checkPills.push(el('span', { className: 'pill warn', text: '! touch<44: ' + s.metrics.undersizedTouchTargets }));
     }
     if (checkPills.length === 0) {
-      const okLabel = s.diffStatus === 'same' ? '✓ Visual match · checks passed' : '✓ Checks passed';
+      const okLabel =
+        s.diffStatus === 'same'
+          ? MANIFEST.identicalBundle
+            ? '✓ Identical bundle · checks passed'
+            : '✓ Visual match · checks passed'
+          : '✓ Checks passed';
       pills.push(el('span', { className: 'pill good', text: okLabel }));
     } else {
       pills.push(...checkPills);
@@ -2627,16 +2636,20 @@ function main() {
       };
     });
 
+  const isFiltered = Boolean(opts.scenarios || opts.flows);
+
   // Validate graph edge integrity so stale/renamed targets never silently break flowcharts
-  const knownIds = new Set(scenarios.map((s) => s.id));
-  const dangling = [];
-  for (const s of scenarios) {
-    for (const edge of s.next || []) {
-      if (!knownIds.has(edge.to)) dangling.push(`${s.id} -> ${edge.to}`);
+  if (!isFiltered) {
+    const knownIds = new Set(scenarios.map((s) => s.id));
+    const dangling = [];
+    for (const s of scenarios) {
+      for (const edge of s.next || []) {
+        if (!knownIds.has(edge.to)) dangling.push(`${s.id} -> ${edge.to}`);
+      }
     }
-  }
-  if (dangling.length > 0) {
-    console.warn(`[visual-gallery] WARNING: dangling flowchart edges: ${dangling.join(', ')}`);
+    if (dangling.length > 0) {
+      console.warn(`[visual-gallery] WARNING: dangling flowchart edges: ${dangling.join(', ')}`);
+    }
   }
 
   const summary = {
@@ -2664,7 +2677,8 @@ function main() {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     mode: opts.mode,
-    filtered: Boolean(opts.scenarios),
+    filtered: isFiltered,
+    identicalBundle: Boolean(opts.identicalBundle),
     baseRef: opts.baseRef,
     newBaseRef: baseScenarioInfo.baseRef,
     headSha: opts.headSha,
