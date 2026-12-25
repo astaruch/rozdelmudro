@@ -146,6 +146,14 @@ describe('build-visual-coverage helpers', () => {
 
     expect(
       chunkHasInScopeSource(
+        { sources: ['..\\..\\src\\components\\ExpensesView.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
         { sources: ['\0vite/modulepreload-polyfill.js', null as unknown as string] },
         mapDir,
         rootDir,

@@ -28,6 +28,7 @@ import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractScenarioIdsFromSource } from './generate-visual-gallery.mjs';
 
 const ROOT_DIR = process.cwd();
 const BASE_PATH = '/rozdelmudro/';
@@ -86,7 +87,7 @@ const MIME_TYPES = {
 };
 
 function parseArgs(argv) {
-  const opts = { mode: 'gallery', base: '', scenarios: '', flows: '' };
+  const opts = { mode: 'gallery', base: '', scenarios: undefined, flows: undefined };
   let hasBase = false;
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
@@ -596,23 +597,29 @@ export function computeVisualExitCode({ mode, summary, generatorExit, playwright
   return playwrightExit !== 0 ? 1 : 0;
 }
 
-function validateFiltersPreflight(scenariosRaw, flowsRaw) {
-  if (!scenariosRaw && !flowsRaw) return;
-  const flowsDir = resolve(ROOT_DIR, 'e2e-visual', 'flows');
-  if (!existsSync(flowsDir)) return;
+export function validateVisualWorkersEnv(raw = process.env.VISUAL_WORKERS) {
+  if (raw === undefined || raw === null) return;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return;
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    throw new Error(`Invalid VISUAL_WORKERS="${raw}". Expected a positive integer (e.g., 1, 2, 3).`);
+  }
+}
 
+export function extractPreflightRegistry(flowsDir = resolve(ROOT_DIR, 'e2e-visual', 'flows')) {
   const validScenarioIds = new Set();
   const flowIdByToken = new Map();
   const validFlowLabels = [];
+  if (!existsSync(flowsDir)) {
+    return { validScenarioIds, flowIdByToken, validFlowLabels };
+  }
   for (const file of readdirSync(flowsDir).sort()) {
     if (!file.endsWith('.ts')) continue;
     const src = readFileSync(join(flowsDir, file), 'utf8');
-    const idRe = /^\s+id:\s*['"]([A-Za-z0-9_-]+)['"]\s*,/gm;
-    let m;
-    while ((m = idRe.exec(src)) !== null) {
-      validScenarioIds.add(m[1]);
+    for (const id of extractScenarioIdsFromSource(src)) {
+      validScenarioIds.add(id);
     }
-    const metaMatch = src.match(/export const FLOW_\d+_META[^=]*=\s*\{([\s\S]*?)\};/);
+    const metaMatch = src.match(/export const FLOW_\d+_META[^=]*=\s*\{([\s\S]*?)\}(?:\s*satisfies\s+FlowMeta)?;/);
     if (metaMatch) {
       const numMatch = metaMatch[1].match(/\bid:\s*(\d+)\s*,/);
       const slugMatch = metaMatch[1].match(/\bslug:\s*['"]([^'"]+)['"]\s*,/);
@@ -623,8 +630,20 @@ function validateFiltersPreflight(scenariosRaw, flowsRaw) {
       }
     }
   }
+  return { validScenarioIds, flowIdByToken, validFlowLabels };
+}
 
-  if (scenariosRaw) {
+export function validateFiltersPreflight(
+  scenariosRaw,
+  flowsRaw,
+  flowsDir = resolve(ROOT_DIR, 'e2e-visual', 'flows'),
+) {
+  if (scenariosRaw === undefined && flowsRaw === undefined) return;
+  if (!existsSync(flowsDir)) return;
+
+  const { validScenarioIds, flowIdByToken, validFlowLabels } = extractPreflightRegistry(flowsDir);
+
+  if (scenariosRaw !== undefined) {
     const tokens = scenariosRaw.split(',').map((s) => s.trim()).filter(Boolean);
     if (tokens.length === 0) {
       throw new Error(`Invalid empty --scenarios filter "${scenariosRaw}".`);
@@ -636,7 +655,7 @@ function validateFiltersPreflight(scenariosRaw, flowsRaw) {
       );
     }
   }
-  if (flowsRaw) {
+  if (flowsRaw !== undefined) {
     const tokens = flowsRaw.split(',').map((s) => s.trim()).filter(Boolean);
     if (tokens.length === 0) {
       throw new Error(`Invalid empty --flows filter "${flowsRaw}".`);
@@ -652,6 +671,7 @@ function validateFiltersPreflight(scenariosRaw, flowsRaw) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  validateVisualWorkersEnv();
   validateFiltersPreflight(opts.scenarios, opts.flows);
   const rawHeadSha = captureStdout('git', ['rev-parse', '--short', 'HEAD']) || 'head';
   const isDirty = Boolean(captureStdout('git', ['status', '--porcelain']));
@@ -813,8 +833,8 @@ async function main() {
       const covStatus = await runChildProcess(process.execPath, [
         resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
         `--head-sha=${headSha}`,
-        `--scenarios=${opts.scenarios}`,
-        `--flows=${opts.flows}`,
+        `--scenarios=${opts.scenarios ?? ''}`,
+        `--flows=${opts.flows ?? ''}`,
         `--playwright-exit=${exitCode}`,
       ]);
       if (exitCode === 0 && covStatus !== 0) {
@@ -831,8 +851,8 @@ async function main() {
         `--head-sha=${headSha}`,
         `--base-build-id=${baseBuildId}`,
         `--head-build-id=${headBuildId}`,
-        `--scenarios=${opts.scenarios}`,
-        `--flows=${opts.flows}`,
+        `--scenarios=${opts.scenarios ?? ''}`,
+        `--flows=${opts.flows ?? ''}`,
       ];
       if (identicalBundle) {
         genArgs.push('--identical-bundle=1');

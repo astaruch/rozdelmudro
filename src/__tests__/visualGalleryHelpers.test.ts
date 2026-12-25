@@ -13,10 +13,14 @@ import {
   acquireRunLock,
   collectBaseStatus,
   computeVisualExitCode,
+  extractPreflightRegistry,
   resolveBaseCommit,
   shouldInstallBaseDependencies,
+  validateFiltersPreflight,
+  validateVisualWorkersEnv,
 } from '../../scripts/run-visual-diff.mjs';
 import { resolveActiveScenarios } from '../../e2e-visual/scenarioFilter';
+import { VISUAL_FLOWS, VISUAL_SCENARIOS } from '../../e2e-visual/scenarios';
 import type { FlowMeta, VisualScenario } from '../../e2e-visual/types';
 
 describe('generate-visual-gallery scenario diff helpers', () => {
@@ -583,5 +587,27 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(() => resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'h01' })).toThrow(
       /Unknown scenario ID\(s\): h01/,
     );
+  });
+
+  it('keeps preflight filter registry in exact parity with VISUAL_SCENARIOS & VISUAL_FLOWS and validates VISUAL_WORKERS', () => {
+    const registry = extractPreflightRegistry();
+    expect([...registry.validScenarioIds].sort()).toEqual(
+      VISUAL_SCENARIOS.map((s) => s.id).sort(),
+    );
+    for (const flow of VISUAL_FLOWS) {
+      expect(registry.flowIdByToken.get(String(flow.id))).toBe(flow.id);
+      expect(registry.flowIdByToken.get(flow.slug.toLowerCase())).toBe(flow.id);
+    }
+
+    expect(() => validateFiltersPreflight('', undefined)).toThrow(/Invalid empty --scenarios filter/);
+    expect(() => validateFiltersPreflight(undefined, '')).toThrow(/Invalid empty --flows filter/);
+    expect(() => validateFiltersPreflight(undefined, ' , ')).toThrow(/Invalid empty --flows filter/);
+    expect(() => validateFiltersPreflight('H01', '4')).not.toThrow();
+
+    expect(() => validateVisualWorkersEnv('0')).toThrow(/Invalid VISUAL_WORKERS/);
+    expect(() => validateVisualWorkersEnv('abc')).toThrow(/Invalid VISUAL_WORKERS/);
+    expect(() => validateVisualWorkersEnv('2')).not.toThrow();
+    expect(() => validateVisualWorkersEnv(undefined)).not.toThrow();
+    expect(() => validateVisualWorkersEnv('')).not.toThrow();
   });
 });

@@ -311,6 +311,9 @@ async function main() {
 
   // Load each unique /assets/*.js + .js.map and parse its AST once
   const chunkCache = new Map();
+  let keptChunks = 0;
+  let vendorSkippedChunks = 0;
+  let missingMapChunks = 0;
   const loadChunk = async (chunkUrl) => {
     const match = chunkUrl.match(/\/assets\/([^/?#]+\.js)(?:$|\?)/);
     if (!match) return null;
@@ -320,16 +323,19 @@ async function main() {
     const jsPath = resolve(distDir, 'assets', fileName);
     const mapPath = `${jsPath}.map`;
     if (!existsSync(jsPath) || !existsSync(mapPath)) {
+      missingMapChunks += 1;
       chunkCache.set(fileName, null);
       return null;
     }
 
     const sourceMap = JSON.parse(readFileSync(mapPath, 'utf8'));
     if (!chunkHasInScopeSource(sourceMap, dirname(mapPath), rootDir)) {
+      vendorSkippedChunks += 1;
       chunkCache.set(fileName, null);
       return null;
     }
 
+    keptChunks += 1;
     const code = readFileSync(jsPath, 'utf8');
     const ast = await parseAstAsync(code);
     const entry = { jsPath, code, sourceMap, ast };
@@ -353,17 +359,17 @@ async function main() {
         ast: chunk.ast,
       });
 
-      const filtered = {};
       for (const [rawFile, fileCov] of Object.entries(converted)) {
         const rel = normalizeMappedFilePath(rawFile, rootDir);
         if (!isInVisualCoverageScope(rel)) continue;
         const abs = resolve(rootDir, rel);
-        filtered[abs] = {
-          ...fileCov,
-          path: abs,
-        };
+        mergedMap.merge({
+          [abs]: {
+            ...fileCov,
+            path: abs,
+          },
+        });
       }
-      mergedMap.merge(filtered);
     }
   }
 
@@ -423,12 +429,14 @@ async function main() {
   const filtered = hasFilterTokens(opts.scenarios) || hasFilterTokens(opts.flows);
   const failedCount = scenarioRecords.filter((r) => r.failed).length;
   const selfCheckPassed = selfCheckFailures.length === 0;
+  const hasMappedCoverage = executedByFile.size > 0;
   const complete =
     !filtered &&
     opts.playwrightExit === 0 &&
     failedCount === 0 &&
     runMeta.totalScenarios > 0 &&
     scenarioRecords.length === runMeta.totalScenarios &&
+    hasMappedCoverage &&
     selfCheckPassed;
 
   const summary = {
@@ -475,9 +483,16 @@ async function main() {
       console.log(`  - ${c.file}${tag}`);
     }
   }
+  console.log(
+    `[visual-coverage] Chunks: kept=${keptChunks}, vendorSkipped=${vendorSkippedChunks}, missingMap=${missingMapChunks}`,
+  );
   console.log('');
 
-  if (scenarioRecords.length > 0 && executedByFile.size === 0) {
+  if (scenarioRecords.length === 0) {
+    console.error('[visual-coverage] ERROR — zero raw scenario coverage records found.');
+    process.exit(1);
+  }
+  if (!hasMappedCoverage) {
     console.error(
       '[visual-coverage] ERROR — zero in-scope source files mapped from V8 coverage (check sourcemap format/paths).',
     );

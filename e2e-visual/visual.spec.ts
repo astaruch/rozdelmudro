@@ -90,10 +90,16 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       // Lean baseline pass: skip AxeBuilder, layout metrics, gallery PNGs, and metadata writes
       // because the HEAD pass overwrites them immediately afterward.
       if (visualMode === 'baseline') {
-        await expect.soft(page).toHaveScreenshot(primaryImageName, {
-          fullPage: primaryFullPage,
-          animations: 'disabled',
-        });
+        const frozenNow = await page.evaluate(() => Date.now());
+        await page.clock.pauseAt(frozenNow);
+        try {
+          await expect.soft(page).toHaveScreenshot(primaryImageName, {
+            fullPage: primaryFullPage,
+            animations: 'disabled',
+          });
+        } finally {
+          await page.clock.resume();
+        }
         if (tallImageName && scenario.tallModal) {
           await page.setViewportSize({ width: 393, height: 2400 });
           await waitForVisualReady(page);
@@ -108,19 +114,28 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       const primaryImageAbs = resolve(IMAGES_DIR, primaryImageName);
       const tallImageAbs = tallImageName ? resolve(IMAGES_DIR, tallImageName) : null;
 
-      // Always save current capture to visual-gallery/images/ before asserting
-      // so the interactive review gallery remains complete even when a diff fails.
-      await page.screenshot({
-        path: primaryImageAbs,
-        fullPage: primaryFullPage,
-        animations: 'disabled',
-      });
-
-      if (visualMode === 'diff') {
-        await expect.soft(page).toHaveScreenshot(primaryImageName, {
+      // Freeze fake clock around the primary capture + comparison so timed UI states
+      // (e.g., B03's 3s Undo row) cannot expire during a 10s toHaveScreenshot retry,
+      // then resume before collectQualityMetrics so AxeBuilder async timers run normally.
+      const frozenNow = await page.evaluate(() => Date.now());
+      await page.clock.pauseAt(frozenNow);
+      try {
+        // Always save current capture to visual-gallery/images/ before asserting
+        // so the interactive review gallery remains complete even when a diff fails.
+        await page.screenshot({
+          path: primaryImageAbs,
           fullPage: primaryFullPage,
           animations: 'disabled',
         });
+
+        if (visualMode === 'diff') {
+          await expect.soft(page).toHaveScreenshot(primaryImageName, {
+            fullPage: primaryFullPage,
+            animations: 'disabled',
+          });
+        }
+      } finally {
+        await page.clock.resume();
       }
 
       // Run axe + DOM metrics AFTER the primary comparison so baseline and HEAD reach
