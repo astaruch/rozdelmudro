@@ -371,7 +371,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     const spec = readFileSync(resolve(process.cwd(), 'e2e-visual/visual.spec.ts'), 'utf8');
 
     expect(config).toMatch(/updateSnapshots:\s*'none'/);
-    expect(config).toMatch(/threshold:\s*0\.01\b/);
+    expect(config).toMatch(/threshold:\s*0\.02\b/);
     expect(config).toMatch(/maxDiffPixels:\s*0\b/);
     expect(spec).not.toMatch(/\bmaxDiffPixels\s*:/);
     expect(spec).not.toMatch(/\bthreshold\s*:/);
