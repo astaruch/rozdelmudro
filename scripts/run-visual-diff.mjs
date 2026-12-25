@@ -415,10 +415,10 @@ async function main() {
 
     // Migrate away from legacy in-repo .visual-worktree-base/ if left behind by an older run.
     if (existsSync(BASE_WORKTREE)) {
-      runSync('git', ['worktree', 'remove', '--force', BASE_WORKTREE]);
+      captureStdout('git', ['worktree', 'remove', '--force', BASE_WORKTREE]);
       rmSync(BASE_WORKTREE, { recursive: true, force: true });
+      captureStdout('git', ['worktree', 'prune']);
     }
-    runSync('git', ['worktree', 'prune']);
 
     if (opts.mode === 'coverage') {
       rmSync(COVERAGE_VISUAL_DIR, { recursive: true, force: true });

@@ -2546,7 +2546,10 @@ function main() {
         ? copyDiffAttachment(resultFiles, `${cleanMeta.id}--tall`, 'diff', `${cleanMeta.id}--tall--diff.png`)
         : null;
 
-      const hasBaseline = existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}.png`));
+      const hasBaseline =
+        existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}.png`)) &&
+        (!cleanMeta.tallModal ||
+          existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}--tall.png`)));
       const diffStatus = classifyScenarioDiffStatus({
         mode: opts.mode,
         hasMeta,
