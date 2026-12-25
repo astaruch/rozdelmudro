@@ -63,6 +63,7 @@ export function AdminFeatureFlagsTab({
   const saveAction = useAsyncAction();
   const reloadConflictBtnRef = useRef<HTMLButtonElement | null>(null);
   const firstSwitchBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusFirstSwitchRef = useRef<boolean>(false);
   const firstFlagSwitchId = `${useId()}-first-flag-switch`;
 
   useEffect(() => {
@@ -160,11 +161,19 @@ export function AdminFeatureFlagsTab({
   const switchesDisabled =
     !hasSeededRemote || saveAction.isBusy || loadAction.isBusy || isInitialLoading;
 
+  useEffect(() => {
+    if (pendingFocusFirstSwitchRef.current && !switchesDisabled) {
+      pendingFocusFirstSwitchRef.current = false;
+      firstSwitchBtnRef.current?.focus();
+    }
+  }, [switchesDisabled]);
+
   async function handleReloadLatest() {
     await loadAction.run(async ({ isCurrent }) => {
       const latest = await refreshFlags({ force: true });
       if (!isCurrent()) return;
       if (latest) {
+        pendingFocusFirstSwitchRef.current = true;
         setSeededConfig(latest);
         setHasSeededRemote(true);
         setDraftFlags(cloneFlags(latest.flags));

@@ -96,6 +96,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   const [showInvalidInviteError, setShowInvalidInviteError] = useState<boolean>(false);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
   const [pasteNotice, setPasteNotice] = useState<PastedOverrideNotice | null>(null);
+  const [retryFailedNotice, setRetryFailedNotice] = useState<string>('');
   const [lastShareUsedNative, setLastShareUsedNative] = useState<boolean>(false);
   const pasteAction = useAsyncAction();
   const retryFlagsAction = useAsyncAction();
@@ -111,14 +112,14 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     ? `${baseId}-flag-${overridableFlags[0]}-global`
     : undefined;
 
-  // Focus target radio after React commits updated aria-checked / tabIndex state
+  // Focus target radio after React commits updated aria-checked / tabIndex / callout unmount state
   useEffect(() => {
     const targetId = pendingFocusIdRef.current;
     if (targetId && typeof document !== 'undefined') {
       pendingFocusIdRef.current = null;
       document.getElementById(targetId)?.focus();
     }
-  }, [overrides, pasteNotice]);
+  }, [overrides, pasteNotice, remoteConfig]);
 
   const overrideCount = useMemo(
     () =>
@@ -178,7 +179,9 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     setOverrides(nextOverrides);
   }
 
-  function applyInviteInput(nextValue: string, isExplicitPaste: boolean) {
+  function applyInviteInput(rawValue: string, isExplicitPaste: boolean) {
+    // Collapse multi-line chat pastes to spaces so single-line <input> edits never glue trailing text onto ?k=
+    const nextValue = rawValue.replace(/\s*[\r\n]+\s*/g, ' ');
     setPastedInvite(nextValue);
     setClipboardError(null);
     const trimmed = nextValue.trim();
@@ -231,6 +234,11 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   }
 
   function handleFlagChoiceChange(name: FeatureFlagName, next: FlagOverrideChoice) {
+    const prev = overridesRef.current[name];
+    const prevChoice: FlagOverrideChoice =
+      typeof prev === 'boolean' ? (prev ? 'on' : 'off') : 'global';
+    if (prevChoice === next) return;
+
     const updated: FeatureFlagOverrides = { ...overridesRef.current };
     if (next === 'global') {
       delete updated[name];
@@ -248,7 +256,6 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     }
     commitOverrides({}, 'none');
     setPasteNotice(null);
-    lastPastedFlagsKeyRef.current = '';
   }
 
   function handleReplaceWithPastedOverrides() {
@@ -271,8 +278,17 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
   }
 
   async function handleRetryFlags() {
-    await retryFlagsAction.run(async () => {
-      await refreshFlags({ force: true });
+    setRetryFailedNotice('');
+    await retryFlagsAction.run(async ({ isCurrent }) => {
+      const latest = await refreshFlags({ force: true });
+      if (!isCurrent()) return;
+      if (latest) {
+        if (firstFlagGlobalRadioId && typeof document !== 'undefined') {
+          document.getElementById(firstFlagGlobalRadioId)?.focus();
+        }
+      } else {
+        setRetryFailedNotice(s.flagsLoadErrorText);
+      }
     });
   }
 
@@ -354,7 +370,11 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
     <Card padding="md" data-testid="admin-share-links-panel" className="space-y-4">
       <h3 className="text-sm sm:text-base font-bold text-[var(--rm-text)]">{s.linksHeading}</h3>
 
-      {remoteConfig === null && !isFetchingFlags && (
+      <div role="status" aria-live="polite" className="sr-only">
+        {retryFailedNotice}
+      </div>
+
+      {remoteConfig === null && (!isFetchingFlags || retryFlagsAction.isBusy) && (
         <Callout
           variant="neutral"
           size="xs"
@@ -430,7 +450,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             autoComplete="off"
             spellCheck={false}
             aria-invalid={isInviteInvalidVisible || undefined}
-            aria-describedby={isInviteInvalidVisible ? inviteErrorId : undefined}
+            aria-describedby={clipboardError || isInviteInvalidVisible ? inviteErrorId : undefined}
             value={pastedInvite}
             onChange={(e) => applyInviteInput(e.target.value, false)}
             onPaste={(e) => {
@@ -454,9 +474,19 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
             data-testid="admin-links-invite-input"
             className="w-full min-w-0 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] text-base font-mono"
           />
-          {/* Permanently reserved error/status slot prevents blur-time layout shifts from swallowing clicks */}
+          {/* Permanently reserved error slot prevents blur-time layout shifts from swallowing clicks */}
           <div className="min-h-[2.75rem] flex items-start">
-            {isInviteInvalidVisible ? (
+            {clipboardError ? (
+              <p
+                id={inviteErrorId}
+                role="alert"
+                data-testid="admin-links-clipboard-error"
+                className="inline-flex items-start gap-1.5 text-xs font-medium text-[var(--rm-neg)] leading-snug break-words"
+              >
+                <ErrorCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{clipboardError}</span>
+              </p>
+            ) : isInviteInvalidVisible ? (
               <p
                 id={inviteErrorId}
                 role="alert"
@@ -466,20 +496,7 @@ export function AdminShareLinksTab({ onSwitchToFlagsTab }: AdminShareLinksTabPro
                 <ErrorCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{s.invalidInviteErr}</span>
               </p>
-            ) : clipboardError ? (
-              <p
-                role="alert"
-                data-testid="admin-links-clipboard-error"
-                className="inline-flex items-start gap-1.5 text-xs font-medium text-[var(--rm-neg)] leading-snug break-words"
-              >
-                <ErrorCircleIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{clipboardError}</span>
-              </p>
-            ) : (
-              <p className="text-xs text-[var(--rm-muted)] leading-snug">
-                {s.emptyInviteOutputHint}
-              </p>
-            )}
+            ) : null}
           </div>
           <div className="flex flex-wrap gap-2">
             <Button

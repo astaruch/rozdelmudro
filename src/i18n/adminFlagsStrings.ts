@@ -364,7 +364,7 @@ const EN_ADMIN_FLAGS_STRINGS: AdminFlagsDictionary = {
   clipboardFailedErr: 'Could not read the clipboard. Please paste the link manually.',
   clipboardEmptyErr: 'Clipboard is empty. Please paste the link manually.',
   invalidInviteErr: 'Paste a valid trip invite link containing #/t/<trip>?k=<secret>.',
-  invalidInviteOutputHint: 'Enter a valid invite link above to generate a URL.',
+  invalidInviteOutputHint: 'Enter a valid invite link above to generate a link.',
   linkGuestTitle: GLOSSARY.en.guestModeBadge,
   linkSnowTitle: 'Christmas snowfall',
   linkGuestCaveat: 'OFF requires an account.',
