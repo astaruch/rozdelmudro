@@ -68,14 +68,14 @@ Define **read-only** explicitly: zero edits to tracked or untracked repo files, 
 When reviewers disagree:
 - **Never average opinions or guess.**
 - Verify every contested claim against **primary ground truth**: installed package/tarball source (matching lockfile integrity), empirical local runtime/emulator test, or verbatim official vendor documentation.
-- **Anti-bias rule:** The reconciler (often the author agent) **may not downgrade** a reviewer's finding without citing primary evidence, and must emit clickable `[basename](file:///...)` links to **both** saved raw reports in `<Artifact Directory Path>/scratch/`.
+- **Anti-bias rule:** The reconciler (often the author agent) **may not downgrade** a reviewer's finding without citing primary evidence, and must emit clickable `[basename](file:///...)` links to **every raw report produced this round** in `<Artifact Directory Path>/scratch/`.
 
 ---
 
 ## Step 4 — Deliver One Unified Report, Enforce Round Cap & Hard-Stop
 
 1. Present **one unified report** containing:
-   - **Source Reports** (clickable `[basename](file:///...)` links to the saved internal report and archived external report in `<Artifact Directory Path>/scratch/` right at the top)
+   - **Source Reports** (clickable `[basename](file:///...)` links to every raw report produced this round in `<Artifact Directory Path>/scratch/` right at the top)
    - **Executive Verdict Table** (Reviewer 1 vs. Reviewer 2 vs. Reconciled Ground Truth, noting `dual-model`, `single-provider`, or `internal-only (external skipped)`)
    - **Reconciled Disagreements** (confirmed bugs vs. disproven false positives with primary evidence)
    - **Prioritized Action List** split cleanly into **Group A — Fix Now** (`P0`/`P1` + quick accuracy polish) and **Group B — Defer / Follow-Up**
