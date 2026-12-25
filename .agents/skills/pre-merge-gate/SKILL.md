@@ -83,6 +83,13 @@ npm run security:all
 #    (Always run strictly after any `npm run screenshots` or `security:all` step because `screenshots` blanks Firebase env vars.)
 VITE_BASE_PATH=/rozdelmudro/ npm run build
 VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
+
+# 6. Conditional Visual Regression Diff (iPhone 15 Light · 91 scenarios; ~2 min with 3 workers)
+#    Run ONLY when UI/UX paths (`src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`,
+#    `src/i18n/**`, `index.html`, `public/**`, `package-lock.json`) or `e2e-visual/**` / visual scripts changed.
+#    Reuse an existing `visual-gallery/manifest.json` iff its `headSha` matches current `HEAD` without `-dirty`.
+#    Exit codes: 0 = 0 changed, 2 = N changed / new-no-baseline (reviewable), 1 = hard failure / crash.
+npm run visual:diff
 ```
 
 After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftover emulator or scanner containers. *(Note: in `git worktree` sandboxes, `git`, `docker`, `security:*`, and multi-browser Playwright runs require host access outside the default read-only sandbox.)*
@@ -94,7 +101,7 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 1. **Execute the dual-model cold review (fresh context, strictly read-only, default for T1 & T2):**
    - Follow `.agents/skills/dual-model-cold-audit/SKILL.md` (passing exact Phase 1 git facts, Phase 2 gate results, and the mandatory leaf-reviewer no-recursion rule into every brief upfront).
    - **Split UX vs. Engineering/Security handovers when UI/UX paths are touched** *(sanitize `<ref-slug>` by replacing `/` with `-`, or use short SHA)*:
-     - **UI/UX/CSS/i18n/screenshots touched:** launch a dedicated internal UX reviewer (`ux-review` + `references/{onboarding,async-feedback}.md` + `.webp` inspection) **and** emit a **separate UX-focused external Opus handover** writing to `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md`.
+     - **UI/UX/CSS/i18n/screenshots touched:** launch a dedicated internal UX reviewer (`ux-review` + `references/{onboarding,async-feedback}.md` + `.webp` inspection, plus `visual-gallery/manifest.json` and changed scenario IDs whenever Phase 2 step 6 ran) **and** emit a **separate UX-focused external Opus handover** writing to `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md`.
      - **Backend/rules/sync/routing/CI/governance touched** *(excluding version-only `package*.json` bumps)*: launch the internal engineering/security reviewer **and** emit the **code/security external Opus handover** writing to `/tmp/external-cold-audit-<repo>-<ref-slug>-r<N>.md`.
      - *(If only one track is touched, emit only that track's handover; if both tracks are touched, emit both clearly labeled handovers in the same turn so the user can run either or both in parallel.)*
    - **Non-hanging external checkpoint (`Done` / `Skipped`):** Immediately after spawning the internal reviewer(s) and printing the copy-ready Opus handover block(s), end your turn cleanly (never poll or block indefinitely) and ask the user to reply **`Done`** (once external report file(s) are written) or **`Skipped`**. Wait for any in-flight internal reviewer to finish if the user replies early.
@@ -115,7 +122,7 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 
 Present **one concise Pre-Merge Scorecard** covering:
 
-1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects).
+1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Diff reported as `N changed - reviewed` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat crashes, `failed > 0`, and new axe/overflow/console findings as `FAIL`).
 2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
 4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.
