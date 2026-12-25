@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { createOwnTrip, gotoApp, openDemoTrip } from '../driver';
+import { addSharedExpense, createOwnTrip, gotoApp, openDemoTrip } from '../driver';
 import type { FlowMeta, VisualScenario } from '../types';
 
 export const FLOW_3_META: FlowMeta = {
@@ -223,6 +223,67 @@ export const FLOW_3_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('toggle-expenses-more-btn').click();
       await page.getByTestId('toggle-activity-log-btn').click();
       await expect(page.getByTestId('activity-log-panel')).toBeVisible();
+    },
+  },
+  {
+    id: 'X07',
+    flow: 3,
+    flowTitle: FLOW_TITLE,
+    title: 'Deleted expense with Undo toast',
+    shortLabel: 'Deleted + Undo',
+    summary: 'Deleting an expense shows the action notice with a 1-tap Undo restore button.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/ExpensesView.tsx',
+    routeHint: '#/t/<tripId> (deleted toast)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Mazanie', creator: 'Adam', members: 'Martin' });
+      await addSharedExpense(page, { description: 'Večera', amountExpr: '36' });
+      await addSharedExpense(page, { description: 'Káva', amountExpr: '8' });
+      await page.locator('[data-testid^="toggle-expense-row-"]').first().click();
+      await page.locator('[data-testid^="delete-expense-"]').first().click();
+      await expect(page.getByTestId('expenses-action-notice')).toBeVisible();
+      await expect(page.getByTestId('undo-deleted-expense-btn')).toBeVisible();
+    },
+  },
+  {
+    id: 'X08',
+    flow: 3,
+    flowTitle: FLOW_TITLE,
+    title: 'Activity Log · Undo newer-edits confirm',
+    shortLabel: 'Undo confirm',
+    summary: 'Undoing an older edit in Activity Log warns that newer edits exist before confirming.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/ActivityLogPanel.tsx',
+    routeHint: '#/t/<tripId> (undo confirm)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry História', creator: 'Adam', members: 'Martin' });
+      await addSharedExpense(page, { description: 'Skipas', amountExpr: '40' });
+
+      await page.locator('[data-testid^="toggle-expense-row-"]').first().click();
+      await page.locator('[data-testid^="edit-expense-"]').first().click();
+      await expect(page.getByTestId('expense-form-view')).toBeVisible();
+      await page.getByTestId('expense-amount-input').fill('45');
+      await page.getByTestId('submit-expense-btn').click();
+      await expect(page.getByTestId('expenses-view')).toBeVisible();
+
+      await page.locator('[data-testid^="toggle-expense-row-"]').first().click();
+      await page.locator('[data-testid^="edit-expense-"]').first().click();
+      await expect(page.getByTestId('expense-form-view')).toBeVisible();
+      await page.getByTestId('expense-amount-input').fill('50');
+      await page.getByTestId('submit-expense-btn').click();
+      await expect(page.getByTestId('expenses-view')).toBeVisible();
+
+      await page.getByTestId('toggle-expenses-more-btn').click();
+      await page.getByTestId('toggle-activity-log-btn').click();
+      await expect(page.getByTestId('activity-log-panel')).toBeVisible();
+      await page.locator('[data-testid^="undo-activity-"]').nth(1).click();
+      await expect(page.locator('[data-testid^="undo-confirm-banner-"]')).toBeVisible();
     },
   },
 ];

@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import {
+  SYNTHETIC_CZ_PAYMENT,
   SYNTHETIC_PAYMENT,
   addSharedExpense,
   configureMyPaymentProfile,
@@ -187,6 +188,54 @@ export const FLOW_5_SCENARIOS: VisualScenario[] = [
       await goToMobileTab(page, 'balances');
       await page.locator('[data-testid^="pay-transfer-"]').first().click();
       await expect(page.getByTestId('payment-modal-empty')).toBeVisible();
+    },
+  },
+  {
+    id: 'B02',
+    flow: 5,
+    flowTitle: FLOW_TITLE,
+    title: 'Missing payment prompt & Remind action',
+    shortLabel: 'Missing payment + Remind',
+    summary: 'When owed money without saved banking details, shows setup prompt and Remind button.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/BalancesView.tsx',
+    routeHint: '#/t/<tripId> (Balances owed, no IBAN)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Pripomienka', creator: 'Adam', members: 'Martin' });
+      await addSharedExpense(page, { description: 'Chata', amountExpr: '60' });
+      await goToMobileTab(page, 'balances');
+      await expect(page.getByTestId('balances-missing-payment-card')).toBeVisible();
+      await expect(page.getByTestId('balances-missing-payment-cta')).toBeVisible();
+      await expect(page.locator('[data-testid^="remind-transfer-"]').first()).toBeVisible();
+    },
+  },
+  {
+    id: 'P05',
+    flow: 5,
+    flowTitle: FLOW_TITLE,
+    title: 'Pay sheet: Czech QR Platba (SPAYD)',
+    shortLabel: 'Czech SPAYD QR',
+    summary: 'Czech IBAN in an EUR trip displays SPAYD QR Platba with non-CZK currency warning.',
+    nodeKind: 'modal',
+    phase: 'P2',
+    componentFile: 'src/components/PaymentModal.tsx',
+    routeHint: '#/t/<tripId> (Czech SPAYD QR)',
+    captureMode: 'viewport',
+    tallModal: true,
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Praha Víkend', creator: 'Adam', members: 'Martin' });
+      const inviteUrl = await configureMyPaymentProfile(page, SYNTHETIC_CZ_PAYMENT);
+      await addSharedExpense(page, { description: 'Hotel', amountExpr: '80' });
+      await joinAsMember(page, inviteUrl, 'Martin', 'uid_visual_cz_payer');
+      await goToMobileTab(page, 'balances');
+      await page.locator('[data-testid^="pay-transfer-"]').first().click();
+      await expect(page.getByTestId('payment-modal')).toBeVisible();
+      await expect(page.getByTestId('qr-tab-domestic')).toBeVisible();
+      await expect(page.getByTestId('payment-qr-img')).toBeVisible();
     },
   },
 ];

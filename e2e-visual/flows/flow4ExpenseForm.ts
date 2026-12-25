@@ -160,6 +160,7 @@ export const FLOW_4_SCENARIOS: VisualScenario[] = [
     next: [
       { to: 'F12', label: 'Manual rate', kind: 'branch' },
       { to: 'F13', label: 'Card amount', kind: 'branch' },
+      { to: 'F14', label: 'Offline FX', kind: 'error' },
     ],
     phase: 'P1',
     componentFile: 'src/components/expense/FxOverridePanel.tsx',
@@ -286,6 +287,78 @@ export const FLOW_4_SCENARIOS: VisualScenario[] = [
       await createOwnTrip(page, { name: 'Tatry Konflikt', creator: 'Adam', members: 'Martin' });
       await seedExpenseConflictViaBridge(page, { openEditFirst: true });
       await expect(page.getByTestId('expense-conflict-banner')).toBeVisible();
+    },
+  },
+  {
+    id: 'F08',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'Inline subgroup creator',
+    shortLabel: 'Inline subgroup',
+    summary: 'Creating a new participant subgroup directly inside the Add Expense form.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/expense/ParticipantsSplitSection.tsx',
+    routeHint: '#/t/<tripId> (inline subgroup)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Podskupina', creator: 'Adam', members: 'Martin, Lucia' });
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await page.getByTestId('inline-add-subgroup-toggle').click();
+      await page.getByTestId('inline-subgroup-name').fill('Auto 1');
+      await expect(page.getByTestId('inline-subgroup-creator')).toBeVisible();
+    },
+  },
+  {
+    id: 'F09',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'Batch entry · Save + next banner',
+    shortLabel: 'Batch saved banner',
+    summary: 'Confirmation banner shown after Save + next keeps the form open for rapid entry.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/expense/ExpenseFormBanners.tsx',
+    routeHint: '#/t/<tripId> (batch saved)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Dávka', creator: 'Adam', members: 'Martin' });
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await page.getByTestId('expense-description-input').fill('Obed');
+      await page.getByTestId('expense-amount-input').fill('24');
+      await page.getByTestId('submit-and-next-expense-btn').click();
+      await expect(page.getByTestId('expense-batch-saved-banner')).toBeVisible();
+    },
+  },
+  {
+    id: 'F14',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'FX offline uncached alert',
+    shortLabel: 'FX offline alert',
+    summary: 'Warning shown when switching to a foreign currency offline with no cached ECB rate.',
+    nodeKind: 'error',
+    phase: 'P2',
+    componentFile: 'src/components/expense/FxOverridePanel.tsx',
+    routeHint: '#/t/<tripId> (FX offline)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Offline FX', creator: 'Adam', members: 'Martin' });
+      await page.route('**/*', async (route) => {
+        const url = route.request().url();
+        if (url.includes('api.frankfurter.dev') || url.includes('api.frankfurter.app')) {
+          await route.abort();
+          return;
+        }
+        await route.fallback();
+      });
+      await setSimulatedOffline(page, true);
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await page.getByTestId('expense-currency-select').selectOption('CHF');
+      await expect(page.getByTestId('fx-offline-uncached-alert')).toBeVisible();
     },
   },
 ];
