@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,9 +7,13 @@ import {
   classifyScenarioDiffStatus,
   computeScenarioIsNew,
   extractScenarioIdsFromSource,
+  loadBaseScenarioIds,
 } from '../../scripts/generate-visual-gallery.mjs';
 import {
+  acquireRunLock,
+  collectBaseStatus,
   computeVisualExitCode,
+  resolveBaseCommit,
   shouldInstallBaseDependencies,
 } from '../../scripts/run-visual-diff.mjs';
 
@@ -238,7 +243,25 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { total: 10, changed: 0, newNoBaseline: 0, baseFailed: 1, failed: 0 },
+        summary: { total: 10, same: 9, changed: 0, newNoBaseline: 0, baseFailed: 1, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(2);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 11, same: 0, changed: 0, newNoBaseline: 1, baseFailed: 10, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 11, same: 9, changed: 0, newNoBaseline: 1, baseFailed: 1, failed: 0 },
         generatorExit: 0,
         playwrightExit: 1,
       }),
@@ -375,5 +398,124 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(config).toMatch(/maxDiffPixels:\s*0\b/);
     expect(spec).not.toMatch(/\bmaxDiffPixels\s*:/);
     expect(spec).not.toMatch(/\bthreshold\s*:/);
+  });
+
+  it('classifies non-diff toHaveScreenshot errors and missing pwResult as failed (not changed)', () => {
+    const cases = [
+      'expect(page).toHaveScreenshot(expected) failed\nTimeout 10000ms exceeded.',
+      'expect(page).toHaveScreenshot(expected) failed\nTarget page, context or browser has been closed',
+      'expect(page).toHaveScreenshot(expected) failed\nTarget crashed',
+      'expect(page).toHaveScreenshot(expected) failed\nInvalid PNG',
+    ];
+    for (const msg of cases) {
+      expect(
+        classifyScenarioDiffStatus({
+          mode: 'diff',
+          hasMeta: true,
+          pwResult: { status: 'failed', errorMessages: [msg] },
+          hasBaseline: true,
+        }),
+      ).toBe('failed');
+    }
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: undefined,
+        hasBaseline: true,
+        hasDiffAttachment: true,
+      }),
+    ).toBe('failed');
+  });
+
+  it('enforces atomic lock acquisition, live-PID rejection, stale recovery, and takeover guard', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'rm-lock-test-'));
+    const fakeRoot = join(tmp, 'repo');
+    const lockDir = join(tmp, 'locks');
+    mkdirSync(fakeRoot, { recursive: true });
+    mkdirSync(lockDir, { recursive: true });
+    try {
+      const release1 = acquireRunLock(fakeRoot, lockDir);
+      expect(() => acquireRunLock(fakeRoot, lockDir)).toThrow(/already active/);
+      release1();
+
+      // Dead PID stale lock can be recovered cleanly and released by token.
+      const canonical = resolve(fakeRoot);
+      const key = createHash('sha256').update(canonical).digest('hex').slice(0, 12);
+      const lockPath = join(lockDir, `rm-visual-lock-${key}.pid`);
+      const guardPath = `${lockPath}.takeover`;
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: 999_999_999, token: 'dead', createdAt: 0 })}\n`,
+        'utf8',
+      );
+      const release2 = acquireRunLock(fakeRoot, lockDir);
+      expect(existsSync(guardPath)).toBe(false);
+      expect(existsSync(lockPath)).toBe(true);
+      release2();
+      expect(existsSync(lockPath)).toBe(false);
+
+      // Concurrent takeover guard rejects a second recoverer.
+      writeFileSync(
+        lockPath,
+        `${JSON.stringify({ pid: 999_999_999, token: 'dead2', createdAt: 0 })}\n`,
+        'utf8',
+      );
+      writeFileSync(guardPath, 'busy\n', 'utf8');
+      expect(() => acquireRunLock(fakeRoot, lockDir)).toThrow(/recovering the stale lock/);
+      rmSync(guardPath, { force: true });
+      rmSync(lockPath, { force: true });
+
+      // Ensure realpathSync is referenced cleanly for symlinked roots if present.
+      expect(typeof realpathSync(tmp)).toBe('string');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('collects base status and rejects leading "-" refs in resolveBaseCommit / loadBaseScenarioIds', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'rm-base-status-'));
+    try {
+      expect(collectBaseStatus(1, join(tmp, 'missing.json'))).toEqual({
+        baseExitCode: 1,
+        hasResults: false,
+        failedIds: [],
+      });
+
+      const corrupt = join(tmp, 'corrupt.json');
+      writeFileSync(corrupt, '{bad', 'utf8');
+      expect(collectBaseStatus(1, corrupt)).toEqual({
+        baseExitCode: 1,
+        hasResults: false,
+        failedIds: [],
+      });
+
+      const valid = join(tmp, 'results.json');
+      writeFileSync(
+        valid,
+        JSON.stringify({
+          suites: [
+            {
+              specs: [
+                { title: 'E01 — Landing', tests: [{ results: [{ status: 'passed' }] }] },
+                { title: 'H01 — Home', tests: [{ results: [{ status: 'failed' }] }] },
+              ],
+            },
+          ],
+        }),
+        'utf8',
+      );
+      expect(collectBaseStatus(1, valid)).toEqual({
+        baseExitCode: 1,
+        hasResults: true,
+        failedIds: ['H01'],
+      });
+
+      expect(() => resolveBaseCommit('--help', tmp)).toThrow(/leading "-"/);
+      expect(() => loadBaseScenarioIds('--help', tmp)).toThrow(/leading "-"/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

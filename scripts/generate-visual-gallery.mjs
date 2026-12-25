@@ -76,8 +76,9 @@ export function computeScenarioIsNew(scenarioId, baseIds) {
 }
 
 const MISSING_SNAPSHOT_RE = /snapshot doesn't exist/i;
-const SCREENSHOT_MISMATCH_RE = /toHaveScreenshot|Expected an image|pixels\s*\(ratio/i;
-const UNSTABLE_SCREENSHOT_RE = /two consecutive stable screenshots/i;
+const SCREENSHOT_MISMATCH_RE = /Expected an image|pixels\s*\(ratio/i;
+const UNSTABLE_SCREENSHOT_RE =
+  /two consecutive stable screenshots|Timeout \d+ms exceeded|has been closed|page has closed|Target crashed/i;
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 
 function stripAnsi(str) {
@@ -95,7 +96,7 @@ export function classifyScenarioDiffStatus({
   baseFailed = false,
   isNew = false,
   hasBaseline = false,
-  hasDiffAttachment = false,
+  hasDiffAttachment: _hasDiffAttachment = false,
   identicalBundle = false,
 }) {
   if (mode === 'gallery') {
@@ -135,7 +136,7 @@ export function classifyScenarioDiffStatus({
     else return 'failed';
   }
 
-  if (hasDiffAttachment || hasMismatch) {
+  if (hasMismatch) {
     return 'changed';
   }
   if ((!hasBaseline || baseFailed) && hasMissing) {
@@ -156,6 +157,9 @@ function runGitCapture(args, cwd) {
  * cleanly when git is unavailable or HEAD matches the base commit.
  */
 export function loadBaseScenarioIds(compareBase = '', rootDir = ROOT_DIR) {
+  if (compareBase && compareBase.startsWith('-')) {
+    throw new Error(`Invalid --compare-base ref "${compareBase}": leading "-" is not allowed.`);
+  }
   const headSha = runGitCapture(['rev-parse', 'HEAD'], rootDir);
   if (!headSha) return { baseRef: '', ids: null };
 
@@ -218,7 +222,7 @@ function loadVisualCoverage(headSha) {
     const isDirty = Boolean(headSha && headSha.endsWith('-dirty'));
     const shaMismatch = Boolean(headSha && cov.headSha && cov.headSha !== headSha);
     const stale = !cov.complete || shaMismatch || isDirty;
-    return { ...cov, shaMismatch, stale };
+    return { ...cov, isDirty, shaMismatch, stale };
   } catch {
     return null;
   }
@@ -2195,6 +2199,7 @@ function buildHtml(manifest) {
       if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios)');
       if (!cov.complete) reasons.push('coverage run was partial (' + cov.capturedCount + '/' + cov.totalScenarios + ' scenarios, failed=' + (cov.failedCount || 0) + ')');
       if (cov.shaMismatch) reasons.push('coverage SHA (' + cov.headSha + ') differs from gallery SHA (' + MANIFEST.headSha + ')');
+      if (cov.isDirty) reasons.push('working tree had uncommitted changes (' + MANIFEST.headSha + ')');
       ws.appendChild(el('div', {
         className: 'cov-banner',
         text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
@@ -2646,7 +2651,11 @@ function main() {
     failed: scenarios.filter((s) => s.diffStatus === 'failed').length,
     captured: scenarios.filter((s) => s.diffStatus === 'captured').length,
     axeTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.axeViolations || 0), 0),
-    overflowTotal: scenarios.reduce((acc, s) => acc + ((s.metrics?.overflowPx || 0) > 0 ? 1 : 0), 0),
+    overflowTotal: scenarios.reduce(
+      (acc, s) =>
+        acc + ((s.metrics?.overflowPx || 0) > 0 || (s.metrics?.maxRightOverflowPx || 0) > 1 ? 1 : 0),
+      0,
+    ),
     consoleErrorTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.consoleErrors?.length || 0), 0),
   };
 

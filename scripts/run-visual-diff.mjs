@@ -18,7 +18,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -87,16 +86,22 @@ const MIME_TYPES = {
 
 function parseArgs(argv) {
   const opts = { mode: 'gallery', base: '', scenarios: '' };
+  let hasBase = false;
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
-    else if (arg.startsWith('--base=')) opts.base = arg.slice('--base='.length);
-    else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
+    else if (arg.startsWith('--base=')) {
+      hasBase = true;
+      opts.base = arg.slice('--base='.length);
+    } else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else {
       throw new Error(`Unknown argument: ${arg}. Allowed: --mode=, --base=, --scenarios=`);
     }
   }
   if (!['gallery', 'self-test', 'diff', 'coverage'].includes(opts.mode)) {
     throw new Error(`Invalid --mode=${opts.mode}. Expected gallery, self-test, diff, or coverage.`);
+  }
+  if (hasBase && !opts.base.trim()) {
+    throw new Error('Invalid empty --base value.');
   }
   return opts;
 }
@@ -117,8 +122,12 @@ function readBuildId(distDir) {
 
 let activeChild = null;
 let activeChildExitPromise = null;
+let shuttingDown = false;
 
 function runChildProcess(cmd, args, opts = {}) {
+  if (shuttingDown) {
+    return new Promise(() => {});
+  }
   return new Promise((resolvePromise) => {
     const child = spawn(cmd, args, {
       stdio: 'inherit',
@@ -139,11 +148,26 @@ function runChildProcess(cmd, args, opts = {}) {
         resExit(code ?? 1);
       };
       child.once('exit', (code) => done(code));
-      child.once('error', () => done(1));
+      child.once('error', (err) => {
+        console.error(`[visual] Failed to spawn ${cmd}:`, err?.message || err);
+        done(1);
+      });
     });
     activeChildExitPromise = exitPromise;
-    exitPromise.then(resolvePromise);
+    exitPromise.then((code) => {
+      if (!shuttingDown) resolvePromise(code);
+    });
   });
+}
+
+function isProcessGroupAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
 }
 
 function signalProcessGroup(child, signal) {
@@ -159,25 +183,35 @@ function signalProcessGroup(child, signal) {
   }
 }
 
+async function waitForProcessGroupExit(pid, exitPromise, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let leaderExited = false;
+  exitPromise.then(() => {
+    leaderExited = true;
+  });
+  while (Date.now() < deadline) {
+    if (leaderExited && !isProcessGroupAlive(pid)) return true;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return leaderExited && !isProcessGroupAlive(pid);
+}
+
 async function terminateActiveChild(timeoutMs = 5_000) {
   const child = activeChild;
   const exitPromise = activeChildExitPromise;
   if (!child || !exitPromise) return;
+  const pid = child.pid;
   signalProcessGroup(child, 'SIGTERM');
-  let timer = null;
-  const timedOut = await Promise.race([
-    exitPromise.then(() => false),
-    new Promise((res) => {
-      timer = setTimeout(() => res(true), timeoutMs);
-    }),
-  ]);
-  if (timer) clearTimeout(timer);
-  if (timedOut) {
+  const exited = pid
+    ? await waitForProcessGroupExit(pid, exitPromise, timeoutMs)
+    : false;
+  if (!exited) {
     signalProcessGroup(child, 'SIGKILL');
-    await Promise.race([
-      exitPromise,
-      new Promise((res) => setTimeout(res, 1_000)),
-    ]);
+    if (pid) {
+      await waitForProcessGroupExit(pid, exitPromise, 1_000);
+    } else {
+      await Promise.race([exitPromise, new Promise((res) => setTimeout(res, 1_000))]);
+    }
   }
 }
 
@@ -270,36 +304,79 @@ function isProcessAlive(pid) {
   }
 }
 
-function acquireRunLock(rootDir) {
-  const key = createHash('sha256').update(resolve(rootDir)).digest('hex').slice(0, 12);
-  const lockPath = join(tmpdir(), `rm-visual-lock-${key}.pid`);
+export function acquireRunLock(rootDir, lockDir = tmpdir()) {
+  let canonicalRoot = resolve(rootDir);
+  try {
+    canonicalRoot = realpathSync(rootDir);
+  } catch {
+    // Fallback to resolved path when rootDir does not exist yet
+  }
+  const key = createHash('sha256').update(canonicalRoot).digest('hex').slice(0, 12);
+  const lockPath = join(lockDir, `rm-visual-lock-${key}.pid`);
+  const guardPath = `${lockPath}.takeover`;
   const token = randomBytes(8).toString('hex');
   const tmpPath = `${lockPath}.${process.pid}.${token}`;
   const payload = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() });
   let released = false;
 
+  const assertStale = (cause) => {
+    const existing = readLockRecord(lockPath);
+    if (existing && isProcessAlive(existing.pid)) {
+      throw new Error(
+        `Another visual run (PID ${existing.pid}) is already active for ${rootDir}. Lock file: ${lockPath}`,
+        { cause },
+      );
+    }
+    return existing;
+  };
+
   writeFileSync(tmpPath, `${payload}\n`, 'utf8');
   try {
-    try {
-      linkSync(tmpPath, lockPath);
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') throw err;
-      const existing = readLockRecord(lockPath);
-      if (existing && isProcessAlive(existing.pid)) {
-        throw new Error(
-          `Another visual run (PID ${existing.pid}) is already active for ${rootDir}. Lock file: ${lockPath}`,
-          { cause: err },
-        );
+    let acquired = false;
+    for (let attempt = 0; attempt < 3 && !acquired; attempt += 1) {
+      try {
+        linkSync(tmpPath, lockPath);
+        acquired = true;
+      } catch (err) {
+        if (!err || err.code !== 'EEXIST') throw err;
+        const existing = assertStale(err);
+        if (!existing && !existsSync(lockPath)) {
+          // Lock was released between linkSync and readLockRecord; retry atomic link.
+          continue;
+        }
+        try {
+          linkSync(tmpPath, guardPath);
+        } catch (guardErr) {
+          if (guardErr && guardErr.code === 'EEXIST') {
+            throw new Error(
+              `Another visual run is recovering the stale lock for ${rootDir}. Guard file: ${guardPath}`,
+              { cause: guardErr },
+            );
+          }
+          throw guardErr;
+        }
+        try {
+          assertStale(err);
+          rmSync(lockPath, { force: true });
+          try {
+            linkSync(tmpPath, lockPath);
+            acquired = true;
+          } catch (claimErr) {
+            if (claimErr && claimErr.code === 'EEXIST') {
+              throw new Error(
+                `Another visual run acquired the lock concurrently for ${rootDir}. Lock file: ${lockPath}`,
+                { cause: claimErr },
+              );
+            }
+            throw claimErr;
+          }
+        } finally {
+          rmSync(guardPath, { force: true });
+        }
       }
-      // Atomic stale-lock replacement via renameSync avoids unlink-then-create races.
-      renameSync(tmpPath, lockPath);
-      const owner = readLockRecord(lockPath);
-      if (!owner || owner.token !== token) {
-        throw new Error(
-          `Another visual run acquired the lock concurrently for ${rootDir}. Lock file: ${lockPath}`,
-          { cause: err },
-        );
-      }
+    }
+    if (!acquired) {
+      throw new Error(`Could not acquire visual run lock for ${rootDir}. Lock file: ${lockPath}`);
     }
   } finally {
     rmSync(tmpPath, { force: true });
@@ -334,18 +411,24 @@ async function extractBaseArchive(sha, destDir) {
 function startStaticServer(rootDir) {
   return new Promise((resolvePromise, reject) => {
     const server = createServer((req, res) => {
-      const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
-      if (!reqUrl.pathname.startsWith(BASE_PATH)) {
-        res.statusCode = 404;
-        res.end('Not found');
+      let filePath;
+      try {
+        const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+        if (!reqUrl.pathname.startsWith(BASE_PATH)) {
+          res.statusCode = 404;
+          res.end('Not found');
+          return;
+        }
+        const relRaw = decodeURIComponent(reqUrl.pathname.slice(BASE_PATH.length));
+        const safeRel = normalize(relRaw).replace(/^(\.\.(\/|\\|$))+/, '');
+        filePath = join(rootDir, safeRel);
+        if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+          filePath = join(rootDir, 'index.html');
+        }
+      } catch {
+        res.statusCode = 400;
+        res.end('Bad request');
         return;
-      }
-
-      const relRaw = decodeURIComponent(reqUrl.pathname.slice(BASE_PATH.length));
-      const safeRel = normalize(relRaw).replace(/^(\.\.(\/|\\|$))+/, '');
-      let filePath = join(rootDir, safeRel);
-      if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
-        filePath = join(rootDir, 'index.html');
       }
 
       try {
@@ -368,6 +451,7 @@ function startStaticServer(rootDir) {
 
 function closeServer(server) {
   if (!server) return Promise.resolve();
+  server.closeAllConnections?.();
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
@@ -388,13 +472,13 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
   return runChildProcess(process.execPath, args, { cwd: ROOT_DIR, env });
 }
 
-function resolveBaseCommit(requested) {
+export function resolveBaseCommit(requested, cwd = ROOT_DIR) {
   if (requested && requested.startsWith('-')) {
     throw new Error(`Invalid --base ref "${requested}": leading "-" is not allowed.`);
   }
   const candidates = requested ? [requested] : ['origin/main', 'main'];
   for (const ref of candidates) {
-    const mb = captureStdout('git', ['merge-base', 'HEAD', ref]);
+    const mb = captureStdout('git', ['merge-base', 'HEAD', ref], cwd);
     if (mb) return { ref, sha: mb };
   }
   throw new Error(
@@ -404,14 +488,14 @@ function resolveBaseCommit(requested) {
   );
 }
 
-function collectBaseStatus(baseExitCode) {
-  if (!existsSync(GALLERY_RESULTS_JSON)) {
+export function collectBaseStatus(baseExitCode, resultsJsonPath = GALLERY_RESULTS_JSON) {
+  if (!existsSync(resultsJsonPath)) {
     return { baseExitCode, hasResults: false, failedIds: [] };
   }
   const failedIds = new Set();
   let specCount = 0;
   try {
-    const parsed = JSON.parse(readFileSync(GALLERY_RESULTS_JSON, 'utf8'));
+    const parsed = JSON.parse(readFileSync(resultsJsonPath, 'utf8'));
     const visit = (suite) => {
       for (const spec of suite.specs || []) {
         const match = String(spec.title || '').match(/^([A-Z]\d{2})\s+/);
@@ -443,8 +527,8 @@ function clearGalleryCaptureOutputs() {
 /**
  * Splits visual exit codes so CI and pre-merge gates can distinguish:
  *   0 = clean (zero failures, zero visual diffs)
- *   2 = visual diffs or new-no-baseline screens to review (diff mode only)
- *   1 = hard failure (crash, failed scenario, generator error, or self-test mismatch)
+ *   2 = visual diffs, new-no-baseline, or partial base-failed screens to review (diff mode only)
+ *   1 = hard failure (crash, failed scenario, nothing compared, generator error, or self-test mismatch)
  */
 export function computeVisualExitCode({ mode, summary, generatorExit, playwrightExit }) {
   if (generatorExit !== 0) return 1;
@@ -457,7 +541,8 @@ export function computeVisualExitCode({ mode, summary, generatorExit, playwright
     return changed > 0 || newNoBaseline > 0 || baseFailed > 0 || playwrightExit !== 0 ? 1 : 0;
   }
   if (mode === 'diff') {
-    if (summary.baseCrashed || (baseFailed > 0 && baseFailed === summary.total)) {
+    const compared = (summary.same || 0) + changed;
+    if (summary.baseCrashed || (baseFailed > 0 && compared === 0)) {
       return 1;
     }
     if (changed > 0 || newNoBaseline > 0 || baseFailed > 0) return 2;
@@ -480,29 +565,38 @@ async function main() {
 
   // Acquire exclusive lock and verify port availability BEFORE wiping any outputs.
   const releaseLock = acquireRunLock(ROOT_DIR);
-  let cleanedUp = false;
-  const cleanupTempResources = async () => {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    await terminateActiveChild();
-    await closeServer(server);
-    server = null;
-    if (baseTmpDir && existsSync(baseTmpDir)) {
-      rmSync(baseTmpDir, { recursive: true, force: true });
-      baseTmpDir = '';
+  let cleanupPromise = null;
+  const runCleanup = async () => {
+    try {
+      await terminateActiveChild();
+      await closeServer(server);
+      server = null;
+      if (baseTmpDir && existsSync(baseTmpDir)) {
+        rmSync(baseTmpDir, { recursive: true, force: true });
+        baseTmpDir = '';
+      }
+    } finally {
+      releaseLock();
     }
-    releaseLock();
+  };
+  const cleanupTempResources = () => {
+    if (!cleanupPromise) cleanupPromise = runCleanup();
+    return cleanupPromise;
   };
 
+  const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
   const onSignal = (signal) => {
-    const code = signal === 'SIGINT' ? 130 : 143;
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const code = SIGNAL_EXIT_CODES[signal] || 143;
     console.warn(`\n[visual] Received ${signal}, cleaning up...`);
     cleanupTempResources()
       .catch(() => {})
       .finally(() => process.exit(code));
   };
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
+  for (const sig of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+    process.on(sig, onSignal);
+  }
 
   let finalExit;
   try {
@@ -660,9 +754,13 @@ async function main() {
       console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
     }
   } finally {
-    process.removeListener('SIGINT', onSignal);
-    process.removeListener('SIGTERM', onSignal);
     await cleanupTempResources();
+    if (shuttingDown) {
+      await new Promise(() => {});
+    }
+    for (const sig of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
+      process.removeListener(sig, onSignal);
+    }
   }
   process.exit(finalExit);
 }
@@ -678,6 +776,7 @@ function isMainModule() {
 
 if (isMainModule()) {
   main().catch((err) => {
+    if (shuttingDown) return;
     console.error('[visual] Fatal error:', err.message);
     process.exit(1);
   });
