@@ -13,9 +13,15 @@ import {
   acquireRunLock,
   collectBaseStatus,
   computeVisualExitCode,
+  extractPreflightRegistry,
   resolveBaseCommit,
   shouldInstallBaseDependencies,
+  validateFiltersPreflight,
+  validateVisualWorkersEnv,
 } from '../../scripts/run-visual-diff.mjs';
+import { resolveActiveScenarios } from '../../e2e-visual/scenarioFilter';
+import { VISUAL_FLOWS, VISUAL_SCENARIOS } from '../../e2e-visual/scenarios';
+import type { FlowMeta, VisualScenario } from '../../e2e-visual/types';
 
 describe('generate-visual-gallery scenario diff helpers', () => {
   it('extracts string VisualScenario IDs while ignoring numeric FlowMeta IDs', () => {
@@ -516,5 +522,93 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('filters scenarios strictly by scenario ID, numeric flow ID, or flow slug', () => {
+    const flows: FlowMeta[] = [
+      { id: 1, slug: 'entry-home', title: 'Entry', summary: '', entryLabel: '' },
+      { id: 4, slug: 'expense-form', title: 'Expense Form', summary: '', entryLabel: '' },
+    ];
+    const mk = (id: string, flow: number): VisualScenario => ({
+      id,
+      flow,
+      flowTitle: '',
+      title: id,
+      phase: 'P2',
+      componentFile: 'src/App.tsx',
+      routeHint: '#/',
+      captureMode: 'viewport',
+      run: async () => {},
+    });
+    const scenarios = [mk('E01', 1), mk('H01', 1), mk('F01', 4), mk('F02', 4)];
+
+    expect(resolveActiveScenarios({ scenarios, flows }).map((s) => s.id)).toEqual([
+      'E01',
+      'H01',
+      'F01',
+      'F02',
+    ]);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01, F02' }).map((s) => s.id),
+    ).toEqual(['H01', 'F02']);
+    expect(resolveActiveScenarios({ scenarios, flows, flowIdsRaw: '4' }).map((s) => s.id)).toEqual([
+      'F01',
+      'F02',
+    ]);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, flowIdsRaw: 'entry-home' }).map((s) => s.id),
+    ).toEqual(['E01', 'H01']);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'E01', flowIdsRaw: '4' }).map(
+        (s) => s.id,
+      ),
+    ).toEqual(['E01', 'F01', 'F02']);
+
+    expect(() =>
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01,ZZ9' }),
+    ).toThrow(/Unknown scenario ID\(s\): ZZ9.*Valid IDs: E01, H01, F01, F02/);
+    expect(() => resolveActiveScenarios({ scenarios, flows, flowIdsRaw: '99' })).toThrow(
+      /Unknown flow filter\(s\): 99.*Valid flows: 1 \(entry-home\), 4 \(expense-form\)/,
+    );
+    expect(() => resolveActiveScenarios({ scenarios, flows, flowIdsRaw: ' , ' })).toThrow(
+      /Invalid empty --flows filter/,
+    );
+    expect(() => resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: ',,,' })).toThrow(
+      /Invalid empty --scenarios filter/,
+    );
+    expect(
+      resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'H01, H01, E01' }).map(
+        (s) => s.id,
+      ),
+    ).toEqual(['E01', 'H01']);
+    expect(
+      resolveActiveScenarios({ scenarios, flows, flowIdsRaw: 'Expense-Form,4' }).map((s) => s.id),
+    ).toEqual(['F01', 'F02']);
+    expect(() => resolveActiveScenarios({ scenarios, flows, scenarioIdsRaw: 'h01' })).toThrow(
+      /Unknown scenario ID\(s\): h01/,
+    );
+  });
+
+  it('keeps preflight filter registry in exact parity with VISUAL_SCENARIOS & VISUAL_FLOWS and validates VISUAL_WORKERS', () => {
+    const registry = extractPreflightRegistry();
+    expect([...registry.validScenarioIds].sort()).toEqual(
+      VISUAL_SCENARIOS.map((s) => s.id).sort(),
+    );
+    for (const flow of VISUAL_FLOWS) {
+      expect(registry.flowIdByToken.get(String(flow.id))).toBe(flow.id);
+      expect(registry.flowIdByToken.get(flow.slug.toLowerCase())).toBe(flow.id);
+    }
+    expect(registry.validFlowLabels).toHaveLength(VISUAL_FLOWS.length);
+
+    expect(() => validateFiltersPreflight('', undefined)).toThrow(/Invalid empty --scenarios filter/);
+    expect(() => validateFiltersPreflight(undefined, '')).toThrow(/Invalid empty --flows filter/);
+    expect(() => validateFiltersPreflight(undefined, ' , ')).toThrow(/Invalid empty --flows filter/);
+    expect(() => validateFiltersPreflight('H01', '4')).not.toThrow();
+
+    expect(() => validateVisualWorkersEnv('0')).toThrow(/Invalid VISUAL_WORKERS/);
+    expect(() => validateVisualWorkersEnv('abc')).toThrow(/Invalid VISUAL_WORKERS/);
+    expect(() => validateVisualWorkersEnv('2')).not.toThrow();
+    expect(() => validateVisualWorkersEnv(undefined)).not.toThrow();
+    expect(() => validateVisualWorkersEnv('')).not.toThrow();
   });
 });

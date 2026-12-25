@@ -307,3 +307,21 @@ export async function setSimulatedOffline(page: Page, offline: boolean): Promise
     window.dispatchEvent(new Event(isOffline ? 'offline' : 'online'));
   }, offline);
 }
+
+/**
+ * Freezes Playwright's fake clock at the current page time, retrying if the
+ * background real-time heartbeat advances between reading Date.now() and pauseAt().
+ * Playwright halts the clock before throwing, so the retry sees a stationary clock.
+ */
+export async function freezeClock(page: Page): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+      return;
+    } catch (err) {
+      if (attempt >= 2 || !/fast-forward to the past/.test(String(err))) {
+        throw err;
+      }
+    }
+  }
+}

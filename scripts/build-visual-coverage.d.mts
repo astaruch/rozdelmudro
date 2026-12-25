@@ -52,3 +52,9 @@ export function buildAreaSummary(
     ]
   >,
 ): VisualCoverageAreaRow[];
+
+export function chunkHasInScopeSource(
+  sourceMap: { sources?: readonly string[]; sourceRoot?: string } | null | undefined,
+  mapDir: string,
+  rootDir: string,
+): boolean;

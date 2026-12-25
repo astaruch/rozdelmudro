@@ -26,8 +26,21 @@ export interface BaseStatusResult {
   failedIds: string[];
 }
 
+export interface PreflightRegistry {
+  validScenarioIds: Set<string>;
+  flowIdByToken: Map<string, number>;
+  validFlowLabels: string[];
+}
+
 export function computeVisualExitCode(input: ComputeVisualExitCodeInput): number;
 export function shouldInstallBaseDependencies(baseDir: string, headDir: string): boolean;
 export function acquireRunLock(rootDir: string, lockDir?: string): () => void;
 export function resolveBaseCommit(requested?: string, cwd?: string): BaseCommitResult;
 export function collectBaseStatus(baseExitCode: number, resultsJsonPath?: string): BaseStatusResult;
+export function validateVisualWorkersEnv(raw?: string): void;
+export function extractPreflightRegistry(flowsDir?: string): PreflightRegistry;
+export function validateFiltersPreflight(
+  scenariosRaw?: string,
+  flowsRaw?: string,
+  flowsDir?: string,
+): void;

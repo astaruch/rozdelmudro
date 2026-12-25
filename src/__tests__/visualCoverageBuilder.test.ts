@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAreaSummary,
   buildComponentExportMap,
+  chunkHasInScopeSource,
   classifyComponentStatus,
   getComponentKind,
   mapVisibleNamesToFiles,
@@ -97,5 +98,69 @@ describe('build-visual-coverage helpers', () => {
     expect(byArea.get('src/App.tsx')?.uncoveredBranches).toBe(30);
     expect(byArea.get('Total (visual scope)')?.files).toBe(4);
     expect(byArea.get('Total (visual scope)')?.uncoveredBranches).toBe(252);
+  });
+
+  it('detects whether a chunk sourcemap references any in-scope visual coverage source', () => {
+    const rootDir = '/repo';
+    const mapDir = '/repo/dist-visual-coverage/assets';
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['../../node_modules/react/index.js', '../../node_modules/firebase/app.js'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(false);
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['../../src/components/TripSettingsPanel.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(false);
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['../../node_modules/react/index.js', '../../src/components/ExpensesView.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource({ sources: ['../../src/sync/SyncContext.tsx'] }, mapDir, rootDir),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource({ sources: ['file:///repo/src/App.tsx?v=1'] }, mapDir, rootDir),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
+        { sourceRoot: 'file:///repo/src', sources: ['components/ExpensesView.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['..\\..\\src\\components\\ExpensesView.tsx'] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(true);
+
+    expect(
+      chunkHasInScopeSource(
+        { sources: ['\0vite/modulepreload-polyfill.js', null as unknown as string] },
+        mapDir,
+        rootDir,
+      ),
+    ).toBe(false);
+
+    expect(chunkHasInScopeSource({ sources: [] }, mapDir, rootDir)).toBe(false);
+    expect(chunkHasInScopeSource(null, mapDir, rootDir)).toBe(false);
   });
 });
