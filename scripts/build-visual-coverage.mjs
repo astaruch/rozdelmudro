@@ -11,7 +11,7 @@
  * (no unexecuted-function drop bug like legacy `v8-to-istanbul`).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createCoverageMap } from '@vitest/istanbul-lib-coverage';
 import { create as createReport, createContext } from '@vitest/istanbul-lib-report';
@@ -194,6 +194,28 @@ function isInVisualCoverageScope(relPath) {
   );
 }
 
+/**
+ * Checks whether a Vite `.js.map` contains at least one source file in visual
+ * coverage scope so vendor-only chunks skip expensive AST parsing & conversion.
+ */
+export function chunkHasInScopeSource(sourceMap, mapDir, rootDir) {
+  const sources = sourceMap?.sources;
+  if (!Array.isArray(sources) || sources.length === 0) return false;
+  const sourceRoot = typeof sourceMap?.sourceRoot === 'string' ? sourceMap.sourceRoot : '';
+  for (const src of sources) {
+    if (typeof src !== 'string' || src.length === 0) continue;
+    let resolved = src;
+    if (!src.startsWith('file://') && !src.startsWith('/')) {
+      resolved = sourceRoot ? resolve(mapDir, sourceRoot, src) : resolve(mapDir, src);
+    }
+    const rel = normalizeMappedFilePath(resolved, rootDir);
+    if (isInVisualCoverageScope(rel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseArgs(argv) {
   const opts = { headSha: '', scenarios: '', playwrightExit: 0 };
   for (const arg of argv) {
@@ -281,8 +303,13 @@ async function main() {
       return null;
     }
 
-    const code = readFileSync(jsPath, 'utf8');
     const sourceMap = JSON.parse(readFileSync(mapPath, 'utf8'));
+    if (!chunkHasInScopeSource(sourceMap, dirname(mapPath), rootDir)) {
+      chunkCache.set(fileName, null);
+      return null;
+    }
+
+    const code = readFileSync(jsPath, 'utf8');
     const ast = await parseAstAsync(code);
     const entry = { jsPath, code, sourceMap, ast };
     chunkCache.set(fileName, entry);
