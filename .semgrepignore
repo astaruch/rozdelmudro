@@ -11,6 +11,9 @@ visual-gallery/
 functions/lib/
 coverage/
 coverage-visual/
+.visual-baselines/
+test-results-visual/
+.visual-worktree-base/
 playwright-report/
 test-results/
 blob-report/

@@ -88,7 +88,7 @@ jobs:
           -v "$GITHUB_WORKSPACE:/repo:ro"
           aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56
           fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1
-          --skip-dirs node_modules,functions/node_modules,tools/firebase-cli/node_modules,dist,dist-financesplit,functions/lib
+          --skip-dirs node_modules,functions/node_modules,tools/firebase-cli/node_modules,dist,dist-financesplit,dist-visual-base,dist-visual-head,dist-visual-coverage,visual-gallery,coverage-visual,.visual-baselines,test-results-visual,.visual-worktree-base,functions/lib
           /repo
 
   e2e-tier-a:

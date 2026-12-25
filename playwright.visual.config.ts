@@ -6,11 +6,13 @@ export default defineConfig({
   testDir: './e2e-visual',
   snapshotPathTemplate: '{testDir}/../.visual-baselines/{projectName}/{arg}{ext}',
   outputDir: './test-results-visual',
+  updateSnapshots: 'none',
   timeout: 60_000,
   expect: {
     timeout: 10_000,
     toHaveScreenshot: {
       animations: 'disabled',
+      threshold: 0.02,
       maxDiffPixels: 0,
     },
   },

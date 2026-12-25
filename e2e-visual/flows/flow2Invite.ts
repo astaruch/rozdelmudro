@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { waitForVisualReady } from '../determinism';
 import {
   createOwnTrip,
   enableApprovalGateAsAdmin,
@@ -250,6 +251,8 @@ export const FLOW_2_SCENARIOS: VisualScenario[] = [
       await page.locator('[data-testid^="invite-member-"]').filter({ hasText: 'Martin' }).click();
       await page.getByTestId('invite-step2-submit-btn').click();
       await expect(page.getByTestId('invite-join-view')).toHaveCount(0);
+      await expect(page.getByTestId('mobile-trip-header-account-btn')).toBeVisible();
+      await waitForVisualReady(page);
 
       await page.goto(`${inviteUrl2}&flag_guest=on`);
       await expect(page.getByTestId('invite-step1-card')).toBeVisible();

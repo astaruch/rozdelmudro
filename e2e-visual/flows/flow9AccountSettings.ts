@@ -5,6 +5,7 @@ import {
   enableApprovalGateAsAdmin,
   gotoApp,
   linkEmailInAccount,
+  normalizeAppVersionRowForVisual,
   normalizeBuildIdForVisual,
   seedExpenseConflictViaBridge,
   seedMemberJoinedUnderApprovalGate,
@@ -195,6 +196,7 @@ export const FLOW_9_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('header-account-btn').click();
       await page.getByTestId('account-diagnostics-disclosure').locator('summary').click();
       await expect(page.getByTestId('app-version-row')).toBeVisible();
+      await normalizeAppVersionRowForVisual(page);
       await expect(page.getByTestId('account-uid-row')).toBeVisible();
     },
   },

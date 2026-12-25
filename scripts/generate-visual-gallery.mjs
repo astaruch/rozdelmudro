@@ -15,16 +15,20 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = process.cwd();
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
 const IMAGES_DIR = resolve(GALLERY_DIR, 'images');
 const META_DIR = resolve(GALLERY_DIR, '.meta');
 const FLOWS_META_PATH = resolve(GALLERY_DIR, '.flows.json');
+const EXPECTED_SCENARIOS_PATH = resolve(GALLERY_DIR, '.expected-scenarios.json');
+const BASE_STATUS_PATH = resolve(GALLERY_DIR, '.base-status.json');
+const BASELINES_PROJECT_DIR = resolve(ROOT_DIR, '.visual-baselines', 'iphone15-light');
 const TEST_RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const RESULTS_JSON_PATH = resolve(GALLERY_DIR, 'playwright-results.json');
 const COVERAGE_SUMMARY_PATH = resolve(ROOT_DIR, 'coverage-visual', 'summary.json');
@@ -71,6 +75,76 @@ export function computeScenarioIsNew(scenarioId, baseIds) {
   return !baseIds.has(scenarioId);
 }
 
+const MISSING_SNAPSHOT_RE = /snapshot doesn't exist/i;
+const SCREENSHOT_MISMATCH_RE = /Expected an image|pixels\s*\(ratio/i;
+const UNSTABLE_SCREENSHOT_RE =
+  /two consecutive stable screenshots|Timeout \d+ms exceeded|has been closed|page has closed|Target crashed/i;
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+
+function stripAnsi(str) {
+  return String(str || '').replace(ANSI_ESCAPE_RE, '');
+}
+
+/**
+ * Classifies one scenario's diff result without letting Base failures hide HEAD
+ * or letting missing/crashed/mixed-error HEAD captures masquerade as passing or diff-only.
+ */
+export function classifyScenarioDiffStatus({
+  mode,
+  hasMeta,
+  pwResult,
+  baseFailed = false,
+  isNew = false,
+  hasBaseline = false,
+  identicalBundle = false,
+}) {
+  if (mode === 'gallery') {
+    return hasMeta && pwResult?.status === 'passed' ? 'captured' : 'failed';
+  }
+  if (identicalBundle) {
+    return hasMeta && pwResult?.status === 'passed' ? 'same' : 'failed';
+  }
+  if (!hasMeta) {
+    return 'failed';
+  }
+  if (pwResult?.status === 'timedOut' || pwResult?.status === 'interrupted') {
+    return 'failed';
+  }
+  if (pwResult?.status === 'passed') {
+    return 'same';
+  }
+
+  const rawErrors =
+    Array.isArray(pwResult?.errorMessages) && pwResult.errorMessages.length > 0
+      ? pwResult.errorMessages.map(stripAnsi)
+      : pwResult?.errorSummary
+        ? [stripAnsi(pwResult.errorSummary)]
+        : [];
+
+  if (rawErrors.some((e) => UNSTABLE_SCREENSHOT_RE.test(e))) {
+    return 'failed';
+  }
+
+  let hasMissing = false;
+  let hasMismatch = false;
+  for (const e of rawErrors) {
+    const headline = e.split(/\n\s*Call log:/)[0];
+    const isMissing = MISSING_SNAPSHOT_RE.test(headline);
+    const isMismatch = SCREENSHOT_MISMATCH_RE.test(headline);
+    if (isMissing) hasMissing = true;
+    else if (isMismatch) hasMismatch = true;
+    else return 'failed';
+  }
+
+  if (hasMismatch) {
+    return 'changed';
+  }
+  if ((!hasBaseline || baseFailed) && hasMissing) {
+    return isNew ? 'new-no-baseline' : 'base-failed';
+  }
+  return 'failed';
+}
+
 function runGitCapture(args, cwd) {
   const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
   if (res.status !== 0) return '';
@@ -83,6 +157,9 @@ function runGitCapture(args, cwd) {
  * cleanly when git is unavailable or HEAD matches the base commit.
  */
 export function loadBaseScenarioIds(compareBase = '', rootDir = ROOT_DIR) {
+  if (compareBase && compareBase.startsWith('-')) {
+    throw new Error(`Invalid --compare-base ref "${compareBase}": leading "-" is not allowed.`);
+  }
   const headSha = runGitCapture(['rev-parse', 'HEAD'], rootDir);
   if (!headSha) return { baseRef: '', ids: null };
 
@@ -142,9 +219,10 @@ function loadVisualCoverage(headSha) {
   if (!existsSync(COVERAGE_SUMMARY_PATH)) return null;
   try {
     const cov = JSON.parse(readFileSync(COVERAGE_SUMMARY_PATH, 'utf8'));
+    const isDirty = Boolean(headSha && headSha.endsWith('-dirty'));
     const shaMismatch = Boolean(headSha && cov.headSha && cov.headSha !== headSha);
-    const stale = !cov.complete || shaMismatch;
-    return { ...cov, shaMismatch, stale };
+    const stale = !cov.complete || shaMismatch || isDirty;
+    return { ...cov, isDirty, shaMismatch, stale };
   } catch {
     return null;
   }
@@ -177,12 +255,15 @@ function loadPlaywrightResults() {
       const id = match[1];
       const test = (spec.tests || [])[0];
       const result = (test?.results || [])[test.results.length - 1];
-      const errorMessages = (result?.errors || []).map((e) => String(e.message || e.value || ''));
+      const errorMessages = (result?.errors || []).map((e) =>
+        stripAnsi(String(e.message || e.value || '')),
+      );
       const joinedErrors = errorMessages.join('\n');
       const pxMatch = joinedErrors.match(/(\d+)\s+pixels\s*\(/i);
       byId.set(id, {
         status: String(result?.status || 'unknown'),
         diffPixels: pxMatch ? Number(pxMatch[1]) : 0,
+        errorMessages,
         errorSummary: errorMessages.slice(0, 2).join(' | ').slice(0, 300),
       });
     }
@@ -611,6 +692,25 @@ function buildHtml(manifest) {
     cursor: zoom-in;
   }
   .phone-stage-btn:hover { border-color: var(--info-border); }
+  .capture-failed-box {
+    margin: 12px 14px;
+    padding: 16px 14px;
+    border-radius: 10px;
+    border: 1px dashed var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .capture-failed-box strong { display: block; margin-bottom: 6px; }
+  .capture-failed-box pre {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--text);
+  }
   .phone-stage-btn img {
     width: 100%;
     max-width: 340px;
@@ -933,6 +1033,9 @@ function buildHtml(manifest) {
   const getStatus = (id) => (flags[id] && flags[id].status) || 'unreviewed';
   const hasRealIssue = (s) =>
     s.diffStatus === 'changed' ||
+    s.diffStatus === 'failed' ||
+    s.diffStatus === 'new-no-baseline' ||
+    s.diffStatus === 'base-failed' ||
     s.metrics.overflowPx > 0 ||
     s.metrics.maxRightOverflowPx > 1 ||
     s.metrics.axeViolations > 0 ||
@@ -991,7 +1094,7 @@ function buildHtml(manifest) {
       const label = it.status === 'i18n' ? 'COPY/i18n' : 'FLAG';
       const tags = it.tags.length ? ' [' + it.tags.join(', ') + ']' : '';
       lines.push('- **' + it.id + ' (' + label + ')' + tags + '** — ' + it.title + ' _(Flow ' + it.flow + ')_');
-      lines.push('  - File: \`' + it.componentFile + '\` · Image: \`visual-gallery/' + it.imagePath + '\`');
+      lines.push('  - File: \`' + it.componentFile + '\` · Image: \`' + (it.imagePath ? 'visual-gallery/' + it.imagePath : '(capture failed)') + '\`');
       if (it.note) lines.push('  - Note: ' + it.note);
     }
     return lines.join('\\n');
@@ -1645,11 +1748,17 @@ function buildHtml(manifest) {
     if (s.isNew) {
       pills.push(el('span', { className: 'pill info', text: '✦ New' }));
     }
-    if (s.diffStatus === 'changed') {
+    if (s.diffStatus === 'failed') {
+      checkPills.push(el('span', { className: 'pill bad', text: '✕ HEAD capture failed' }));
+    } else if (s.diffStatus === 'base-failed') {
+      checkPills.push(el('span', { className: 'pill bad', text: '! Base failed (no baseline)' }));
+    } else if (s.diffStatus === 'new-no-baseline') {
+      checkPills.push(el('span', { className: 'pill info', text: '✦ New (no baseline)' }));
+    } else if (s.diffStatus === 'changed') {
       checkPills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
     }
     if (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1) {
-      checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + s.metrics.overflowPx + 'px' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + Math.max(s.metrics.overflowPx, s.metrics.maxRightOverflowPx) + 'px' }));
     }
     if (s.metrics.axeViolations > 0) {
       checkPills.push(el('span', { className: 'pill bad', text: '✕ a11y: ' + s.metrics.axeViolations }));
@@ -1661,7 +1770,7 @@ function buildHtml(manifest) {
       checkPills.push(el('span', { className: 'pill warn', text: '! touch<44: ' + s.metrics.undersizedTouchTargets }));
     }
     if (checkPills.length === 0) {
-      const okLabel = s.diffStatus === 'same' ? '✓ 0 px diff · checks passed' : '✓ Checks passed';
+      const okLabel = s.diffStatus === 'same' ? '✓ Visual match · checks passed' : '✓ Checks passed';
       pills.push(el('span', { className: 'pill good', text: okLabel }));
     } else {
       pills.push(...checkPills);
@@ -1819,18 +1928,23 @@ function buildHtml(manifest) {
     if (s.baseImagePath) addT('base', 'Base');
     if (s.diffImagePath) addT('diff', 'Diff');
 
-    const imgBtn = el('button', {
-      type: 'button',
-      className: 'phone-stage-btn',
-      'aria-label': 'Inspect ' + s.title,
-      onclick: () => {
-        focusedId = s.id;
-        viewMode = 'focus';
-        renderWorkspace();
-      },
-    }, [
-      el('img', { src: activeSrc, alt: s.title, loading: 'lazy' }),
-    ]);
+    const mediaNode = activeSrc
+      ? el('button', {
+          type: 'button',
+          className: 'phone-stage-btn',
+          'aria-label': 'Inspect ' + s.title,
+          onclick: () => {
+            focusedId = s.id;
+            viewMode = 'focus';
+            renderWorkspace();
+          },
+        }, [
+          el('img', { src: activeSrc, alt: s.title, loading: 'lazy' }),
+        ])
+      : el('div', { className: 'capture-failed-box', role: 'alert' }, [
+          el('strong', { text: '✕ HEAD capture failed' }),
+          el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+        ]);
 
     return el('article', {
       className: 'card' + (st === 'ok' ? ' state-ok' : st === 'flag' ? ' state-flag' : st === 'i18n' ? ' state-i18n' : ''),
@@ -1852,7 +1966,7 @@ function buildHtml(manifest) {
         buildChecksPills(s),
       ]),
       toggles.childNodes.length > 1 ? toggles : null,
-      imgBtn,
+      mediaNode,
       buildTriageControls(s, true),
     ]);
   };
@@ -1886,7 +2000,7 @@ function buildHtml(manifest) {
     if (s.baseImagePath && s.diffImagePath) addVT('sbs', 'Side-by-Side');
 
     const canvas = el('div', { className: 'spotlight-canvas' });
-    if (view === 'sbs' && s.baseImagePath && s.diffImagePath) {
+    if (view === 'sbs' && s.baseImagePath && s.diffImagePath && s.imagePath) {
       const addFrame = (label, src) => {
         canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
           el('span', { className: 'spotlight-frame-label', text: label }),
@@ -1896,7 +2010,7 @@ function buildHtml(manifest) {
       addFrame('Base', s.baseImagePath);
       addFrame('Head', s.imagePath);
       addFrame('Diff', s.diffImagePath);
-    } else {
+    } else if (activeSrc) {
       canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
         el('img', {
           src: activeSrc,
@@ -1904,17 +2018,24 @@ function buildHtml(manifest) {
           onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
         }),
       ]));
+    } else {
+      canvas.appendChild(el('div', { className: 'capture-failed-box', role: 'alert' }, [
+        el('strong', { text: '✕ HEAD capture failed' }),
+        el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+      ]));
     }
 
     const spotlight = el('div', { className: 'spotlight-card' }, [
       el('div', { className: 'spotlight-toolbar' }, [
         toolbarBtns,
-        el('button', {
-          type: 'button',
-          className: 'btn',
-          text: 'Zoom',
-          onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
-        }),
+        activeSrc
+          ? el('button', {
+              type: 'button',
+              className: 'btn',
+              text: 'Zoom',
+              onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
+            })
+          : null,
       ]),
       canvas,
     ]);
@@ -1962,7 +2083,7 @@ function buildHtml(manifest) {
         el('div', { text: 'ID: ' + s.id }),
         el('div', { text: 'File: ' + s.componentFile }),
         el('div', { text: 'Route: ' + s.routeHint }),
-        el('div', { text: 'Image: visual-gallery/' + s.imagePath }),
+        el('div', { text: 'Image: ' + (s.imagePath ? 'visual-gallery/' + s.imagePath : '(capture failed)') }),
         s.tallImagePath ? el('div', { text: 'Tall: visual-gallery/' + s.tallImagePath }) : null,
       ]),
     ]);
@@ -2078,6 +2199,7 @@ function buildHtml(manifest) {
       if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios)');
       if (!cov.complete) reasons.push('coverage run was partial (' + cov.capturedCount + '/' + cov.totalScenarios + ' scenarios, failed=' + (cov.failedCount || 0) + ')');
       if (cov.shaMismatch) reasons.push('coverage SHA (' + cov.headSha + ') differs from gallery SHA (' + MANIFEST.headSha + ')');
+      if (cov.isDirty) reasons.push('working tree had uncommitted changes (' + MANIFEST.headSha + ')');
       ws.appendChild(el('div', {
         className: 'cov-banner',
         text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
@@ -2404,39 +2526,97 @@ function main() {
     ? JSON.parse(readFileSync(FLOWS_META_PATH, 'utf8'))
     : [];
 
+  const expectedScenarios = existsSync(EXPECTED_SCENARIOS_PATH)
+    ? JSON.parse(readFileSync(EXPECTED_SCENARIOS_PATH, 'utf8'))
+    : [];
+
+  let baseFailedIds = new Set();
+  let baseExitCode = 0;
+  let baseHasResults = true;
+  if (existsSync(BASE_STATUS_PATH)) {
+    try {
+      const baseStatus = JSON.parse(readFileSync(BASE_STATUS_PATH, 'utf8'));
+      baseFailedIds = new Set(Array.isArray(baseStatus?.failedIds) ? baseStatus.failedIds : []);
+      baseExitCode = typeof baseStatus?.baseExitCode === 'number' ? baseStatus.baseExitCode : 0;
+      baseHasResults =
+        typeof baseStatus?.hasResults === 'boolean' ? baseStatus.hasResults : true;
+    } catch {
+      baseFailedIds = new Set();
+      baseExitCode = 1;
+      baseHasResults = false;
+    }
+  }
+  const baseCrashed = baseExitCode !== 0 && !baseHasResults;
+
+  const expectedIds = new Set(expectedScenarios.map((e) => e.id));
   const metaFiles = existsSync(META_DIR)
     ? readdirSync(META_DIR).filter((f) => f.endsWith('.json'))
     : [];
 
-  const scenarios = metaFiles
-    .map((f) => JSON.parse(readFileSync(join(META_DIR, f), 'utf8')))
+  const metaById = new Map();
+  for (const f of metaFiles) {
+    const parsed = JSON.parse(readFileSync(join(META_DIR, f), 'utf8'));
+    // Ignore stale or orphan metadata files that were not part of this run's expected set.
+    if (expectedIds.size > 0 && !expectedIds.has(parsed.id)) continue;
+    metaById.set(parsed.id, { ...parsed, hasMeta: true });
+  }
+
+  const emptyMetrics = {
+    overflowPx: 0,
+    maxRightOverflowPx: 0,
+    axeViolations: 0,
+    undersizedTouchTargets: 0,
+    consoleErrors: [],
+  };
+
+  for (const exp of expectedScenarios) {
+    if (!metaById.has(exp.id)) {
+      metaById.set(exp.id, {
+        ...exp,
+        hasMeta: false,
+        viewport: '393x852',
+        theme: 'light',
+        imagePath: null,
+        tallImagePath: null,
+        metrics: emptyMetrics,
+        capturedAt: '',
+      });
+    }
+  }
+
+  const scenarios = [...metaById.values()]
     .sort((a, b) => (a.flow - b.flow) || ((a.order ?? 9999) - (b.order ?? 9999)) || a.id.localeCompare(b.id))
     .map((meta) => {
-      const pw = pwResults.get(meta.id);
-      const baseImagePath = copyDiffAttachment(resultFiles, meta.id, 'expected', `${meta.id}--base.png`);
-      const diffImagePath = copyDiffAttachment(resultFiles, meta.id, 'diff', `${meta.id}--diff.png`);
-      const tallBaseImagePath = meta.tallModal
-        ? copyDiffAttachment(resultFiles, `${meta.id}--tall`, 'expected', `${meta.id}--tall--base.png`)
+      const { hasMeta, ...cleanMeta } = meta;
+      const pw = pwResults.get(cleanMeta.id);
+      const baseImagePath = copyDiffAttachment(resultFiles, cleanMeta.id, 'expected', `${cleanMeta.id}--base.png`);
+      const diffImagePath = copyDiffAttachment(resultFiles, cleanMeta.id, 'diff', `${cleanMeta.id}--diff.png`);
+      const tallBaseImagePath = cleanMeta.tallModal
+        ? copyDiffAttachment(resultFiles, `${cleanMeta.id}--tall`, 'expected', `${cleanMeta.id}--tall--base.png`)
         : null;
-      const tallDiffImagePath = meta.tallModal
-        ? copyDiffAttachment(resultFiles, `${meta.id}--tall`, 'diff', `${meta.id}--tall--diff.png`)
+      const tallDiffImagePath = cleanMeta.tallModal
+        ? copyDiffAttachment(resultFiles, `${cleanMeta.id}--tall`, 'diff', `${cleanMeta.id}--tall--diff.png`)
         : null;
 
-      let diffStatus = 'captured';
-      let diffPixels = 0;
-      if (opts.mode === 'diff' || opts.mode === 'self-test') {
-        if (pw?.status === 'passed') {
-          diffStatus = 'same';
-          diffPixels = 0;
-        } else if (diffImagePath || tallDiffImagePath || pw?.status === 'failed') {
-          diffStatus = 'changed';
-          diffPixels = pw?.diffPixels || 0;
-        }
-      }
+      const hasBaseline =
+        existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}.png`)) &&
+        (!cleanMeta.tallModal ||
+          existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}--tall.png`)));
+      const isNew = computeScenarioIsNew(cleanMeta.id, baseScenarioInfo.ids);
+      const diffStatus = classifyScenarioDiffStatus({
+        mode: opts.mode,
+        hasMeta,
+        pwResult: pw,
+        baseFailed: baseFailedIds.has(cleanMeta.id) || baseCrashed,
+        isNew,
+        hasBaseline,
+        identicalBundle: Boolean(opts.identicalBundle),
+      });
+      const diffPixels = diffStatus === 'changed' ? pw?.diffPixels || 0 : 0;
 
       return {
-        ...meta,
-        isNew: computeScenarioIsNew(meta.id, baseScenarioInfo.ids),
+        ...cleanMeta,
+        isNew,
         diffStatus,
         diffPixels,
         baseImagePath,
@@ -2464,9 +2644,18 @@ function main() {
     newCount: scenarios.filter((s) => s.isNew).length,
     same: scenarios.filter((s) => s.diffStatus === 'same').length,
     changed: scenarios.filter((s) => s.diffStatus === 'changed').length,
+    newNoBaseline: scenarios.filter((s) => s.diffStatus === 'new-no-baseline').length,
+    baseFailed: scenarios.filter((s) => s.diffStatus === 'base-failed').length,
+    baseCrashed,
+    failed: scenarios.filter((s) => s.diffStatus === 'failed').length,
     captured: scenarios.filter((s) => s.diffStatus === 'captured').length,
     axeTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.axeViolations || 0), 0),
-    overflowTotal: scenarios.reduce((acc, s) => acc + ((s.metrics?.overflowPx || 0) > 0 ? 1 : 0), 0),
+    overflowTotal: scenarios.reduce(
+      (acc, s) =>
+        acc + ((s.metrics?.overflowPx || 0) > 0 || (s.metrics?.maxRightOverflowPx || 0) > 1 ? 1 : 0),
+      0,
+    ),
+    consoleErrorTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.consoleErrors?.length || 0), 0),
   };
 
   const coverage = loadVisualCoverage(opts.headSha);
@@ -2493,10 +2682,19 @@ function main() {
   writeFileSync(resolve(GALLERY_DIR, 'index.html'), buildHtml(manifest), 'utf8');
 
   console.log(
-    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, captured=${summary.captured}, new=${summary.newCount}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal})`,
+    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, newNoBaseline=${summary.newNoBaseline}, baseFailed=${summary.baseFailed}, failed=${summary.failed}, captured=${summary.captured}, new=${summary.newCount}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal}, consoleErrors=${summary.consoleErrorTotal})`,
   );
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main();
 }
