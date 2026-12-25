@@ -44,15 +44,24 @@ export interface VisualQualityMetrics {
   consoleErrors: string[];
 }
 
+const simulatedOfflinePages = new WeakSet<Page>();
+const EXPECTED_OFFLINE_CONSOLE_RE =
+  /Failed to load resource: net::ERR_(?:FAILED|INTERNET_DISCONNECTED)/i;
+
 export async function installDeterministicEnvironment(page: Page): Promise<string[]> {
   const consoleErrors: string[] = [];
+  simulatedOfflinePages.delete(page);
 
   page.on('pageerror', (err) => {
     consoleErrors.push(`pageerror: ${err.message}`);
   });
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
-      consoleErrors.push(`console.error: ${msg.text()}`);
+      const text = msg.text();
+      if (simulatedOfflinePages.has(page) && EXPECTED_OFFLINE_CONSOLE_RE.test(text)) {
+        return;
+      }
+      consoleErrors.push(`console.error: ${text}`);
     }
   });
 
@@ -287,6 +296,11 @@ export async function collectQualityMetrics(
 }
 
 export async function setSimulatedOffline(page: Page, offline: boolean): Promise<void> {
+  if (offline) {
+    simulatedOfflinePages.add(page);
+  } else {
+    simulatedOfflinePages.delete(page);
+  }
   await page.context().setOffline(offline);
   await page.evaluate((isOffline) => {
     (window as Window & { __RM_VISUAL_ONLINE__?: boolean }).__RM_VISUAL_ONLINE__ = !isOffline;

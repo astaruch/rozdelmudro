@@ -11,6 +11,11 @@ export const SYNTHETIC_PAYMENT = {
   twint: '+41791234567',
 };
 
+export const SYNTHETIC_CZ_PAYMENT = {
+  iban: 'CZ6508000000192000145399',
+  holder: 'Adam Novák',
+};
+
 export async function gotoApp(page: Page): Promise<void> {
   await page.goto('./');
   await expect(page.getByTestId('open-demo-trip-card')).toBeVisible();
@@ -109,6 +114,13 @@ interface E2eLocalSyncBridge {
   seedServerExpenseForSync: (expense: Record<string, unknown>) => Promise<void>;
   enqueueOutboxMutation: (input: Record<string, unknown>) => Promise<unknown>;
   simulateEmailVerificationClick?: () => Promise<void>;
+  seedSimulatedCloudAccount?: (input: {
+    uid: string;
+    email: string;
+    password: string;
+    emailVerified?: boolean;
+    displayName?: string;
+  }) => void;
   pushInboxPointerForTest?: (input: Record<string, unknown>) => Promise<void>;
   syncNow: () => Promise<void>;
 }
@@ -362,4 +374,52 @@ export async function enableIosInstallBanner(page: Page): Promise<void> {
       // Ignore storage errors
     }
   });
+}
+
+export async function markLocalMembersClaimedInIdb(
+  page: Page,
+  nicknames: string[],
+): Promise<number> {
+  return page.evaluate(async (targets) => {
+    const claimTargets = new Set(targets);
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = window.indexedDB.open('rozdelmudro_local_store');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const tx = db.transaction('members', 'readwrite');
+        const store = tx.objectStore('members');
+        const getAllReq = store.getAll();
+        let updated = 0;
+        getAllReq.onsuccess = () => {
+          const rows = getAllReq.result as Array<{
+            key: string;
+            tripId: string;
+            data: {
+              nickname: string;
+              claimedByUids: string[];
+              protectionMode?: string;
+              accountOwnerUid?: string | null;
+            };
+          }>;
+          for (const row of rows) {
+            if (claimTargets.has(row.data.nickname) && row.data.claimedByUids.length === 0) {
+              const takenUid = `uid_visual_taken_${updated + 1}`;
+              row.data.claimedByUids = [takenUid];
+              row.data.protectionMode = 'account';
+              row.data.accountOwnerUid = takenUid;
+              store.put(row);
+              updated += 1;
+            }
+          }
+        };
+        tx.oncomplete = () => resolve(updated);
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, nicknames);
 }
