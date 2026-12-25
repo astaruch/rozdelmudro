@@ -9,15 +9,15 @@
  *   --mode=coverage   Build unminified+sourcemap HEAD -> Fiber visible-DOM + V8 JS coverage
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
-  closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -100,15 +100,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-function runSync(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, {
-    stdio: 'inherit',
-    cwd: opts.cwd || ROOT_DIR,
-    env: { ...process.env, ...(opts.env || {}) },
-  });
-  return res.status ?? 1;
-}
-
 function captureStdout(cmd, args, cwd = ROOT_DIR) {
   const res = spawnSync(cmd, args, { cwd, encoding: 'utf8' });
   if (res.status !== 0) return '';
@@ -123,14 +114,80 @@ function readBuildId(distDir) {
   return match ? match[1] : '';
 }
 
-function buildBundle(sourceDir, outDir, extraArgs = []) {
+let activeChild = null;
+let activeChildExitPromise = null;
+
+function runChildProcess(cmd, args, opts = {}) {
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, args, {
+      stdio: 'inherit',
+      cwd: opts.cwd || ROOT_DIR,
+      env: { ...process.env, ...(opts.env || {}) },
+      detached: true,
+    });
+    activeChild = child;
+    const exitPromise = new Promise((resExit) => {
+      let settled = false;
+      const done = (code) => {
+        if (settled) return;
+        settled = true;
+        if (activeChild === child) {
+          activeChild = null;
+          activeChildExitPromise = null;
+        }
+        resExit(code ?? 1);
+      };
+      child.once('exit', (code) => done(code));
+      child.once('error', () => done(1));
+    });
+    activeChildExitPromise = exitPromise;
+    exitPromise.then(resolvePromise);
+  });
+}
+
+function signalProcessGroup(child, signal) {
+  if (!child || !child.pid) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // Child already exited
+    }
+  }
+}
+
+async function terminateActiveChild(timeoutMs = 5_000) {
+  const child = activeChild;
+  const exitPromise = activeChildExitPromise;
+  if (!child || !exitPromise) return;
+  signalProcessGroup(child, 'SIGTERM');
+  let timer = null;
+  const timedOut = await Promise.race([
+    exitPromise.then(() => false),
+    new Promise((res) => {
+      timer = setTimeout(() => res(true), timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (timedOut) {
+    signalProcessGroup(child, 'SIGKILL');
+    await Promise.race([
+      exitPromise,
+      new Promise((res) => setTimeout(res, 1_000)),
+    ]);
+  }
+}
+
+async function buildBundle(sourceDir, outDir, extraArgs = []) {
   console.log(`[visual] Building ${sourceDir} -> ${outDir}`);
   rmSync(outDir, { recursive: true, force: true });
   const localViteBin = resolve(sourceDir, 'node_modules/vite/bin/vite.js');
   const viteBin = existsSync(localViteBin)
     ? localViteBin
     : resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
-  const status = runSync(
+  const status = await runChildProcess(
     process.execPath,
     [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs],
     { cwd: sourceDir, env: VISUAL_BUILD_ENV },
@@ -172,64 +229,83 @@ function assertPortAvailable(port) {
   });
 }
 
+function readLockRecord(lockPath) {
+  try {
+    const raw = readFileSync(lockPath, 'utf8').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Number.isInteger(parsed.pid) && typeof parsed.token === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ESRCH';
+  }
+}
+
 function acquireRunLock(rootDir) {
   const key = createHash('sha256').update(resolve(rootDir)).digest('hex').slice(0, 12);
   const lockPath = join(tmpdir(), `rm-visual-lock-${key}.pid`);
+  const token = randomBytes(8).toString('hex');
+  const tmpPath = `${lockPath}.${process.pid}.${token}`;
+  const payload = JSON.stringify({ pid: process.pid, token, createdAt: Date.now() });
   let released = false;
 
-  const tryCreate = () => {
-    const fd = openSync(lockPath, 'wx');
-    try {
-      writeFileSync(fd, `${process.pid}\n`, 'utf8');
-    } finally {
-      closeSync(fd);
-    }
-  };
-
+  writeFileSync(tmpPath, `${payload}\n`, 'utf8');
   try {
-    tryCreate();
-  } catch (err) {
-    if (!err || err.code !== 'EEXIST') throw err;
-    let existingPid;
     try {
-      existingPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
-    } catch {
-      existingPid = NaN;
-    }
-    let alive = false;
-    if (Number.isInteger(existingPid) && existingPid > 0) {
-      try {
-        process.kill(existingPid, 0);
-        alive = true;
-      } catch (killErr) {
-        alive = killErr?.code !== 'ESRCH';
+      linkSync(tmpPath, lockPath);
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') throw err;
+      const existing = readLockRecord(lockPath);
+      if (existing && isProcessAlive(existing.pid)) {
+        throw new Error(
+          `Another visual run (PID ${existing.pid}) is already active for ${rootDir}. Lock file: ${lockPath}`,
+          { cause: err },
+        );
+      }
+      // Atomic stale-lock replacement via renameSync avoids unlink-then-create races.
+      renameSync(tmpPath, lockPath);
+      const owner = readLockRecord(lockPath);
+      if (!owner || owner.token !== token) {
+        throw new Error(
+          `Another visual run acquired the lock concurrently for ${rootDir}. Lock file: ${lockPath}`,
+          { cause: err },
+        );
       }
     }
-    if (alive) {
-      throw new Error(
-        `Another visual run (PID ${existingPid}) is already active for ${rootDir}. Wait for it to finish before retrying.`,
-        { cause: err },
-      );
-    }
-    rmSync(lockPath, { force: true });
-    tryCreate();
+  } finally {
+    rmSync(tmpPath, { force: true });
   }
 
   return () => {
     if (released) return;
     released = true;
-    rmSync(lockPath, { force: true });
+    const owner = readLockRecord(lockPath);
+    if (owner && owner.token === token) {
+      rmSync(lockPath, { force: true });
+    }
   };
 }
 
-function extractBaseArchive(sha, destDir) {
+async function extractBaseArchive(sha, destDir) {
   const tarPath = join(destDir, '.base-archive.tar');
-  const archiveStatus = runSync('git', ['archive', '--format=tar', '-o', tarPath, sha]);
+  const archiveStatus = await runChildProcess('git', ['archive', '--format=tar', '-o', tarPath, sha]);
   if (archiveStatus !== 0) {
     throw new Error(`Failed to archive base commit ${sha}.`);
   }
   try {
-    const extractStatus = runSync('tar', ['-xf', tarPath, '-C', destDir]);
+    const extractStatus = await runChildProcess('tar', ['-xf', tarPath, '-C', destDir]);
     if (extractStatus !== 0) {
       throw new Error(`Failed to extract base archive for ${sha}.`);
     }
@@ -278,34 +354,21 @@ function closeServer(server) {
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
-let activeChild = null;
-
 function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
+  const playwrightCli = resolve(ROOT_DIR, 'node_modules/@playwright/test/cli.js');
   const args = [
-    'playwright',
+    playwrightCli,
     'test',
     '--config=playwright.visual.config.ts',
     updateSnapshots ? '--update-snapshots=all' : '--update-snapshots=none',
   ];
   const env = {
-    ...process.env,
     VISUAL_BASE_URL: SERVER_URL,
     VISUAL_MODE: visualMode,
   };
   if (scenarios) env.VISUAL_SCENARIO_IDS = scenarios;
 
-  return new Promise((resolvePromise) => {
-    const child = spawn('npx', args, { stdio: 'inherit', cwd: ROOT_DIR, env });
-    activeChild = child;
-    child.on('exit', (code) => {
-      if (activeChild === child) activeChild = null;
-      resolvePromise(code ?? 1);
-    });
-    child.on('error', () => {
-      if (activeChild === child) activeChild = null;
-      resolvePromise(1);
-    });
-  });
+  return runChildProcess(process.execPath, args, { cwd: ROOT_DIR, env });
 }
 
 function resolveBaseCommit(requested) {
@@ -388,9 +451,7 @@ async function main() {
   const cleanupTempResources = async () => {
     if (cleanedUp) return;
     cleanedUp = true;
-    if (activeChild && !activeChild.killed) {
-      activeChild.kill('SIGTERM');
-    }
+    await terminateActiveChild();
     await closeServer(server);
     server = null;
     if (baseTmpDir && existsSync(baseTmpDir)) {
@@ -410,6 +471,7 @@ async function main() {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
+  let finalExit;
   try {
     await assertPortAvailable(PORT);
 
@@ -429,15 +491,15 @@ async function main() {
     }
 
     if (opts.mode === 'coverage') {
-      headBuildId = buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
+      headBuildId = await buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
       server = await startStaticServer(DIST_COVERAGE);
       exitCode = await runPlaywright('coverage', opts.scenarios, false);
     } else if (opts.mode === 'gallery') {
-      headBuildId = buildBundle(ROOT_DIR, DIST_HEAD);
+      headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       server = await startStaticServer(DIST_HEAD);
       exitCode = await runPlaywright('gallery', opts.scenarios, false);
     } else if (opts.mode === 'self-test') {
-      headBuildId = buildBundle(ROOT_DIR, DIST_HEAD);
+      headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       baseBuildId = headBuildId;
       baseRef = `${headSha} (self-test)`;
       rmSync(BASELINES_DIR, { recursive: true, force: true });
@@ -468,12 +530,12 @@ async function main() {
 
       baseTmpDir = mkdtempSync(join(tmpdir(), 'rm-visual-base-'));
       console.log(`[visual] Extracting base ${baseRef} -> ${baseTmpDir}`);
-      extractBaseArchive(sha, baseTmpDir);
+      await extractBaseArchive(sha, baseTmpDir);
 
       const installBaseDeps = shouldInstallBaseDependencies(baseTmpDir, ROOT_DIR);
       if (installBaseDeps) {
         console.log('[visual] Base package-lock.json differs from HEAD — running npm ci --ignore-scripts in temp base...');
-        const ciStatus = runSync('npm', ['ci', '--ignore-scripts'], { cwd: baseTmpDir });
+        const ciStatus = await runChildProcess('npm', ['ci', '--ignore-scripts'], { cwd: baseTmpDir });
         if (ciStatus !== 0) {
           throw new Error(`npm ci --ignore-scripts failed (exit ${ciStatus}) for base ${baseRef}`);
         }
@@ -481,8 +543,8 @@ async function main() {
         symlinkSync(resolve(ROOT_DIR, 'node_modules'), resolve(baseTmpDir, 'node_modules'), 'dir');
       }
 
-      baseBuildId = buildBundle(baseTmpDir, DIST_BASE);
-      headBuildId = buildBundle(ROOT_DIR, DIST_HEAD);
+      baseBuildId = await buildBundle(baseTmpDir, DIST_BASE);
+      headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       if (baseBuildId && headBuildId && baseBuildId === headBuildId) {
         console.warn(`[visual] WARNING: base and head share identical rm-build-id (${headBuildId}).`);
       }
@@ -510,62 +572,65 @@ async function main() {
       console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
       exitCode = await runPlaywright('diff', opts.scenarios, false);
     }
+
+    await closeServer(server);
+    server = null;
+
+    if (opts.mode === 'coverage') {
+      const covStatus = await runChildProcess(process.execPath, [
+        resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
+        `--head-sha=${headSha}`,
+        `--scenarios=${opts.scenarios}`,
+        `--playwright-exit=${exitCode}`,
+      ]);
+      if (exitCode === 0 && covStatus !== 0) {
+        exitCode = covStatus;
+      }
+      console.log(`[visual] Coverage HTML:    file://${resolve(COVERAGE_VISUAL_DIR, 'html/index.html')}`);
+      console.log(`[visual] Coverage summary: file://${resolve(COVERAGE_VISUAL_DIR, 'summary.json')}`);
+      finalExit = exitCode;
+    } else {
+      const genArgs = [
+        resolve(ROOT_DIR, 'scripts/generate-visual-gallery.mjs'),
+        `--mode=${opts.mode}`,
+        `--base-ref=${baseRef}`,
+        `--head-sha=${headSha}`,
+        `--base-build-id=${baseBuildId}`,
+        `--head-build-id=${headBuildId}`,
+        `--scenarios=${opts.scenarios}`,
+      ];
+      if (opts.base) {
+        genArgs.push(`--compare-base=${opts.base}`);
+      }
+      const genStatus = await runChildProcess(process.execPath, genArgs);
+      let manifestSummary = null;
+      if (existsSync(GALLERY_MANIFEST_JSON)) {
+        try {
+          manifestSummary = JSON.parse(readFileSync(GALLERY_MANIFEST_JSON, 'utf8')).summary ?? null;
+        } catch {
+          manifestSummary = null;
+        }
+      }
+      finalExit = computeVisualExitCode({
+        mode: opts.mode,
+        summary: manifestSummary,
+        generatorExit: genStatus,
+        playwrightExit: exitCode,
+      });
+
+      if (finalExit === 2 && manifestSummary) {
+        console.log(
+          `[visual] Diff exit 2: ${manifestSummary.changed} changed, ${manifestSummary.newNoBaseline} new (no baseline) to review.`,
+        );
+      }
+      console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
+      console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
+    }
   } finally {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
     await cleanupTempResources();
   }
-
-  if (opts.mode === 'coverage') {
-    const covStatus = runSync(process.execPath, [
-      resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
-      `--head-sha=${headSha}`,
-      `--scenarios=${opts.scenarios}`,
-      `--playwright-exit=${exitCode}`,
-    ]);
-    if (exitCode === 0 && covStatus !== 0) {
-      exitCode = covStatus;
-    }
-    console.log(`[visual] Coverage HTML:    file://${resolve(COVERAGE_VISUAL_DIR, 'html/index.html')}`);
-    console.log(`[visual] Coverage summary: file://${resolve(COVERAGE_VISUAL_DIR, 'summary.json')}`);
-    process.exit(exitCode);
-  }
-
-  const genArgs = [
-    resolve(ROOT_DIR, 'scripts/generate-visual-gallery.mjs'),
-    `--mode=${opts.mode}`,
-    `--base-ref=${baseRef}`,
-    `--head-sha=${headSha}`,
-    `--base-build-id=${baseBuildId}`,
-    `--head-build-id=${headBuildId}`,
-    `--scenarios=${opts.scenarios}`,
-  ];
-  if (opts.base) {
-    genArgs.push(`--compare-base=${opts.base}`);
-  }
-  const genStatus = runSync(process.execPath, genArgs);
-  let manifestSummary = null;
-  if (existsSync(GALLERY_MANIFEST_JSON)) {
-    try {
-      manifestSummary = JSON.parse(readFileSync(GALLERY_MANIFEST_JSON, 'utf8')).summary ?? null;
-    } catch {
-      manifestSummary = null;
-    }
-  }
-  const finalExit = computeVisualExitCode({
-    mode: opts.mode,
-    summary: manifestSummary,
-    generatorExit: genStatus,
-    playwrightExit: exitCode,
-  });
-
-  if (finalExit === 2 && manifestSummary) {
-    console.log(
-      `[visual] Diff exit 2: ${manifestSummary.changed} changed, ${manifestSummary.newNoBaseline} new (no baseline) to review.`,
-    );
-  }
-  console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
-  console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
   process.exit(finalExit);
 }
 
