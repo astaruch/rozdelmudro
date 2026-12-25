@@ -1,10 +1,16 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyScenarioDiffStatus,
   computeScenarioIsNew,
   extractScenarioIdsFromSource,
 } from '../../scripts/generate-visual-gallery.mjs';
-import { computeVisualExitCode } from '../../scripts/run-visual-diff.mjs';
+import {
+  computeVisualExitCode,
+  shouldInstallBaseDependencies,
+} from '../../scripts/run-visual-diff.mjs';
 
 describe('generate-visual-gallery scenario diff helpers', () => {
   it('extracts string VisualScenario IDs while ignoring numeric FlowMeta IDs', () => {
@@ -174,5 +180,30 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
         playwrightExit: 0,
       }),
     ).toBe(1);
+  });
+
+  it('detects whether base package-lock.json requires isolated npm ci', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'rm-lock-test-'));
+    const baseDir = join(tmp, 'base');
+    const headDir = join(tmp, 'head');
+    try {
+      const a = mkdtempSync(join(tmpdir(), 'rm-lock-a-'));
+      const b = mkdtempSync(join(tmpdir(), 'rm-lock-b-'));
+      try {
+        writeFileSync(join(a, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"a":{}}}');
+        writeFileSync(join(b, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"a":{}}}');
+        expect(shouldInstallBaseDependencies(a, b)).toBe(false);
+
+        writeFileSync(join(b, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"b":{}}}');
+        expect(shouldInstallBaseDependencies(a, b)).toBe(true);
+
+        expect(shouldInstallBaseDependencies(baseDir, headDir)).toBe(true);
+      } finally {
+        rmSync(a, { recursive: true, force: true });
+        rmSync(b, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

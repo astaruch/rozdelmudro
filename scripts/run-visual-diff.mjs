@@ -9,8 +9,22 @@
  *   --mode=coverage   Build unminified+sourcemap HEAD -> Fiber visible-DOM + V8 JS coverage
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -112,7 +126,10 @@ function readBuildId(distDir) {
 function buildBundle(sourceDir, outDir, extraArgs = []) {
   console.log(`[visual] Building ${sourceDir} -> ${outDir}`);
   rmSync(outDir, { recursive: true, force: true });
-  const viteBin = resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
+  const localViteBin = resolve(sourceDir, 'node_modules/vite/bin/vite.js');
+  const viteBin = existsSync(localViteBin)
+    ? localViteBin
+    : resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
   const status = runSync(
     process.execPath,
     [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs],
@@ -122,6 +139,103 @@ function buildBundle(sourceDir, outDir, extraArgs = []) {
     throw new Error(`Vite build failed (exit ${status}) for ${sourceDir}`);
   }
   return readBuildId(outDir);
+}
+
+function hashFileSha256(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+/**
+ * Returns true when Base must run `npm ci --ignore-scripts` instead of symlinking HEAD's
+ * node_modules (e.g., Dependabot or UI dependency upgrades changing package-lock.json).
+ */
+export function shouldInstallBaseDependencies(baseDir, headDir) {
+  const baseLock = resolve(baseDir, 'package-lock.json');
+  const headLock = resolve(headDir, 'package-lock.json');
+  if (!existsSync(baseLock) || !existsSync(headLock)) return true;
+  return hashFileSha256(baseLock) !== hashFileSha256(headLock);
+}
+
+function assertPortAvailable(port) {
+  return new Promise((resolvePromise, reject) => {
+    const probe = createNetServer();
+    probe.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        reject(new Error(`Port ${port} is already in use. Stop the other process or set VISUAL_PORT.`));
+      } else {
+        reject(err);
+      }
+    });
+    probe.listen(port, '127.0.0.1', () => {
+      probe.close(() => resolvePromise());
+    });
+  });
+}
+
+function acquireRunLock(rootDir) {
+  const key = createHash('sha256').update(resolve(rootDir)).digest('hex').slice(0, 12);
+  const lockPath = join(tmpdir(), `rm-visual-lock-${key}.pid`);
+  let released = false;
+
+  const tryCreate = () => {
+    const fd = openSync(lockPath, 'wx');
+    try {
+      writeFileSync(fd, `${process.pid}\n`, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  try {
+    tryCreate();
+  } catch (err) {
+    if (!err || err.code !== 'EEXIST') throw err;
+    let existingPid;
+    try {
+      existingPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
+    } catch {
+      existingPid = NaN;
+    }
+    let alive = false;
+    if (Number.isInteger(existingPid) && existingPid > 0) {
+      try {
+        process.kill(existingPid, 0);
+        alive = true;
+      } catch (killErr) {
+        alive = killErr?.code !== 'ESRCH';
+      }
+    }
+    if (alive) {
+      throw new Error(
+        `Another visual run (PID ${existingPid}) is already active for ${rootDir}. Wait for it to finish before retrying.`,
+        { cause: err },
+      );
+    }
+    rmSync(lockPath, { force: true });
+    tryCreate();
+  }
+
+  return () => {
+    if (released) return;
+    released = true;
+    rmSync(lockPath, { force: true });
+  };
+}
+
+function extractBaseArchive(sha, destDir) {
+  const tarPath = join(destDir, '.base-archive.tar');
+  const archiveStatus = runSync('git', ['archive', '--format=tar', '-o', tarPath, sha]);
+  if (archiveStatus !== 0) {
+    throw new Error(`Failed to archive base commit ${sha}.`);
+  }
+  try {
+    const extractStatus = runSync('tar', ['-xf', tarPath, '-C', destDir]);
+    if (extractStatus !== 0) {
+      throw new Error(`Failed to extract base archive for ${sha}.`);
+    }
+  } finally {
+    rmSync(tarPath, { force: true });
+  }
 }
 
 function startStaticServer(rootDir) {
@@ -164,6 +278,8 @@ function closeServer(server) {
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
+let activeChild = null;
+
 function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
   const args = [
     'playwright',
@@ -180,8 +296,15 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
 
   return new Promise((resolvePromise) => {
     const child = spawn('npx', args, { stdio: 'inherit', cwd: ROOT_DIR, env });
-    child.on('exit', (code) => resolvePromise(code ?? 1));
-    child.on('error', () => resolvePromise(1));
+    activeChild = child;
+    child.on('exit', (code) => {
+      if (activeChild === child) activeChild = null;
+      resolvePromise(code ?? 1);
+    });
+    child.on('error', () => {
+      if (activeChild === child) activeChild = null;
+      resolvePromise(1);
+    });
   });
 }
 
@@ -256,17 +379,55 @@ async function main() {
   let baseBuildId = '';
   let headBuildId = '';
   let server = null;
+  let baseTmpDir = '';
   let exitCode = 0;
 
-  if (opts.mode === 'coverage') {
-    rmSync(COVERAGE_VISUAL_DIR, { recursive: true, force: true });
-    mkdirSync(COVERAGE_VISUAL_DIR, { recursive: true });
-  } else {
-    rmSync(GALLERY_DIR, { recursive: true, force: true });
-    mkdirSync(GALLERY_DIR, { recursive: true });
-  }
+  // Acquire exclusive lock and verify port availability BEFORE wiping any outputs.
+  const releaseLock = acquireRunLock(ROOT_DIR);
+  let cleanedUp = false;
+  const cleanupTempResources = async () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (activeChild && !activeChild.killed) {
+      activeChild.kill('SIGTERM');
+    }
+    await closeServer(server);
+    server = null;
+    if (baseTmpDir && existsSync(baseTmpDir)) {
+      rmSync(baseTmpDir, { recursive: true, force: true });
+      baseTmpDir = '';
+    }
+    releaseLock();
+  };
+
+  const onSignal = (signal) => {
+    const code = signal === 'SIGINT' ? 130 : 143;
+    console.warn(`\n[visual] Received ${signal}, cleaning up...`);
+    cleanupTempResources()
+      .catch(() => {})
+      .finally(() => process.exit(code));
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
 
   try {
+    await assertPortAvailable(PORT);
+
+    // Migrate away from legacy in-repo .visual-worktree-base/ if left behind by an older run.
+    if (existsSync(BASE_WORKTREE)) {
+      runSync('git', ['worktree', 'remove', '--force', BASE_WORKTREE]);
+      rmSync(BASE_WORKTREE, { recursive: true, force: true });
+    }
+    runSync('git', ['worktree', 'prune']);
+
+    if (opts.mode === 'coverage') {
+      rmSync(COVERAGE_VISUAL_DIR, { recursive: true, force: true });
+      mkdirSync(COVERAGE_VISUAL_DIR, { recursive: true });
+    } else {
+      rmSync(GALLERY_DIR, { recursive: true, force: true });
+      mkdirSync(GALLERY_DIR, { recursive: true });
+    }
+
     if (opts.mode === 'coverage') {
       headBuildId = buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
       server = await startStaticServer(DIST_COVERAGE);
@@ -304,19 +465,23 @@ async function main() {
       baseRef = `${ref} (${sha.slice(0, 7)})`;
       rmSync(BASELINES_DIR, { recursive: true, force: true });
       rmSync(RESULTS_DIR, { recursive: true, force: true });
-      if (existsSync(BASE_WORKTREE)) {
-        runSync('git', ['worktree', 'remove', '--force', BASE_WORKTREE]);
+
+      baseTmpDir = mkdtempSync(join(tmpdir(), 'rm-visual-base-'));
+      console.log(`[visual] Extracting base ${baseRef} -> ${baseTmpDir}`);
+      extractBaseArchive(sha, baseTmpDir);
+
+      const installBaseDeps = shouldInstallBaseDependencies(baseTmpDir, ROOT_DIR);
+      if (installBaseDeps) {
+        console.log('[visual] Base package-lock.json differs from HEAD — running npm ci --ignore-scripts in temp base...');
+        const ciStatus = runSync('npm', ['ci', '--ignore-scripts'], { cwd: baseTmpDir });
+        if (ciStatus !== 0) {
+          throw new Error(`npm ci --ignore-scripts failed (exit ${ciStatus}) for base ${baseRef}`);
+        }
+      } else {
+        symlinkSync(resolve(ROOT_DIR, 'node_modules'), resolve(baseTmpDir, 'node_modules'), 'dir');
       }
 
-      const addStatus = runSync('git', ['worktree', 'add', '--detach', BASE_WORKTREE, sha]);
-      if (addStatus !== 0) throw new Error('Failed to create temporary base git worktree.');
-
-      const baseNodeModules = resolve(BASE_WORKTREE, 'node_modules');
-      if (!existsSync(baseNodeModules)) {
-        symlinkSync(resolve(ROOT_DIR, 'node_modules'), baseNodeModules, 'dir');
-      }
-
-      baseBuildId = buildBundle(BASE_WORKTREE, DIST_BASE);
+      baseBuildId = buildBundle(baseTmpDir, DIST_BASE);
       headBuildId = buildBundle(ROOT_DIR, DIST_HEAD);
       if (baseBuildId && headBuildId && baseBuildId === headBuildId) {
         console.warn(`[visual] WARNING: base and head share identical rm-build-id (${headBuildId}).`);
@@ -346,10 +511,9 @@ async function main() {
       exitCode = await runPlaywright('diff', opts.scenarios, false);
     }
   } finally {
-    await closeServer(server);
-    if (existsSync(BASE_WORKTREE)) {
-      runSync('git', ['worktree', 'remove', '--force', BASE_WORKTREE]);
-    }
+    process.removeListener('SIGINT', onSignal);
+    process.removeListener('SIGTERM', onSignal);
+    await cleanupTempResources();
   }
 
   if (opts.mode === 'coverage') {

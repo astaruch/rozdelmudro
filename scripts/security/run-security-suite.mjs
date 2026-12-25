@@ -197,7 +197,7 @@ function runDeps() {
     '--format',
     'table',
     '--skip-dirs',
-    'node_modules,functions/node_modules,tools/firebase-cli/node_modules,dist,dist-financesplit,functions/lib,.security-reports',
+    'node_modules,functions/node_modules,tools/firebase-cli/node_modules,dist,dist-financesplit,dist-visual-base,dist-visual-head,dist-visual-coverage,visual-gallery,coverage-visual,.visual-baselines,test-results-visual,.visual-worktree-base,functions/lib,.security-reports',
     '/repo',
   ]);
   console.log('[security:deps] PASS — zero HIGH/CRITICAL dependency CVEs or IaC misconfigs.');

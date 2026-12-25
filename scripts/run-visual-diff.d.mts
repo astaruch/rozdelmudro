@@ -12,3 +12,4 @@ export interface ComputeVisualExitCodeInput {
 }
 
 export function computeVisualExitCode(input: ComputeVisualExitCodeInput): number;
+export function shouldInstallBaseDependencies(baseDir: string, headDir: string): boolean;
