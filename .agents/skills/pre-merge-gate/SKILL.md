@@ -84,15 +84,17 @@ npm run security:all
 VITE_BASE_PATH=/rozdelmudro/ npm run build
 VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 
-# 6. Conditional Visual Regression Diff (iPhone 15 Light · 91 scenarios; ~2 min with up to 3 workers)
+# 6. Conditional Visual Coverage & Regression Diff (iPhone 15 Light · 91 scenarios; ~3 min with up to 3 workers)
 #    Run ONLY when the branch diff matches the `paths:` filter in `.github/workflows/visual-review.yml` (honoring `!` exclusions; single source of truth).
-#    Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
+#    6a. Run `npm run visual:coverage` first so the gallery's ◎ Coverage tab is fresh (`COMPLETE 91/91`) and `selfCheck` passes.
+#    6b. Run `npm run visual:diff`. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
 #      mode === "diff" && filtered === false && working tree clean
 #      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)
 #      && the 7-char SHA in parentheses in baseRef (e.g., "origin/main (a862583)")
-#         matches `git merge-base --short=7 HEAD origin/main` (with `origin/main` or `main` ref, never `HEAD^1`).
+#         matches `git merge-base HEAD origin/main | cut -c1-7` (with `origin/main` or `main` ref, never `HEAD^1`).
 #    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
 #    2 = N changed / new-no-baseline / partial base-failed (reviewable), 1 = hard failure / base crash / total base failure.
+npm run visual:coverage
 npm run visual:diff
 ```
 
@@ -126,7 +128,7 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 
 Present **one concise Pre-Merge Scorecard** covering:
 
-1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD capture inspected manually)` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`).
+1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts **and a `Duration` column** showing each `npm` step duration + combined total so regressions stand out — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Coverage + Visual Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD capture inspected manually)` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`). Whenever `visual:diff` ran, always include the bare clickable `file:///.../visual-gallery/index.html` URL so the user can Alt+Click to open the gallery directly in a browser (no server needed).
 2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
 4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.

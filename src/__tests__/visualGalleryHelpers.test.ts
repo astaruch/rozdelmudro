@@ -686,11 +686,17 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(code).toMatch(/^\s*persist-credentials: false$/m);
     expect(code).toMatch(/^\s*fetch-depth: 2$/m);
     expect(code).toMatch(/^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1$/m);
-    expect(Array.from(code.matchAll(/\$\{\{\s*(.+?)\s*\}\}/g)).map((m) => m[1])).toEqual([
+    expect(rawYml.split('${{')).toHaveLength(4);
+    expect(Array.from(rawYml.matchAll(/\$\{\{\s*(.+?)\s*\}\}/g)).map((m) => m[1])).toEqual([
       'github.event.pull_request.number',
       'steps.visual_diff.outputs.exit_code',
       'github.event.pull_request.head.sha',
     ]);
+    expect(code).toContain(
+      '(s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false"',
+    );
+    expect(code).toMatch(/^ {8}if: '!cancelled\(\)'$/m);
+    expect(code).toMatch(/^ {8}if: "!cancelled\(\) && steps\.visual_diff\.outputs\.exit_code != ''/m);
     expect(code.match(/\buses["']?\s*:/g)).toHaveLength(3);
 
     // 7. No quoted "uses": bypasses and every uses: pinned to a 40-char commit SHA.
