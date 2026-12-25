@@ -1,6 +1,9 @@
 export interface VisualSummaryCounts {
+  total?: number;
   changed?: number;
   newNoBaseline?: number;
+  baseFailed?: number;
+  baseCrashed?: boolean;
   failed?: number;
 }
 

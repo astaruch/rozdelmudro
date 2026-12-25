@@ -79,9 +79,99 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
           errorSummary: "Error: A snapshot doesn't exist at .visual-baselines/iphone15-light/Z01.png",
         },
         baseFailed: true,
+        isNew: true,
         hasBaseline: false,
       }),
     ).toBe('new-no-baseline');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: {
+          status: 'failed',
+          errorMessages: [
+            "\u001b[31mError:\u001b[39m A snapshot doesn't exist at .visual-baselines/iphone15-light/H01.png",
+          ],
+        },
+        baseFailed: true,
+        isNew: false,
+        hasBaseline: false,
+      }),
+    ).toBe('base-failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: {
+          status: 'failed',
+          errorMessages: [
+            '240 pixels (ratio 0.01) are different.',
+            'Error: Timeout waiting for locator',
+          ],
+        },
+        hasBaseline: true,
+        hasDiffAttachment: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: {
+          status: 'failed',
+          errorMessages: ['Failed to take two consecutive stable screenshots.'],
+        },
+        hasBaseline: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'timedOut', errorMessages: [] },
+        hasBaseline: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'interrupted', errorMessages: [] },
+        hasBaseline: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'passed' },
+        identicalBundle: true,
+      }),
+    ).toBe('same');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'timedOut' },
+        identicalBundle: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: undefined,
+        identicalBundle: true,
+      }),
+    ).toBe('failed');
 
     expect(
       classifyScenarioDiffStatus({
@@ -121,7 +211,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        summary: { total: 10, changed: 0, newNoBaseline: 0, failed: 0 },
         generatorExit: 0,
         playwrightExit: 0,
       }),
@@ -130,7 +220,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { changed: 3, newNoBaseline: 0, failed: 0 },
+        summary: { total: 10, changed: 3, newNoBaseline: 0, failed: 0 },
         generatorExit: 0,
         playwrightExit: 1,
       }),
@@ -139,7 +229,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { changed: 0, newNoBaseline: 1, failed: 0 },
+        summary: { total: 10, changed: 0, newNoBaseline: 1, failed: 0 },
         generatorExit: 0,
         playwrightExit: 1,
       }),
@@ -148,7 +238,52 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { changed: 1, newNoBaseline: 0, failed: 1 },
+        summary: { total: 10, changed: 0, newNoBaseline: 0, baseFailed: 1, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(2);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 10, changed: 0, newNoBaseline: 0, baseFailed: 10, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 10, changed: 0, newNoBaseline: 0, baseCrashed: true, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: null,
+        generatorExit: 0,
+        playwrightExit: 0,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 0, changed: 0, newNoBaseline: 0, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 0,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { total: 10, changed: 1, newNoBaseline: 0, failed: 1 },
         generatorExit: 0,
         playwrightExit: 1,
       }),
@@ -157,7 +292,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'self-test',
-        summary: { changed: 1, newNoBaseline: 0, failed: 0 },
+        summary: { total: 10, changed: 1, newNoBaseline: 0, failed: 0 },
         generatorExit: 0,
         playwrightExit: 1,
       }),
@@ -166,7 +301,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'gallery',
-        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        summary: { total: 10, changed: 0, newNoBaseline: 0, failed: 0 },
         generatorExit: 0,
         playwrightExit: 0,
       }),
@@ -175,14 +310,14 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(
       computeVisualExitCode({
         mode: 'diff',
-        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        summary: { total: 10, changed: 0, newNoBaseline: 0, failed: 0 },
         generatorExit: 1,
         playwrightExit: 0,
       }),
     ).toBe(1);
   });
 
-  it('detects whether base package-lock.json requires isolated npm ci', () => {
+  it('detects whether base package-lock.json requires isolated npm ci (ignoring version-only bumps)', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'rm-lock-test-'));
     const baseDir = join(tmp, 'base');
     const headDir = join(tmp, 'head');
@@ -190,11 +325,35 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       const a = mkdtempSync(join(tmpdir(), 'rm-lock-a-'));
       const b = mkdtempSync(join(tmpdir(), 'rm-lock-b-'));
       try {
-        writeFileSync(join(a, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"a":{}}}');
-        writeFileSync(join(b, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"a":{}}}');
+        writeFileSync(
+          join(a, 'package-lock.json'),
+          JSON.stringify({
+            name: 'rozdel-mudro',
+            version: '1.2.2',
+            lockfileVersion: 3,
+            packages: { '': { name: 'rozdel-mudro', version: '1.2.2' }, a: { version: '1.0.0' } },
+          }),
+        );
+        writeFileSync(
+          join(b, 'package-lock.json'),
+          JSON.stringify({
+            name: 'rozdel-mudro',
+            version: '1.3.0',
+            lockfileVersion: 3,
+            packages: { '': { name: 'rozdel-mudro', version: '1.3.0' }, a: { version: '1.0.0' } },
+          }),
+        );
         expect(shouldInstallBaseDependencies(a, b)).toBe(false);
 
-        writeFileSync(join(b, 'package-lock.json'), '{"lockfileVersion":3,"packages":{"b":{}}}');
+        writeFileSync(
+          join(b, 'package-lock.json'),
+          JSON.stringify({
+            name: 'rozdel-mudro',
+            version: '1.3.0',
+            lockfileVersion: 3,
+            packages: { '': { name: 'rozdel-mudro', version: '1.3.0' }, a: { version: '2.0.0' } },
+          }),
+        );
         expect(shouldInstallBaseDependencies(a, b)).toBe(true);
 
         expect(shouldInstallBaseDependencies(baseDir, headDir)).toBe(true);

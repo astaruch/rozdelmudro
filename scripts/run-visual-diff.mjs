@@ -17,6 +17,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -26,7 +27,7 @@ import {
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = process.cwd();
 const BASE_PATH = '/rozdelmudro/';
@@ -202,15 +203,31 @@ function hashFileSha256(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
+function canonicalizeLockfileJson(filePath) {
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  if (parsed && typeof parsed === 'object') {
+    delete parsed.version;
+    if (parsed.packages && typeof parsed.packages === 'object' && parsed.packages['']) {
+      delete parsed.packages[''].version;
+    }
+  }
+  return JSON.stringify(parsed);
+}
+
 /**
  * Returns true when Base must run `npm ci --ignore-scripts` instead of symlinking HEAD's
- * node_modules (e.g., Dependabot or UI dependency upgrades changing package-lock.json).
+ * node_modules. Ignores version-only `package-lock.json` bumps (`version` and
+ * `packages[""].version`) so routine `npm run version:bump` branches avoid networked installs.
  */
 export function shouldInstallBaseDependencies(baseDir, headDir) {
   const baseLock = resolve(baseDir, 'package-lock.json');
   const headLock = resolve(headDir, 'package-lock.json');
   if (!existsSync(baseLock) || !existsSync(headLock)) return true;
-  return hashFileSha256(baseLock) !== hashFileSha256(headLock);
+  try {
+    return canonicalizeLockfileJson(baseLock) !== canonicalizeLockfileJson(headLock);
+  } catch {
+    return hashFileSha256(baseLock) !== hashFileSha256(headLock);
+  }
 }
 
 function assertPortAvailable(port) {
@@ -372,23 +389,34 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
 }
 
 function resolveBaseCommit(requested) {
+  if (requested && requested.startsWith('-')) {
+    throw new Error(`Invalid --base ref "${requested}": leading "-" is not allowed.`);
+  }
   const candidates = requested ? [requested] : ['origin/main', 'main'];
   for (const ref of candidates) {
     const mb = captureStdout('git', ['merge-base', 'HEAD', ref]);
     if (mb) return { ref, sha: mb };
   }
-  throw new Error('Could not resolve git merge-base against origin/main or main.');
+  throw new Error(
+    requested
+      ? `Could not resolve git merge-base against requested ref "${requested}".`
+      : 'Could not resolve git merge-base against origin/main or main.',
+  );
 }
 
-function collectBaseFailedIds() {
-  if (!existsSync(GALLERY_RESULTS_JSON)) return [];
+function collectBaseStatus(baseExitCode) {
+  if (!existsSync(GALLERY_RESULTS_JSON)) {
+    return { baseExitCode, hasResults: false, failedIds: [] };
+  }
   const failedIds = new Set();
+  let specCount = 0;
   try {
     const parsed = JSON.parse(readFileSync(GALLERY_RESULTS_JSON, 'utf8'));
     const visit = (suite) => {
       for (const spec of suite.specs || []) {
         const match = String(spec.title || '').match(/^([A-Z]\d{2})\s+/);
         if (!match) continue;
+        specCount += 1;
         const test = (spec.tests || [])[0];
         const results = test?.results || [];
         const last = results[results.length - 1];
@@ -400,9 +428,9 @@ function collectBaseFailedIds() {
     };
     for (const suite of parsed.suites || []) visit(suite);
   } catch {
-    return [];
+    return { baseExitCode, hasResults: false, failedIds: [] };
   }
-  return [...failedIds].sort();
+  return { baseExitCode, hasResults: specCount > 0, failedIds: [...failedIds].sort() };
 }
 
 function clearGalleryCaptureOutputs() {
@@ -420,14 +448,19 @@ function clearGalleryCaptureOutputs() {
  */
 export function computeVisualExitCode({ mode, summary, generatorExit, playwrightExit }) {
   if (generatorExit !== 0) return 1;
-  if ((summary?.failed || 0) > 0) return 1;
-  const changed = summary?.changed || 0;
-  const newNoBaseline = summary?.newNoBaseline || 0;
+  if (!summary || (summary.total || 0) === 0) return 1;
+  if ((summary.failed || 0) > 0) return 1;
+  const changed = summary.changed || 0;
+  const newNoBaseline = summary.newNoBaseline || 0;
+  const baseFailed = summary.baseFailed || 0;
   if (mode === 'self-test') {
-    return changed > 0 || newNoBaseline > 0 || playwrightExit !== 0 ? 1 : 0;
+    return changed > 0 || newNoBaseline > 0 || baseFailed > 0 || playwrightExit !== 0 ? 1 : 0;
   }
   if (mode === 'diff') {
-    if (changed > 0 || newNoBaseline > 0) return 2;
+    if (summary.baseCrashed || (baseFailed > 0 && baseFailed === summary.total)) {
+      return 1;
+    }
+    if (changed > 0 || newNoBaseline > 0 || baseFailed > 0) return 2;
     return playwrightExit !== 0 ? 1 : 0;
   }
   return playwrightExit !== 0 ? 1 : 0;
@@ -508,16 +541,16 @@ async function main() {
       server = await startStaticServer(DIST_HEAD);
       console.log('[visual] Step 1/2: Capturing baselines from HEAD...');
       const baseCode = await runPlaywright('baseline', opts.scenarios, true);
-      const baseFailedIds = collectBaseFailedIds();
+      const baseStatus = collectBaseStatus(baseCode);
       clearGalleryCaptureOutputs();
       mkdirSync(GALLERY_DIR, { recursive: true });
       writeFileSync(
         GALLERY_BASE_STATUS_JSON,
-        JSON.stringify({ baseExitCode: baseCode, failedIds: baseFailedIds }, null, 2),
+        JSON.stringify(baseStatus, null, 2),
         'utf8',
       );
       if (baseCode !== 0) {
-        console.warn(`[visual] WARNING: self-test baseline exited ${baseCode} (${baseFailedIds.length} failed); continuing HEAD diff capture to surface failures.`);
+        console.warn(`[visual] WARNING: self-test baseline exited ${baseCode} (${baseStatus.failedIds.length} failed); continuing HEAD diff capture to surface failures.`);
       }
       console.log('[visual] Step 2/2: Comparing HEAD against itself (expect visual match)...');
       const diffCode = await runPlaywright('diff', opts.scenarios, false);
@@ -552,7 +585,7 @@ async function main() {
       server = await startStaticServer(DIST_BASE);
       console.log(`[visual] Step 1/2: Capturing baselines from ${baseRef}...`);
       const baseCode = await runPlaywright('baseline', opts.scenarios, true);
-      const baseFailedIds = collectBaseFailedIds();
+      const baseStatus = collectBaseStatus(baseCode);
       await closeServer(server);
       server = null;
 
@@ -561,11 +594,11 @@ async function main() {
       mkdirSync(GALLERY_DIR, { recursive: true });
       writeFileSync(
         GALLERY_BASE_STATUS_JSON,
-        JSON.stringify({ baseExitCode: baseCode, failedIds: baseFailedIds }, null, 2),
+        JSON.stringify(baseStatus, null, 2),
         'utf8',
       );
       if (baseCode !== 0) {
-        console.warn(`[visual] WARNING: Base pass exited ${baseCode} (${baseFailedIds.length} failed); continuing HEAD pass so new/changed screens are still captured.`);
+        console.warn(`[visual] WARNING: Base pass exited ${baseCode} (${baseStatus.failedIds.length} failed, hasResults=${baseStatus.hasResults}); continuing HEAD pass so new/changed screens are still captured.`);
       }
 
       server = await startStaticServer(DIST_HEAD);
@@ -620,7 +653,7 @@ async function main() {
 
       if (finalExit === 2 && manifestSummary) {
         console.log(
-          `[visual] Diff exit 2: ${manifestSummary.changed} changed, ${manifestSummary.newNoBaseline} new (no baseline) to review.`,
+          `[visual] Diff exit 2: ${manifestSummary.changed} changed, ${manifestSummary.newNoBaseline} new (no baseline), ${manifestSummary.baseFailed || 0} base-failed to review.`,
         );
       }
       console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
@@ -634,7 +667,16 @@ async function main() {
   process.exit(finalExit);
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main().catch((err) => {
     console.error('[visual] Fatal error:', err.message);
     process.exit(1);

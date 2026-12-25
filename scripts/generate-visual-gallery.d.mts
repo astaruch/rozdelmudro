@@ -8,13 +8,15 @@ export type ScenarioDiffStatus =
   | 'same'
   | 'changed'
   | 'new-no-baseline'
+  | 'base-failed'
   | 'failed';
 
 export interface ClassifyDiffStatusInput {
   mode: string;
   hasMeta: boolean;
-  pwResult?: { status?: string; errorSummary?: string } | null;
+  pwResult?: { status?: string; errorSummary?: string; errorMessages?: string[] } | null;
   baseFailed?: boolean;
+  isNew?: boolean;
   hasBaseline?: boolean;
   hasDiffAttachment?: boolean;
   identicalBundle?: boolean;
