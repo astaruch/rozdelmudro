@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyScenarioDiffStatus,
   computeScenarioIsNew,
   extractScenarioIdsFromSource,
 } from '../../scripts/generate-visual-gallery.mjs';
+import { computeVisualExitCode } from '../../scripts/run-visual-diff.mjs';
 
 describe('generate-visual-gallery scenario diff helpers', () => {
   it('extracts string VisualScenario IDs while ignoring numeric FlowMeta IDs', () => {
@@ -40,5 +42,137 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(computeScenarioIsNew('E03', baseIds)).toBe(true);
     expect(computeScenarioIsNew('X01', baseIds)).toBe(false);
     expect(computeScenarioIsNew('E03', null)).toBe(false);
+  });
+
+  it('classifies diff outcomes across same, changed, new-no-baseline, failed, and gallery modes', () => {
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'passed', errorSummary: '' },
+        hasBaseline: true,
+      }),
+    ).toBe('same');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'failed', errorSummary: '240 pixels (ratio 0.01) are different.' },
+        hasBaseline: true,
+        hasDiffAttachment: true,
+      }),
+    ).toBe('changed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: {
+          status: 'failed',
+          errorSummary: "Error: A snapshot doesn't exist at .visual-baselines/iphone15-light/Z01.png",
+        },
+        baseFailed: true,
+        hasBaseline: false,
+      }),
+    ).toBe('new-no-baseline');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: false,
+        pwResult: { status: 'failed', errorSummary: 'Timeout waiting for locator' },
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'diff',
+        hasMeta: true,
+        pwResult: { status: 'failed', errorSummary: 'expect(locator).toBeVisible() failed' },
+        hasBaseline: true,
+      }),
+    ).toBe('failed');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'gallery',
+        hasMeta: true,
+        pwResult: { status: 'passed' },
+      }),
+    ).toBe('captured');
+
+    expect(
+      classifyScenarioDiffStatus({
+        mode: 'gallery',
+        hasMeta: false,
+        pwResult: { status: 'failed' },
+      }),
+    ).toBe('failed');
+  });
+
+  it('computes distinct exit codes for clean (0), reviewable diff (2), and hard failure (1)', () => {
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { changed: 3, newNoBaseline: 0, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(2);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { changed: 0, newNoBaseline: 1, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(2);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { changed: 1, newNoBaseline: 0, failed: 1 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'self-test',
+        summary: { changed: 1, newNoBaseline: 0, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 1,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'gallery',
+        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        generatorExit: 0,
+        playwrightExit: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      computeVisualExitCode({
+        mode: 'diff',
+        summary: { changed: 0, newNoBaseline: 0, failed: 0 },
+        generatorExit: 1,
+        playwrightExit: 0,
+      }),
+    ).toBe(1);
   });
 });

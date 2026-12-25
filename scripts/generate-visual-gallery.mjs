@@ -25,6 +25,9 @@ const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
 const IMAGES_DIR = resolve(GALLERY_DIR, 'images');
 const META_DIR = resolve(GALLERY_DIR, '.meta');
 const FLOWS_META_PATH = resolve(GALLERY_DIR, '.flows.json');
+const EXPECTED_SCENARIOS_PATH = resolve(GALLERY_DIR, '.expected-scenarios.json');
+const BASE_STATUS_PATH = resolve(GALLERY_DIR, '.base-status.json');
+const BASELINES_PROJECT_DIR = resolve(ROOT_DIR, '.visual-baselines', 'iphone15-light');
 const TEST_RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const RESULTS_JSON_PATH = resolve(GALLERY_DIR, 'playwright-results.json');
 const COVERAGE_SUMMARY_PATH = resolve(ROOT_DIR, 'coverage-visual', 'summary.json');
@@ -69,6 +72,47 @@ export function extractScenarioIdsFromSource(source) {
 export function computeScenarioIsNew(scenarioId, baseIds) {
   if (!baseIds) return false;
   return !baseIds.has(scenarioId);
+}
+
+const MISSING_SNAPSHOT_RE = /snapshot doesn't exist|A snapshot doesn't exist/i;
+const SCREENSHOT_MISMATCH_RE = /toHaveScreenshot|Expected an image|pixels\s*\(ratio/i;
+
+/**
+ * Classifies one scenario's diff result without letting Base failures hide HEAD
+ * or letting missing/crashed HEAD captures masquerade as passing.
+ */
+export function classifyScenarioDiffStatus({
+  mode,
+  hasMeta,
+  pwResult,
+  baseFailed = false,
+  hasBaseline = false,
+  hasDiffAttachment = false,
+  identicalBundle = false,
+}) {
+  if (mode === 'gallery') {
+    return !hasMeta || pwResult?.status === 'failed' ? 'failed' : 'captured';
+  }
+  if (identicalBundle) {
+    return !hasMeta || pwResult?.status === 'failed' ? 'failed' : 'same';
+  }
+  if (!hasMeta) {
+    return 'failed';
+  }
+  if (pwResult?.status === 'passed') {
+    return 'same';
+  }
+  if (hasDiffAttachment) {
+    return 'changed';
+  }
+  const errText = String(pwResult?.errorSummary || '');
+  if ((!hasBaseline || baseFailed) && MISSING_SNAPSHOT_RE.test(errText)) {
+    return 'new-no-baseline';
+  }
+  if (pwResult?.status === 'failed' && SCREENSHOT_MISMATCH_RE.test(errText)) {
+    return 'changed';
+  }
+  return 'failed';
 }
 
 function runGitCapture(args, cwd) {
@@ -611,6 +655,25 @@ function buildHtml(manifest) {
     cursor: zoom-in;
   }
   .phone-stage-btn:hover { border-color: var(--info-border); }
+  .capture-failed-box {
+    margin: 12px 14px;
+    padding: 16px 14px;
+    border-radius: 10px;
+    border: 1px dashed var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .capture-failed-box strong { display: block; margin-bottom: 6px; }
+  .capture-failed-box pre {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--text);
+  }
   .phone-stage-btn img {
     width: 100%;
     max-width: 340px;
@@ -933,6 +996,8 @@ function buildHtml(manifest) {
   const getStatus = (id) => (flags[id] && flags[id].status) || 'unreviewed';
   const hasRealIssue = (s) =>
     s.diffStatus === 'changed' ||
+    s.diffStatus === 'failed' ||
+    s.diffStatus === 'new-no-baseline' ||
     s.metrics.overflowPx > 0 ||
     s.metrics.maxRightOverflowPx > 1 ||
     s.metrics.axeViolations > 0 ||
@@ -1645,7 +1710,11 @@ function buildHtml(manifest) {
     if (s.isNew) {
       pills.push(el('span', { className: 'pill info', text: '✦ New' }));
     }
-    if (s.diffStatus === 'changed') {
+    if (s.diffStatus === 'failed') {
+      checkPills.push(el('span', { className: 'pill bad', text: '✕ HEAD capture failed' }));
+    } else if (s.diffStatus === 'new-no-baseline') {
+      checkPills.push(el('span', { className: 'pill info', text: '✦ New (no baseline)' }));
+    } else if (s.diffStatus === 'changed') {
       checkPills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
     }
     if (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1) {
@@ -1819,18 +1888,23 @@ function buildHtml(manifest) {
     if (s.baseImagePath) addT('base', 'Base');
     if (s.diffImagePath) addT('diff', 'Diff');
 
-    const imgBtn = el('button', {
-      type: 'button',
-      className: 'phone-stage-btn',
-      'aria-label': 'Inspect ' + s.title,
-      onclick: () => {
-        focusedId = s.id;
-        viewMode = 'focus';
-        renderWorkspace();
-      },
-    }, [
-      el('img', { src: activeSrc, alt: s.title, loading: 'lazy' }),
-    ]);
+    const mediaNode = activeSrc
+      ? el('button', {
+          type: 'button',
+          className: 'phone-stage-btn',
+          'aria-label': 'Inspect ' + s.title,
+          onclick: () => {
+            focusedId = s.id;
+            viewMode = 'focus';
+            renderWorkspace();
+          },
+        }, [
+          el('img', { src: activeSrc, alt: s.title, loading: 'lazy' }),
+        ])
+      : el('div', { className: 'capture-failed-box', role: 'alert' }, [
+          el('strong', { text: '✕ HEAD capture failed' }),
+          el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+        ]);
 
     return el('article', {
       className: 'card' + (st === 'ok' ? ' state-ok' : st === 'flag' ? ' state-flag' : st === 'i18n' ? ' state-i18n' : ''),
@@ -1852,7 +1926,7 @@ function buildHtml(manifest) {
         buildChecksPills(s),
       ]),
       toggles.childNodes.length > 1 ? toggles : null,
-      imgBtn,
+      mediaNode,
       buildTriageControls(s, true),
     ]);
   };
@@ -1886,7 +1960,7 @@ function buildHtml(manifest) {
     if (s.baseImagePath && s.diffImagePath) addVT('sbs', 'Side-by-Side');
 
     const canvas = el('div', { className: 'spotlight-canvas' });
-    if (view === 'sbs' && s.baseImagePath && s.diffImagePath) {
+    if (view === 'sbs' && s.baseImagePath && s.diffImagePath && s.imagePath) {
       const addFrame = (label, src) => {
         canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
           el('span', { className: 'spotlight-frame-label', text: label }),
@@ -1896,7 +1970,7 @@ function buildHtml(manifest) {
       addFrame('Base', s.baseImagePath);
       addFrame('Head', s.imagePath);
       addFrame('Diff', s.diffImagePath);
-    } else {
+    } else if (activeSrc) {
       canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
         el('img', {
           src: activeSrc,
@@ -1904,17 +1978,24 @@ function buildHtml(manifest) {
           onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
         }),
       ]));
+    } else {
+      canvas.appendChild(el('div', { className: 'capture-failed-box', role: 'alert' }, [
+        el('strong', { text: '✕ HEAD capture failed' }),
+        el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+      ]));
     }
 
     const spotlight = el('div', { className: 'spotlight-card' }, [
       el('div', { className: 'spotlight-toolbar' }, [
         toolbarBtns,
-        el('button', {
-          type: 'button',
-          className: 'btn',
-          text: 'Zoom',
-          onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
-        }),
+        activeSrc
+          ? el('button', {
+              type: 'button',
+              className: 'btn',
+              text: 'Zoom',
+              onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
+            })
+          : null,
       ]),
       canvas,
     ]);
@@ -1962,7 +2043,7 @@ function buildHtml(manifest) {
         el('div', { text: 'ID: ' + s.id }),
         el('div', { text: 'File: ' + s.componentFile }),
         el('div', { text: 'Route: ' + s.routeHint }),
-        el('div', { text: 'Image: visual-gallery/' + s.imagePath }),
+        el('div', { text: 'Image: ' + (s.imagePath ? 'visual-gallery/' + s.imagePath : '(capture failed)') }),
         s.tallImagePath ? el('div', { text: 'Tall: visual-gallery/' + s.tallImagePath }) : null,
       ]),
     ]);
@@ -2404,39 +2485,82 @@ function main() {
     ? JSON.parse(readFileSync(FLOWS_META_PATH, 'utf8'))
     : [];
 
+  const expectedScenarios = existsSync(EXPECTED_SCENARIOS_PATH)
+    ? JSON.parse(readFileSync(EXPECTED_SCENARIOS_PATH, 'utf8'))
+    : [];
+
+  let baseFailedIds = new Set();
+  if (existsSync(BASE_STATUS_PATH)) {
+    try {
+      const baseStatus = JSON.parse(readFileSync(BASE_STATUS_PATH, 'utf8'));
+      baseFailedIds = new Set(Array.isArray(baseStatus?.failedIds) ? baseStatus.failedIds : []);
+    } catch {
+      baseFailedIds = new Set();
+    }
+  }
+
   const metaFiles = existsSync(META_DIR)
     ? readdirSync(META_DIR).filter((f) => f.endsWith('.json'))
     : [];
 
-  const scenarios = metaFiles
-    .map((f) => JSON.parse(readFileSync(join(META_DIR, f), 'utf8')))
+  const metaById = new Map();
+  for (const f of metaFiles) {
+    const parsed = JSON.parse(readFileSync(join(META_DIR, f), 'utf8'));
+    metaById.set(parsed.id, { ...parsed, hasMeta: true });
+  }
+
+  const emptyMetrics = {
+    overflowPx: 0,
+    maxRightOverflowPx: 0,
+    axeViolations: 0,
+    undersizedTouchTargets: 0,
+    consoleErrors: [],
+  };
+
+  for (const exp of expectedScenarios) {
+    if (!metaById.has(exp.id)) {
+      metaById.set(exp.id, {
+        ...exp,
+        hasMeta: false,
+        viewport: '393x852',
+        theme: 'light',
+        imagePath: null,
+        tallImagePath: null,
+        metrics: emptyMetrics,
+        capturedAt: '',
+      });
+    }
+  }
+
+  const scenarios = [...metaById.values()]
     .sort((a, b) => (a.flow - b.flow) || ((a.order ?? 9999) - (b.order ?? 9999)) || a.id.localeCompare(b.id))
     .map((meta) => {
-      const pw = pwResults.get(meta.id);
-      const baseImagePath = copyDiffAttachment(resultFiles, meta.id, 'expected', `${meta.id}--base.png`);
-      const diffImagePath = copyDiffAttachment(resultFiles, meta.id, 'diff', `${meta.id}--diff.png`);
-      const tallBaseImagePath = meta.tallModal
-        ? copyDiffAttachment(resultFiles, `${meta.id}--tall`, 'expected', `${meta.id}--tall--base.png`)
+      const { hasMeta, ...cleanMeta } = meta;
+      const pw = pwResults.get(cleanMeta.id);
+      const baseImagePath = copyDiffAttachment(resultFiles, cleanMeta.id, 'expected', `${cleanMeta.id}--base.png`);
+      const diffImagePath = copyDiffAttachment(resultFiles, cleanMeta.id, 'diff', `${cleanMeta.id}--diff.png`);
+      const tallBaseImagePath = cleanMeta.tallModal
+        ? copyDiffAttachment(resultFiles, `${cleanMeta.id}--tall`, 'expected', `${cleanMeta.id}--tall--base.png`)
         : null;
-      const tallDiffImagePath = meta.tallModal
-        ? copyDiffAttachment(resultFiles, `${meta.id}--tall`, 'diff', `${meta.id}--tall--diff.png`)
+      const tallDiffImagePath = cleanMeta.tallModal
+        ? copyDiffAttachment(resultFiles, `${cleanMeta.id}--tall`, 'diff', `${cleanMeta.id}--tall--diff.png`)
         : null;
 
-      let diffStatus = 'captured';
-      let diffPixels = 0;
-      if (opts.mode === 'diff' || opts.mode === 'self-test') {
-        if (pw?.status === 'passed') {
-          diffStatus = 'same';
-          diffPixels = 0;
-        } else if (diffImagePath || tallDiffImagePath || pw?.status === 'failed') {
-          diffStatus = 'changed';
-          diffPixels = pw?.diffPixels || 0;
-        }
-      }
+      const hasBaseline = existsSync(resolve(BASELINES_PROJECT_DIR, `${cleanMeta.id}.png`));
+      const diffStatus = classifyScenarioDiffStatus({
+        mode: opts.mode,
+        hasMeta,
+        pwResult: pw,
+        baseFailed: baseFailedIds.has(cleanMeta.id),
+        hasBaseline,
+        hasDiffAttachment: Boolean(diffImagePath || tallDiffImagePath),
+        identicalBundle: Boolean(opts.identicalBundle),
+      });
+      const diffPixels = diffStatus === 'changed' ? pw?.diffPixels || 0 : 0;
 
       return {
-        ...meta,
-        isNew: computeScenarioIsNew(meta.id, baseScenarioInfo.ids),
+        ...cleanMeta,
+        isNew: computeScenarioIsNew(cleanMeta.id, baseScenarioInfo.ids),
         diffStatus,
         diffPixels,
         baseImagePath,
@@ -2464,9 +2588,12 @@ function main() {
     newCount: scenarios.filter((s) => s.isNew).length,
     same: scenarios.filter((s) => s.diffStatus === 'same').length,
     changed: scenarios.filter((s) => s.diffStatus === 'changed').length,
+    newNoBaseline: scenarios.filter((s) => s.diffStatus === 'new-no-baseline').length,
+    failed: scenarios.filter((s) => s.diffStatus === 'failed').length,
     captured: scenarios.filter((s) => s.diffStatus === 'captured').length,
     axeTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.axeViolations || 0), 0),
     overflowTotal: scenarios.reduce((acc, s) => acc + ((s.metrics?.overflowPx || 0) > 0 ? 1 : 0), 0),
+    consoleErrorTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.consoleErrors?.length || 0), 0),
   };
 
   const coverage = loadVisualCoverage(opts.headSha);
@@ -2493,7 +2620,7 @@ function main() {
   writeFileSync(resolve(GALLERY_DIR, 'index.html'), buildHtml(manifest), 'utf8');
 
   console.log(
-    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, captured=${summary.captured}, new=${summary.newCount}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal})`,
+    `[visual-gallery] Wrote ${flows.length} flows / ${summary.total} scenarios -> manifest.json & index.html (same=${summary.same}, changed=${summary.changed}, newNoBaseline=${summary.newNoBaseline}, failed=${summary.failed}, captured=${summary.captured}, new=${summary.newCount}, axe=${summary.axeTotal}, overflow=${summary.overflowTotal}, consoleErrors=${summary.consoleErrorTotal})`,
   );
 }
 

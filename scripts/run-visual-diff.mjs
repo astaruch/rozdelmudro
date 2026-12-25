@@ -10,8 +10,9 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const ROOT_DIR = process.cwd();
 const BASE_PATH = '/rozdelmudro/';
@@ -26,6 +27,12 @@ const BASELINES_DIR = resolve(ROOT_DIR, '.visual-baselines');
 const RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
 const COVERAGE_VISUAL_DIR = resolve(ROOT_DIR, 'coverage-visual');
+const GALLERY_RESULTS_JSON = resolve(GALLERY_DIR, 'playwright-results.json');
+const GALLERY_IMAGES_DIR = resolve(GALLERY_DIR, 'images');
+const GALLERY_META_DIR = resolve(GALLERY_DIR, '.meta');
+const GALLERY_EXPECTED_JSON = resolve(GALLERY_DIR, '.expected-scenarios.json');
+const GALLERY_BASE_STATUS_JSON = resolve(GALLERY_DIR, '.base-status.json');
+const GALLERY_MANIFEST_JSON = resolve(GALLERY_DIR, 'manifest.json');
 
 const VISUAL_BUILD_ENV = {
   VITE_BASE_PATH: BASE_PATH,
@@ -187,9 +194,64 @@ function resolveBaseCommit(requested) {
   throw new Error('Could not resolve git merge-base against origin/main or main.');
 }
 
+function collectBaseFailedIds() {
+  if (!existsSync(GALLERY_RESULTS_JSON)) return [];
+  const failedIds = new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(GALLERY_RESULTS_JSON, 'utf8'));
+    const visit = (suite) => {
+      for (const spec of suite.specs || []) {
+        const match = String(spec.title || '').match(/^([A-Z]\d{2})\s+/);
+        if (!match) continue;
+        const test = (spec.tests || [])[0];
+        const results = test?.results || [];
+        const last = results[results.length - 1];
+        if (!last || last.status !== 'passed') {
+          failedIds.add(match[1]);
+        }
+      }
+      for (const child of suite.suites || []) visit(child);
+    };
+    for (const suite of parsed.suites || []) visit(suite);
+  } catch {
+    return [];
+  }
+  return [...failedIds].sort();
+}
+
+function clearGalleryCaptureOutputs() {
+  rmSync(GALLERY_IMAGES_DIR, { recursive: true, force: true });
+  rmSync(GALLERY_META_DIR, { recursive: true, force: true });
+  rmSync(GALLERY_RESULTS_JSON, { force: true });
+  rmSync(GALLERY_EXPECTED_JSON, { force: true });
+}
+
+/**
+ * Splits visual exit codes so CI and pre-merge gates can distinguish:
+ *   0 = clean (zero failures, zero visual diffs)
+ *   2 = visual diffs or new-no-baseline screens to review (diff mode only)
+ *   1 = hard failure (crash, failed scenario, generator error, or self-test mismatch)
+ */
+export function computeVisualExitCode({ mode, summary, generatorExit, playwrightExit }) {
+  if (generatorExit !== 0) return 1;
+  if ((summary?.failed || 0) > 0) return 1;
+  const changed = summary?.changed || 0;
+  const newNoBaseline = summary?.newNoBaseline || 0;
+  if (mode === 'self-test') {
+    return changed > 0 || newNoBaseline > 0 || playwrightExit !== 0 ? 1 : 0;
+  }
+  if (mode === 'diff') {
+    if (changed > 0 || newNoBaseline > 0) return 2;
+    return playwrightExit !== 0 ? 1 : 0;
+  }
+  return playwrightExit !== 0 ? 1 : 0;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const headSha = captureStdout('git', ['rev-parse', '--short', 'HEAD']) || 'head';
+  const rawHeadSha = captureStdout('git', ['rev-parse', '--short', 'HEAD']) || 'head';
+  const isDirty = Boolean(captureStdout('git', ['status', '--porcelain']));
+  const headSha = isDirty && rawHeadSha !== 'head' ? `${rawHeadSha}-dirty` : rawHeadSha;
   let baseRef = '';
   let baseBuildId = '';
   let headBuildId = '';
@@ -223,12 +285,20 @@ async function main() {
       server = await startStaticServer(DIST_HEAD);
       console.log('[visual] Step 1/2: Capturing baselines from HEAD...');
       const baseCode = await runPlaywright('baseline', opts.scenarios, true);
+      const baseFailedIds = collectBaseFailedIds();
+      clearGalleryCaptureOutputs();
+      mkdirSync(GALLERY_DIR, { recursive: true });
+      writeFileSync(
+        GALLERY_BASE_STATUS_JSON,
+        JSON.stringify({ baseExitCode: baseCode, failedIds: baseFailedIds }, null, 2),
+        'utf8',
+      );
       if (baseCode !== 0) {
-        exitCode = baseCode;
-      } else {
-        console.log('[visual] Step 2/2: Comparing HEAD against itself (expect 0 diff pixels)...');
-        exitCode = await runPlaywright('diff', opts.scenarios, false);
+        console.warn(`[visual] WARNING: self-test baseline exited ${baseCode} (${baseFailedIds.length} failed); continuing HEAD diff capture to surface failures.`);
       }
+      console.log('[visual] Step 2/2: Comparing HEAD against itself (expect 0 differing pixels)...');
+      const diffCode = await runPlaywright('diff', opts.scenarios, false);
+      exitCode = baseCode !== 0 ? 1 : diffCode;
     } else if (opts.mode === 'diff') {
       const { ref, sha } = resolveBaseCommit(opts.base);
       baseRef = `${ref} (${sha.slice(0, 7)})`;
@@ -255,16 +325,25 @@ async function main() {
       server = await startStaticServer(DIST_BASE);
       console.log(`[visual] Step 1/2: Capturing baselines from ${baseRef}...`);
       const baseCode = await runPlaywright('baseline', opts.scenarios, true);
+      const baseFailedIds = collectBaseFailedIds();
       await closeServer(server);
       server = null;
 
+      // Clear any Step 1 outputs before Step 2 so stale Base artifacts never appear as HEAD.
+      clearGalleryCaptureOutputs();
+      mkdirSync(GALLERY_DIR, { recursive: true });
+      writeFileSync(
+        GALLERY_BASE_STATUS_JSON,
+        JSON.stringify({ baseExitCode: baseCode, failedIds: baseFailedIds }, null, 2),
+        'utf8',
+      );
       if (baseCode !== 0) {
-        exitCode = baseCode;
-      } else {
-        server = await startStaticServer(DIST_HEAD);
-        console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
-        exitCode = await runPlaywright('diff', opts.scenarios, false);
+        console.warn(`[visual] WARNING: Base pass exited ${baseCode} (${baseFailedIds.length} failed); continuing HEAD pass so new/changed screens are still captured.`);
       }
+
+      server = await startStaticServer(DIST_HEAD);
+      console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
+      exitCode = await runPlaywright('diff', opts.scenarios, false);
     }
   } finally {
     await closeServer(server);
@@ -301,16 +380,34 @@ async function main() {
     genArgs.push(`--compare-base=${opts.base}`);
   }
   const genStatus = runSync(process.execPath, genArgs);
-  if (exitCode === 0 && genStatus !== 0) {
-    exitCode = genStatus;
+  let manifestSummary = null;
+  if (existsSync(GALLERY_MANIFEST_JSON)) {
+    try {
+      manifestSummary = JSON.parse(readFileSync(GALLERY_MANIFEST_JSON, 'utf8')).summary ?? null;
+    } catch {
+      manifestSummary = null;
+    }
   }
+  const finalExit = computeVisualExitCode({
+    mode: opts.mode,
+    summary: manifestSummary,
+    generatorExit: genStatus,
+    playwrightExit: exitCode,
+  });
 
+  if (finalExit === 2 && manifestSummary) {
+    console.log(
+      `[visual] Diff exit 2: ${manifestSummary.changed} changed, ${manifestSummary.newNoBaseline} new (no baseline) to review.`,
+    );
+  }
   console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
-  console.log(`[visual] Manifest JSON:  file://${resolve(GALLERY_DIR, 'manifest.json')}`);
-  process.exit(exitCode);
+  console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
+  process.exit(finalExit);
 }
 
-main().catch((err) => {
-  console.error('[visual] Fatal error:', err.message);
-  process.exit(1);
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((err) => {
+    console.error('[visual] Fatal error:', err.message);
+    process.exit(1);
+  });
+}

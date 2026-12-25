@@ -17,6 +17,7 @@ const GALLERY_DIR = resolve(process.cwd(), 'visual-gallery');
 const IMAGES_DIR = resolve(GALLERY_DIR, 'images');
 const META_DIR = resolve(GALLERY_DIR, '.meta');
 const FLOWS_META_PATH = resolve(GALLERY_DIR, '.flows.json');
+const EXPECTED_SCENARIOS_PATH = resolve(GALLERY_DIR, '.expected-scenarios.json');
 
 const visualMode = (process.env.VISUAL_MODE || 'gallery') as
   | 'gallery'
@@ -46,6 +47,34 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         title: s.title,
         componentFile: s.componentFile,
       })),
+    );
+  } else if (visualMode === 'gallery' || visualMode === 'diff') {
+    mkdirSync(GALLERY_DIR, { recursive: true });
+    writeFileSync(FLOWS_META_PATH, JSON.stringify(VISUAL_FLOWS, null, 2), 'utf8');
+    writeFileSync(
+      EXPECTED_SCENARIOS_PATH,
+      JSON.stringify(
+        activeScenarios.map((s, order) => ({
+          id: s.id,
+          order,
+          flow: s.flow,
+          flowTitle: s.flowTitle,
+          title: s.title,
+          shortLabel: s.shortLabel || s.title,
+          summary: s.summary || '',
+          nodeKind: s.nodeKind || 'screen',
+          next: s.next || [],
+          phase: s.phase,
+          smoke: Boolean(s.smoke),
+          componentFile: s.componentFile,
+          routeHint: s.routeHint,
+          captureMode: s.captureMode,
+          tallModal: Boolean(s.tallModal),
+        })),
+        null,
+        2,
+      ),
+      'utf8',
     );
   }
 
