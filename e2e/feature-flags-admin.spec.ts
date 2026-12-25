@@ -47,6 +47,7 @@ async function assertWcagAA(page: Page, label: string) {
 test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (Spec v2.3)', () => {
   test('exercises 3-tab Admin Console (Flags save + Links generator) and fresh-context &flag_guest=on paste surviving reload (344px WCAG AA)', async ({
     page,
+    browserName,
   }) => {
     await page.setViewportSize({ width: 344, height: 882 });
 
@@ -127,6 +128,16 @@ test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (S
     );
     await assertNoOverflowAndTouchTargets(page, 'Admin Share Links Multi-Flag Site Tab (344x882 Light)');
     await assertWcagAA(page, 'Admin Share Links Multi-Flag Site Tab (344x882 Light)');
+
+    // Verify selected SegmentedControl opts out of Chromium/Firefox Canvas backplate under forced-colors (P1-B)
+    if (browserName === 'chromium' || browserName === 'firefox') {
+      await page.emulateMedia({ forcedColors: 'active' });
+      const forcedAdjust = await page
+        .getByTestId('admin-links-flag-guestMode-on')
+        .evaluate((el) => getComputedStyle(el).forcedColorAdjust);
+      expect(forcedAdjust).toBe('none');
+      await page.emulateMedia({ forcedColors: 'none' });
+    }
 
     await page.getByTestId('admin-links-kind-invite').click();
     await page.getByTestId('admin-links-invite-input').fill(inviteUrl);
