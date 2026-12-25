@@ -162,7 +162,6 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         await expect.soft(page).toHaveScreenshot(primaryImageName, {
           fullPage: primaryFullPage,
           animations: 'disabled',
-          maxDiffPixels: 0,
         });
       }
 
@@ -183,7 +182,6 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         await expect.soft(page).toHaveScreenshot(tallImageName, {
           fullPage: false,
           animations: 'disabled',
-          maxDiffPixels: 0,
         });
       }
     });

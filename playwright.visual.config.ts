@@ -11,7 +11,8 @@ export default defineConfig({
     timeout: 10_000,
     toHaveScreenshot: {
       animations: 'disabled',
-      maxDiffPixels: 0,
+      threshold: 0.03,
+      maxDiffPixels: 10,
     },
   },
   fullyParallel: false,

@@ -29,6 +29,7 @@ const COVERAGE_VISUAL_DIR = resolve(ROOT_DIR, 'coverage-visual');
 
 const VISUAL_BUILD_ENV = {
   VITE_BASE_PATH: BASE_PATH,
+  VITE_DEFAULT_LOCALE: 'sk',
   VITE_ENABLE_E2E_BRIDGE: 'true',
   VITE_USE_FIREBASE_EMULATOR: '',
   VITE_FIREBASE_API_KEY: '',
@@ -157,8 +158,12 @@ function closeServer(server) {
 }
 
 function runPlaywright(visualMode, scenarios, updateSnapshots = false) {
-  const args = ['playwright', 'test', '--config=playwright.visual.config.ts'];
-  if (updateSnapshots) args.push('--update-snapshots');
+  const args = [
+    'playwright',
+    'test',
+    '--config=playwright.visual.config.ts',
+    updateSnapshots ? '--update-snapshots=all' : '--update-snapshots=none',
+  ];
   const env = {
     ...process.env,
     VISUAL_BASE_URL: SERVER_URL,
