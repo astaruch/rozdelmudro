@@ -589,6 +589,12 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
     );
     expect(flagsTabSource).toContain('FEATURE_FLAG_NAMES');
     expect(flagsTabSource).toContain('ADMIN_FLAG_PRESENTATION');
+    for (const [key, def] of Object.entries(FEATURE_FLAG_REGISTRY)) {
+      expect(flagsTabSource, `AdminFeatureFlagsTab must not hardcode ${key}`).not.toContain(key);
+      expect(flagsTabSource, `AdminFeatureFlagsTab must not hardcode ${def.urlKey}`).not.toContain(
+        def.urlKey,
+      );
+    }
   });
 
   it('verifies AGENTS.md, CLAUDE.md, CONTRIBUTING.md, and .agents/skills frontmatter & size budgets', () => {

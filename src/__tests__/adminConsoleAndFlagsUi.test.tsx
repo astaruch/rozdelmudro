@@ -155,7 +155,13 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
         'Live: Account-only',
       );
       expect(screen.getByTestId('admin-flags-status-meta')).toHaveTextContent('version 1');
+      expect(document.activeElement).toBe(screen.getByTestId('admin-flag-guest-mode-switch'));
     });
+
+    // Flags Reset button restores focus to the first flag switch instead of dropping to <body> (B1)
+    fireEvent.click(screen.getByTestId('admin-flag-christmas-snow-switch'));
+    fireEvent.click(screen.getByTestId('admin-flags-reset-btn'));
+    expect(document.activeElement).toBe(screen.getByTestId('admin-flag-guest-mode-switch'));
 
     // Toggle allowUrlOverrides OFF -> trigger CAS conflict -> InlineConfirm closes & focuses Reload latest
     fireEvent.click(screen.getByTestId('admin-flag-allow-url-switch'));

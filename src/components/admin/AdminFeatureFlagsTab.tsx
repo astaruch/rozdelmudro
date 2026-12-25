@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   DEFAULT_REMOTE_FEATURE_FLAGS_CONFIG,
   FEATURE_FLAG_NAMES,
@@ -62,6 +62,16 @@ export function AdminFeatureFlagsTab({
   const loadAction = useAsyncAction();
   const saveAction = useAsyncAction();
   const reloadConflictBtnRef = useRef<HTMLButtonElement | null>(null);
+  const firstSwitchBtnRef = useRef<HTMLButtonElement | null>(null);
+  const firstFlagSwitchId = `${useId()}-first-flag-switch`;
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      firstSwitchBtnRef.current = document.getElementById(
+        firstFlagSwitchId,
+      ) as HTMLButtonElement | null;
+    }
+  }, [firstFlagSwitchId]);
 
   const initialSeed: RemoteFeatureFlagsConfig = remoteConfig ?? {
     ...DEFAULT_REMOTE_FEATURE_FLAGS_CONFIG,
@@ -174,6 +184,7 @@ export function AdminFeatureFlagsTab({
     setConfirmOpen(false);
     setSaveError(null);
     setCasConflict(false);
+    firstSwitchBtnRef.current?.focus();
   }
 
   async function handleConfirmSave(): Promise<void> {
@@ -360,12 +371,13 @@ export function AdminFeatureFlagsTab({
       )}
 
       <div className="space-y-3">
-        {FEATURE_FLAG_NAMES.map((name) => {
+        {FEATURE_FLAG_NAMES.map((name, idx) => {
           const pres = ADMIN_FLAG_PRESENTATION[name];
           const checked = draftFlags[name];
           return (
             <SwitchRow
               key={name}
+              id={idx === 0 ? firstFlagSwitchId : undefined}
               testId={pres.switchTestId}
               checked={checked}
               disabled={switchesDisabled}
@@ -494,7 +506,7 @@ export function AdminFeatureFlagsTab({
           disabled={!isDirty || loadAction.isBusy || !isOnline || !hasSeededRemote}
           onConfirm={handleConfirmSave}
           errorMessage={saveError}
-          focusAfterConfirmRef={casConflict ? reloadConflictBtnRef : undefined}
+          focusAfterConfirmRef={casConflict ? reloadConflictBtnRef : firstSwitchBtnRef}
           openClassName="w-full"
           extraTriggerSlot={
             isDirty ? (
