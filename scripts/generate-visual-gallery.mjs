@@ -96,7 +96,6 @@ export function classifyScenarioDiffStatus({
   baseFailed = false,
   isNew = false,
   hasBaseline = false,
-  hasDiffAttachment: _hasDiffAttachment = false,
   identicalBundle = false,
 }) {
   if (mode === 'gallery') {
@@ -129,8 +128,9 @@ export function classifyScenarioDiffStatus({
   let hasMissing = false;
   let hasMismatch = false;
   for (const e of rawErrors) {
-    const isMissing = MISSING_SNAPSHOT_RE.test(e);
-    const isMismatch = SCREENSHOT_MISMATCH_RE.test(e);
+    const headline = e.split(/\n\s*Call log:/)[0];
+    const isMissing = MISSING_SNAPSHOT_RE.test(headline);
+    const isMismatch = SCREENSHOT_MISMATCH_RE.test(headline);
     if (isMissing) hasMissing = true;
     else if (isMismatch) hasMismatch = true;
     else return 'failed';
@@ -1758,7 +1758,7 @@ function buildHtml(manifest) {
       checkPills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
     }
     if (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1) {
-      checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + s.metrics.overflowPx + 'px' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + Math.max(s.metrics.overflowPx, s.metrics.maxRightOverflowPx) + 'px' }));
     }
     if (s.metrics.axeViolations > 0) {
       checkPills.push(el('span', { className: 'pill bad', text: '✕ a11y: ' + s.metrics.axeViolations }));
@@ -2610,7 +2610,6 @@ function main() {
         baseFailed: baseFailedIds.has(cleanMeta.id) || baseCrashed,
         isNew,
         hasBaseline,
-        hasDiffAttachment: Boolean(diffImagePath || tallDiffImagePath),
         identicalBundle: Boolean(opts.identicalBundle),
       });
       const diffPixels = diffStatus === 'changed' ? pw?.diffPixels || 0 : 0;

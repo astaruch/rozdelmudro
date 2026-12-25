@@ -122,6 +122,7 @@ function readBuildId(distDir) {
 
 let activeChild = null;
 let activeChildExitPromise = null;
+let lastChildPgid = null;
 let shuttingDown = false;
 
 function runChildProcess(cmd, args, opts = {}) {
@@ -136,6 +137,9 @@ function runChildProcess(cmd, args, opts = {}) {
       detached: true,
     });
     activeChild = child;
+    if (child.pid) {
+      lastChildPgid = child.pid;
+    }
     const exitPromise = new Promise((resExit) => {
       let settled = false;
       const done = (code) => {
@@ -196,10 +200,39 @@ async function waitForProcessGroupExit(pid, exitPromise, timeoutMs) {
   return leaderExited && !isProcessGroupAlive(pid);
 }
 
+async function waitForProcessGroupDead(pid, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isProcessGroupAlive(pid)) return true;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return !isProcessGroupAlive(pid);
+}
+
 async function terminateActiveChild(timeoutMs = 5_000) {
   const child = activeChild;
   const exitPromise = activeChildExitPromise;
-  if (!child || !exitPromise) return;
+  if (!child || !exitPromise) {
+    if (lastChildPgid && isProcessGroupAlive(lastChildPgid)) {
+      const pgid = lastChildPgid;
+      try {
+        process.kill(-pgid, 'SIGTERM');
+      } catch {
+        // Group already exited
+      }
+      const exited = await waitForProcessGroupDead(pgid, timeoutMs);
+      if (!exited) {
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {
+          // Group already exited
+        }
+        await waitForProcessGroupDead(pgid, 1_000);
+      }
+    }
+    lastChildPgid = null;
+    return;
+  }
   const pid = child.pid;
   signalProcessGroup(child, 'SIGTERM');
   const exited = pid
@@ -212,6 +245,9 @@ async function terminateActiveChild(timeoutMs = 5_000) {
     } else {
       await Promise.race([exitPromise, new Promise((res) => setTimeout(res, 1_000))]);
     }
+  }
+  if (!pid || !isProcessGroupAlive(pid)) {
+    lastChildPgid = null;
   }
 }
 
@@ -289,8 +325,8 @@ function readLockRecord(lockPath) {
       return parsed;
     }
     return null;
-  } catch {
-    return null;
+  } catch (err) {
+    return err?.code === 'ENOENT' ? undefined : null;
   }
 }
 
@@ -340,7 +376,7 @@ export function acquireRunLock(rootDir, lockDir = tmpdir()) {
       } catch (err) {
         if (!err || err.code !== 'EEXIST') throw err;
         const existing = assertStale(err);
-        if (!existing && !existsSync(lockPath)) {
+        if (existing === undefined) {
           // Lock was released between linkSync and readLockRecord; retry atomic link.
           continue;
         }
@@ -348,16 +384,22 @@ export function acquireRunLock(rootDir, lockDir = tmpdir()) {
           linkSync(tmpPath, guardPath);
         } catch (guardErr) {
           if (guardErr && guardErr.code === 'EEXIST') {
+            const guard = readLockRecord(guardPath);
+            const hint =
+              guard && !isProcessAlive(guard.pid)
+                ? ` Its owner (PID ${guard.pid}) is no longer running; delete the guard file and retry.`
+                : '';
             throw new Error(
-              `Another visual run is recovering the stale lock for ${rootDir}. Guard file: ${guardPath}`,
+              `Another visual run is recovering the stale lock for ${rootDir}. Guard file: ${guardPath}.${hint}`,
               { cause: guardErr },
             );
           }
           throw guardErr;
         }
         try {
-          assertStale(err);
-          rmSync(lockPath, { force: true });
+          if (assertStale(err) !== undefined) {
+            rmSync(lockPath, { force: true });
+          }
           try {
             linkSync(tmpPath, lockPath);
             acquired = true;

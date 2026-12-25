@@ -71,7 +71,6 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
         hasMeta: true,
         pwResult: { status: 'failed', errorSummary: '240 pixels (ratio 0.01) are different.' },
         hasBaseline: true,
-        hasDiffAttachment: true,
       }),
     ).toBe('changed');
 
@@ -117,7 +116,6 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
           ],
         },
         hasBaseline: true,
-        hasDiffAttachment: true,
       }),
     ).toBe('failed');
 
@@ -406,6 +404,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       'expect(page).toHaveScreenshot(expected) failed\nTarget page, context or browser has been closed',
       'expect(page).toHaveScreenshot(expected) failed\nTarget crashed',
       'expect(page).toHaveScreenshot(expected) failed\nInvalid PNG',
+      'Error: Expect "soft toHaveScreenshot(crash.png)": Expect failed\nCall log:\n  - 324636 pixels (ratio 0.97 of all image pixels) are different.\n  - waiting 100ms before taking screenshot',
     ];
     for (const msg of cases) {
       expect(
@@ -424,7 +423,6 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
         hasMeta: true,
         pwResult: undefined,
         hasBaseline: true,
-        hasDiffAttachment: true,
       }),
     ).toBe('failed');
   });
@@ -441,7 +439,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       release1();
 
       // Dead PID stale lock can be recovered cleanly and released by token.
-      const canonical = resolve(fakeRoot);
+      const canonical = realpathSync(fakeRoot);
       const key = createHash('sha256').update(canonical).digest('hex').slice(0, 12);
       const lockPath = join(lockDir, `rm-visual-lock-${key}.pid`);
       const guardPath = `${lockPath}.takeover`;
@@ -456,19 +454,20 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       release2();
       expect(existsSync(lockPath)).toBe(false);
 
-      // Concurrent takeover guard rejects a second recoverer.
+      // Concurrent takeover guard rejects a second recoverer and hints when owner PID is dead.
       writeFileSync(
         lockPath,
         `${JSON.stringify({ pid: 999_999_999, token: 'dead2', createdAt: 0 })}\n`,
         'utf8',
       );
-      writeFileSync(guardPath, 'busy\n', 'utf8');
-      expect(() => acquireRunLock(fakeRoot, lockDir)).toThrow(/recovering the stale lock/);
+      writeFileSync(
+        guardPath,
+        `${JSON.stringify({ pid: 999_999_998, token: 'dead-guard', createdAt: 0 })}\n`,
+        'utf8',
+      );
+      expect(() => acquireRunLock(fakeRoot, lockDir)).toThrow(/no longer running/);
       rmSync(guardPath, { force: true });
       rmSync(lockPath, { force: true });
-
-      // Ensure realpathSync is referenced cleanly for symlinked roots if present.
-      expect(typeof realpathSync(tmp)).toBe('string');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

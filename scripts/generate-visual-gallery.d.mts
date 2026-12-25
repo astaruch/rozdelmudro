@@ -18,7 +18,6 @@ export interface ClassifyDiffStatusInput {
   baseFailed?: boolean;
   isNew?: boolean;
   hasBaseline?: boolean;
-  hasDiffAttachment?: boolean;
   identicalBundle?: boolean;
 }
 
