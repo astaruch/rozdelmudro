@@ -68,7 +68,7 @@ jobs:
             }
             try {
               const s = JSON.parse(fs.readFileSync(p, "utf8")).summary || {};
-              console.log((s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true || s.baseFailed > 0) ? "true" : "false");
+              console.log((s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false");
             } catch {
               console.log("true");
             }
@@ -79,7 +79,7 @@ jobs:
           fi
 
       - name: Write visual review summary
-        if: always()
+        if: '!cancelled()'
         env:
           DIFF_EXIT: ${{ steps.visual_diff.outputs.exit_code }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -101,6 +101,7 @@ jobs:
             let m;
             try {
               m = JSON.parse(fs.readFileSync("visual-gallery/manifest.json", "utf8"));
+              if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("invalid");
             } catch {
               lines.push(`Manifest unreadable (exit code: \`${exitLabel}\`).`);
               if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
@@ -133,14 +134,14 @@ jobs:
               if (ids.length > 0) lines.push(`- **${label}:** \`${ids.join("`, `")}\``);
             };
             listMetric((sc) => (sc.metrics?.axeViolations || 0) > 0, "Axe findings");
-            listMetric((sc) => (sc.metrics?.overflowPx || 0) > 0, "Horizontal overflow");
+            listMetric((sc) => (sc.metrics?.overflowPx || 0) > 0 || (sc.metrics?.maxRightOverflowPx || 0) > 1, "Horizontal overflow");
             listMetric((sc) => (sc.metrics?.consoleErrors?.length || 0) > 0, "Console errors");
             lines.push("", "_Scope note: covers iPhone 15 Light mode only; does not replace 344px–4K, Dark mode, or README screenshots._");
             if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
           '
 
       - name: Upload visual review gallery artifact
-        if: always() && steps.visual_diff.outputs.exit_code != '' && (steps.visual_diff.outputs.exit_code != '0' || steps.visual_diff.outputs.has_findings == 'true')
+        if: "!cancelled() && steps.visual_diff.outputs.exit_code != '' && (steps.visual_diff.outputs.exit_code != '0' || steps.visual_diff.outputs.has_findings == 'true')"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: visual-review-gallery
@@ -154,5 +155,5 @@ jobs:
       - name: Fail on visual quality findings
         if: steps.visual_diff.outputs.has_findings == 'true'
         run: |
-          echo "::error::Visual review reported quality findings (axe, overflow, console errors, base failure/crash, or unreadable manifest). Inspect the uploaded visual-review-gallery artifact."
+          echo "::error::Visual review reported quality findings (axe, overflow, console errors, base crash, or unreadable manifest). Inspect the uploaded visual-review-gallery artifact."
           exit 1

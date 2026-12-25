@@ -673,6 +673,26 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(yml.slice(failIdx)).toContain("if: steps.visual_diff.outputs.has_findings == 'true'");
     expect(yml.slice(failIdx)).toMatch(/^\s*exit 1\s*$/m);
 
+    // 6b. Hardened structural invariants (strips inline comments and parses blank lines).
+    const code = yml.replace(/\s+#.*$/gm, '');
+    const topLevel = (key: string): string =>
+      code.match(new RegExp(`^${key}:\\n((?:[ \\t]+.*\\n|[ \\t]*\\n)*)`, 'm'))?.[1] ?? '';
+    const childKeys = (block: string): string[] =>
+      Array.from(block.matchAll(/^ {2}(?! )(.+?)\s*:/gm)).map((m) => m[1] ?? '');
+    expect(childKeys(topLevel('on'))).toEqual(['pull_request']);
+    expect(childKeys(topLevel('jobs'))).toEqual(['visual']);
+    expect(topLevel('permissions').trim()).toBe('contents: read');
+    expect(code).not.toMatch(/\bwrite\b|\bsecrets\b|continue-on-error|^\s*ref\s*:/m);
+    expect(code).toMatch(/^\s*persist-credentials: false$/m);
+    expect(code).toMatch(/^\s*fetch-depth: 2$/m);
+    expect(code).toMatch(/^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1$/m);
+    expect(Array.from(code.matchAll(/\$\{\{\s*(.+?)\s*\}\}/g)).map((m) => m[1])).toEqual([
+      'github.event.pull_request.number',
+      'steps.visual_diff.outputs.exit_code',
+      'github.event.pull_request.head.sha',
+    ]);
+    expect(code.match(/\buses["']?\s*:/g)).toHaveLength(3);
+
     // 7. No quoted "uses": bypasses and every uses: pinned to a 40-char commit SHA.
     expect(yml).not.toMatch(/["']uses["']\s*:/);
     const usesMatches = Array.from(yml.matchAll(/^\s*(?:-\s*)?uses:\s*([^\s#]+)/gm)).map(

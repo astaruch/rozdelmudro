@@ -41,7 +41,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 | `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**` | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) |
 | `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json` *(excluding version-only bumps)*, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
 | `src/App.tsx`, `src/sync/hashRouter.ts`, `src/sync/SyncContext.tsx` | **Client State & Routing audit:** cold deep links (`#/account`, `#/t/...`), Back/Forward history symmetry, async refresh/hydration race conditions, `?k=` secret stripping, offline/Demo Trip isolation |
-| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
+| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/build-visual-coverage.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
 
 3. **Classify blast-radius tier** *(by risk, never file count)*:
    - **T0 (Trivial):** Isolated formatting, comment, or typo tweak → deterministic gate only, skip cold review.
@@ -56,7 +56,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 Run sequentially so 16 GiB laptops stay comfortable and Docker containers never fight over ports. **Keep Phase 2 strictly read-only on tracked repo files** — complete two pre-gate commits during implementation *before* invoking `/pre-merge-gate`: (a) if screenshot-captured UI/styles changed visually, run `npm run screenshots`, visually inspect `docs/screenshots/*.webp` for clipping/contrast/copy parity, and commit them (or use `Screenshots-Impact: none (<reason>)`); (b) if shipped client inputs changed, run `npm run version:bump` and commit `chore(release): bump client version to X.Y.Z` (`check:docs` and `check:version` enforce both). **Option A (unconditional full security suite):** Step 4 (`npm run security:all`) always runs in full regardless of touched paths. **Do not** run `npm run emulator:up` + `npm run test:emulator` separately when running `npm run security:all` — `security:rules` inside `security:all` already builds, boots, tests, and tears down the Dockerized Firebase Emulator cleanly (use `.agents/skills/firebase-emulator-testing/SKILL.md` for interactive debugging or live previews). **Before step 4 (`npm run security:all`), run the `firebase-emulator-testing` Section 2 pre-flight check:** if a live preview or another chat's emulator is running, ask the user before continuing since `security:all` wipes and tears down `rozdelmudro-firebase-emulator`.
 
 ```bash
-# 1. PII/secret hygiene (always required even if security:all is scoped),
+# 1. PII/secret hygiene (always required),
 #    docs/rules mirror sync & read-only version bump guard (optional: `npm run version:bump -- --dry-run`)
 npm run check:pii
 npm run check:docs
@@ -85,12 +85,14 @@ VITE_BASE_PATH=/rozdelmudro/ npm run build
 VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 
 # 6. Conditional Visual Regression Diff (iPhone 15 Light · 91 scenarios; ~2 min with up to 3 workers)
-#    Run ONLY when the branch diff matches any `paths:` entry in `.github/workflows/visual-review.yml` (single source of truth).
-#    Reuse an existing `visual-gallery/manifest.json` iff:
-#      mode === "diff" && filtered === false && clean HEAD (no `-dirty`) && working tree clean
-#      && baseRef matches `git merge-base HEAD origin/main`.
-#    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console/base findings — inspect manifest.json),
-#    2 = N changed / new-no-baseline (reviewable), 1 = hard failure / crash.
+#    Run ONLY when the branch diff matches the `paths:` filter in `.github/workflows/visual-review.yml` (honoring `!` exclusions; single source of truth).
+#    Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
+#      mode === "diff" && filtered === false && working tree clean
+#      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)
+#      && the 7-char SHA in parentheses in baseRef (e.g., "origin/main (a862583)")
+#         matches `git merge-base --short=7 HEAD origin/main` (with `origin/main` or `main` ref, never `HEAD^1`).
+#    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
+#    2 = N changed / new-no-baseline / partial base-failed (reviewable), 1 = hard failure / base crash / total base failure.
 npm run visual:diff
 ```
 
@@ -124,7 +126,7 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 
 Present **one concise Pre-Merge Scorecard** covering:
 
-1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Diff reported as `N changed / M new - reviewed` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, `baseFailed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`).
+1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD capture inspected manually)` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`).
 2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
 4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.
