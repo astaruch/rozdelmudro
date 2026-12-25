@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyScenarioDiffStatus,
@@ -205,5 +205,16 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('pins strict threshold, maxDiffPixels, and updateSnapshots in playwright.visual.config.ts with zero per-call overrides', () => {
+    const config = readFileSync(resolve(process.cwd(), 'playwright.visual.config.ts'), 'utf8');
+    const spec = readFileSync(resolve(process.cwd(), 'e2e-visual/visual.spec.ts'), 'utf8');
+
+    expect(config).toMatch(/updateSnapshots:\s*'none'/);
+    expect(config).toMatch(/threshold:\s*0\.01\b/);
+    expect(config).toMatch(/maxDiffPixels:\s*0\b/);
+    expect(spec).not.toMatch(/\bmaxDiffPixels\s*:/);
+    expect(spec).not.toMatch(/\bthreshold\s*:/);
   });
 });

@@ -1730,7 +1730,7 @@ function buildHtml(manifest) {
       checkPills.push(el('span', { className: 'pill warn', text: '! touch<44: ' + s.metrics.undersizedTouchTargets }));
     }
     if (checkPills.length === 0) {
-      const okLabel = s.diffStatus === 'same' ? '✓ 0 px diff · checks passed' : '✓ Checks passed';
+      const okLabel = s.diffStatus === 'same' ? '✓ Visual match · checks passed' : '✓ Checks passed';
       pills.push(el('span', { className: 'pill good', text: okLabel }));
     } else {
       pills.push(...checkPills);

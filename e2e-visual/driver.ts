@@ -367,9 +367,10 @@ export async function normalizeBuildIdForVisual(page: Page): Promise<void> {
 export async function normalizeAppVersionRowForVisual(page: Page): Promise<void> {
   await page.evaluate(() => {
     const code = document.querySelector('[data-testid="app-version-row"] code');
-    if (code) {
-      code.textContent = '0.0.0 (visual-fixed)';
+    if (!code) {
+      throw new Error('Missing [data-testid="app-version-row"] code element in A07.');
     }
+    code.textContent = '0.0.0 (visual-fixed)';
   });
 }
 

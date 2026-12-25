@@ -4,8 +4,8 @@
  *
  * Orchestrates deterministic, zero-Firebase-leak, zero-Git-bloat visual captures:
  *   --mode=gallery    Build HEAD -> capture gallery -> generate manifest.json + index.html
- *   --mode=self-test  Build HEAD -> baseline vs same HEAD -> assert 0 differing pixels
- *   --mode=diff       Build merge-base (in temp worktree) + HEAD -> diff -> generate gallery
+ *   --mode=self-test  Build HEAD -> baseline vs same HEAD -> assert visual match
+ *   --mode=diff       Build merge-base (in temp git archive) + HEAD -> diff -> generate gallery
  *   --mode=coverage   Build unminified+sourcemap HEAD -> Fiber visible-DOM + V8 JS coverage
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -457,7 +457,7 @@ async function main() {
       if (baseCode !== 0) {
         console.warn(`[visual] WARNING: self-test baseline exited ${baseCode} (${baseFailedIds.length} failed); continuing HEAD diff capture to surface failures.`);
       }
-      console.log('[visual] Step 2/2: Comparing HEAD against itself (expect 0 differing pixels)...');
+      console.log('[visual] Step 2/2: Comparing HEAD against itself (expect visual match)...');
       const diffCode = await runPlaywright('diff', opts.scenarios, false);
       exitCode = baseCode !== 0 ? 1 : diffCode;
     } else if (opts.mode === 'diff') {
