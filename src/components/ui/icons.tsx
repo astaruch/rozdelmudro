@@ -190,3 +190,12 @@ export function SnowflakeIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconP
     </svg>
   );
 }
+
+export function ClockIcon({ className = 'h-4 w-4 shrink-0', ...rest }: IconProps) {
+  return (
+    <svg {...BASE_PROPS} className={className} {...rest}>
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="12 7 12 12 15.5 14" />
+    </svg>
+  );
+}

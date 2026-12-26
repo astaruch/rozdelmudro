@@ -13,6 +13,7 @@ import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepo
 import { JOIN_TRIP_TIMEOUT_MS, SyncProvider } from '../sync/SyncContext';
 import { SyncEngineError, type PreviewInviteMember, type TripRepository } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 
 function makeFirebaseMockRepo(
   overrides: Partial<TripRepository> = {},
@@ -49,12 +50,7 @@ function renderInviteOnly(
         <SyncProvider repository={repo}>
           <FeatureFlagsProvider
             repository={repo}
-            initialRemoteConfig={{
-              revision: 1,
-              updatedAtIso: null,
-              allowUrlOverrides: true,
-              flags: { guestMode: true, christmasSnow: false },
-            }}
+            initialRemoteConfig={makeRemoteFeatureFlagsConfig()}
           >
             <InviteJoinView isUpdatingApp={props.isUpdatingApp} onJoined={onJoined} />
           </FeatureFlagsProvider>

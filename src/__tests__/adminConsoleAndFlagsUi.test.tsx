@@ -2,12 +2,15 @@ import 'fake-indexeddb/auto';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { ADMIN_FLAG_PRESENTATION } from '../components/admin/adminFlagPresentation';
+import { FEATURE_FLAG_NAMES, FEATURE_FLAG_REGISTRY } from '../flags';
 import { I18nProvider } from '../i18n/I18nContext';
 import { wipeAllLocalData } from '../storage';
 import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
 import { SyncProvider } from '../sync/SyncContext';
 import { SyncEngineError, type TripRepository } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 
 function renderApp(repo: TripRepository, locale: 'sk' | 'cs' | 'en' = 'en') {
   return render(
@@ -114,25 +117,32 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     fireEvent.click(screen.getByTestId('admin-tab-links'));
     expect(screen.getByTestId('admin-tab-flags-dirty-cue')).toHaveTextContent('!');
 
-    // Links tab: site variant URL & trip invite variant URL with tracking noise stripped
-    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent('#/?flag_guest=on');
-    fireEvent.click(screen.getByTestId('admin-links-variant-off'));
+    // Links tab: starts all-Global (#/), toggles multi-flag overrides, and strips tracking noise on invite links
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(/#\/$/);
+    fireEvent.click(screen.getByTestId('admin-links-flag-guestMode-off'));
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent('#/?flag_guest=off');
+    fireEvent.click(screen.getByTestId('admin-links-flag-christmasSnow-on'));
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      '#/?flag_guest=off&flag_snow=on',
+    );
 
     fireEvent.click(screen.getByTestId('admin-links-kind-invite'));
-    fireEvent.change(screen.getByTestId('admin-links-invite-input'), {
-      target: { value: 'not-a-link' },
-    });
+    const inviteInput = screen.getByTestId('admin-links-invite-input');
+    // Typing partial invalid text does NOT immediately flash a red alert until blur/paste
+    fireEvent.change(inviteInput, { target: { value: 'not-a-link' } });
+    expect(screen.queryByTestId('admin-links-invalid-error')).not.toBeInTheDocument();
+    fireEvent.blur(inviteInput);
     expect(screen.getByTestId('admin-links-invalid-error')).toBeInTheDocument();
+    expect(inviteInput).toHaveAttribute('aria-invalid', 'true');
 
-    fireEvent.change(screen.getByTestId('admin-links-invite-input'), {
+    fireEvent.change(inviteInput, {
       target: {
         value: 'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=ab9x7Q2m&fbclid=xyz',
       },
     });
     expect(screen.queryByTestId('admin-links-invalid-error')).not.toBeInTheDocument();
     expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
-      '#/t/tatry-2026?k=ab9x7Q2m&flag_guest=off',
+      '#/t/tatry-2026?k=ab9x7Q2m&flag_guest=off&flag_snow=on',
     );
 
     // Back to Flags tab -> Save global change succeeds (rev 0 -> 1)
@@ -145,7 +155,13 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
         'Live: Account-only',
       );
       expect(screen.getByTestId('admin-flags-status-meta')).toHaveTextContent('version 1');
+      expect(document.activeElement).toBe(screen.getByTestId('admin-flag-guest-mode-switch'));
     });
+
+    // Flags Reset button restores focus to the first flag switch instead of dropping to <body> (B1)
+    fireEvent.click(screen.getByTestId('admin-flag-christmas-snow-switch'));
+    fireEvent.click(screen.getByTestId('admin-flags-reset-btn'));
+    expect(document.activeElement).toBe(screen.getByTestId('admin-flag-guest-mode-switch'));
 
     // Toggle allowUrlOverrides OFF -> trigger CAS conflict -> InlineConfirm closes & focuses Reload latest
     fireEvent.click(screen.getByTestId('admin-flag-allow-url-switch'));
@@ -160,13 +176,14 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       expect(document.activeElement).toBe(reloadConflictBtn);
     });
 
-    // Reload latest resolves conflict & resets draft cleanly
+    // Reload latest resolves conflict, resets draft cleanly, and restores focus to first flag switch (I2)
     fireEvent.click(reloadConflictBtn);
     await waitFor(() => {
       expect(screen.queryByTestId('admin-flags-cas-conflict-callout')).not.toBeInTheDocument();
       expect(screen.getByTestId('admin-feature-flags-panel')).not.toHaveAttribute(
         'data-rm-unsaved-draft',
       );
+      expect(document.activeElement).toBe(screen.getByTestId('admin-flag-guest-mode-switch'));
     });
   });
 
@@ -294,12 +311,11 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       returnConfig
         ? {
             fromCache: false,
-            config: {
+            config: makeRemoteFeatureFlagsConfig({
               revision: 2,
               updatedAtIso: '2026-12-20T12:00:00.000Z',
-              allowUrlOverrides: true,
-              flags: { guestMode: false, christmasSnow: false },
-            },
+              flags: { guestMode: false },
+            }),
           }
         : null,
     );
@@ -413,12 +429,11 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
       if (callCount === 1) return null;
       return {
         fromCache: false,
-        config: {
+        config: makeRemoteFeatureFlagsConfig({
           revision: 3,
           updatedAtIso: '2026-12-20T12:00:00.000Z',
-          allowUrlOverrides: true,
-          flags: { guestMode: false, christmasSnow: false },
-        },
+          flags: { guestMode: false },
+        }),
       };
     });
     const repo = { ...baseRepo, getFeatureFlags: getFlagsSpy };
@@ -506,5 +521,235 @@ describe('Slice D — Top-Bar Admin Console, Feature Flags UI, Share Links & Sco
     await waitFor(() => {
       expect(screen.queryByTestId('admin-console-live-snow-badge')).not.toBeInTheDocument();
     });
+  });
+
+  it('renders every registered flag in Flags and overridable flags in Links, handles smart paste, preserves /financesplit/ & /e/<expenseId>, manages focus, and handles null remoteConfig cleanly', async () => {
+    const repo = createLocalRepository({
+      uidOverride: 'uid_links_registry_admin',
+      enforceApprovalGate: true,
+      platformAdminUids: ['uid_links_registry_admin'],
+    });
+    await repo.linkEmailAccount('admin@example.com', 'admin-strong-pass-14');
+
+    // First verify null remoteConfig shows "Live: Not loaded" (never false "Live: Account-only") + Retry callout on Links
+    window.history.replaceState(null, '', '/rozdelmudro/');
+    const getFlagsSpy = vi.spyOn(repo, 'getFeatureFlags').mockResolvedValue(null);
+
+    renderApp(repo, 'en');
+    fireEvent.click(await screen.findByTestId('header-admin-btn'));
+    expect(await screen.findByTestId('admin-console-view')).toBeInTheDocument();
+    expect(screen.getByTestId('admin-console-live-status-badge')).toHaveTextContent(
+      'Live: Not loaded',
+    );
+    getFlagsSpy.mockRestore();
+
+    // Every registered flag MUST render a switch in AdminFeatureFlagsTab
+    for (const name of FEATURE_FLAG_NAMES) {
+      expect(screen.getByTestId(ADMIN_FLAG_PRESENTATION[name].switchTestId)).toBeInTheDocument();
+    }
+
+    // Cross-tab jump from Flags -> Links focuses the Links tab button
+    fireEvent.click(screen.getByTestId('admin-flags-open-links-btn'));
+    expect(screen.getByTestId('admin-share-links-panel')).toBeVisible();
+    expect(document.activeElement).toBe(screen.getByTestId('admin-tab-links'));
+
+    // Every allowUrlOverride flag MUST render its 3-way control in AdminShareLinksTab
+    for (const name of FEATURE_FLAG_NAMES) {
+      const def = FEATURE_FLAG_REGISTRY[name];
+      if (def.allowUrlOverride) {
+        expect(screen.getByTestId(`admin-links-flag-${name}-global`)).toHaveAttribute(
+          'aria-checked',
+          'true',
+        );
+        expect(screen.getByTestId(`admin-links-flag-${name}-on`)).toBeInTheDocument();
+        expect(screen.getByTestId(`admin-links-flag-${name}-off`)).toBeInTheDocument();
+      } else {
+        expect(screen.queryByTestId(`admin-links-flag-${name}-control`)).not.toBeInTheDocument();
+      }
+    }
+
+    // Null-remoteConfig Retry callout stays mounted & busy during fetch, then restores focus to first Global radio on success (D2)
+    expect(screen.getByTestId('admin-links-not-loaded-callout')).toBeInTheDocument();
+    let resolveRetryFlags: (() => void) | null = null;
+    const realGetFlags = repo.getFeatureFlags!.bind(repo);
+    const delayedRetrySpy = vi.spyOn(repo, 'getFeatureFlags').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRetryFlags = () => void realGetFlags().then(resolve);
+        }),
+    );
+    const retryBtn = screen.getByTestId('admin-links-retry-flags-btn');
+    retryBtn.focus();
+    fireEvent.click(retryBtn);
+    expect(screen.getByTestId('admin-links-retry-flags-btn')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(document.activeElement).toBe(screen.getByTestId('admin-links-retry-flags-btn'));
+    await act(async () => {
+      resolveRetryFlags?.();
+    });
+    delayedRetrySpy.mockRestore();
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-links-not-loaded-callout')).not.toBeInTheDocument();
+      expect(screen.getByTestId('admin-console-live-status-badge')).toHaveTextContent(
+        'Live: Guest mode',
+      );
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`admin-links-flag-${FEATURE_FLAG_NAMES[0]}-global`),
+      );
+    });
+
+    // Switch to Invite -> empty state shows helpful prompt once (inside output box only), Copy disabled, testing hint hidden at 0 overrides (D1)
+    fireEvent.click(screen.getByTestId('admin-links-kind-invite'));
+    expect(screen.getAllByText('Paste an invite link first.')).toHaveLength(1);
+    expect(screen.getByTestId('admin-links-copy-btn')).toBeDisabled();
+    expect(screen.queryByTestId('admin-links-testing-hint')).not.toBeInTheDocument();
+
+    // Real onPaste event: multi-line chat paste collapses newlines (I1), auto-seeds flags, preserves /financesplit/ + /e/exp_42, and hides empty hint (D1)
+    const inviteInput = screen.getByTestId('admin-links-invite-input');
+    const flaggedFinanceSplitUrl =
+      'Join us!\nhttps://astaruch.github.io/financesplit/#/t/alpy-2026/e/exp_42?k=secToken99&flag_guest=off&flag_snow=on\nSee you there';
+    fireEvent.paste(inviteInput, {
+      clipboardData: { getData: () => flaggedFinanceSplitUrl },
+    });
+    expect(screen.queryByText('Paste an invite link first.')).not.toBeInTheDocument();
+    // Typing a trailing space after multi-line paste MUST NOT glue "See" onto the invite secret (I1)
+    fireEvent.change(inviteInput, {
+      target: { value: `${(inviteInput as HTMLInputElement).value} ` },
+    });
+    expect(screen.getByTestId('admin-links-flag-guestMode-off')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-on')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-pasted-overrides-notice')).toHaveTextContent(
+      'Taken from the pasted link: flag_guest=off, flag_snow=on',
+    );
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      '/financesplit/#/t/alpy-2026/e/exp_42?k=secToken99&flag_guest=off&flag_snow=on',
+    );
+    expect(screen.getByTestId('admin-links-testing-hint')).toHaveTextContent(
+      'Snow appears only after joining the trip.',
+    );
+
+    // D4: clicking an already-selected radio MUST NOT mark pasted flags as manual before pasting a plain link
+    fireEvent.click(screen.getByTestId('admin-links-flag-guestMode-off'));
+
+    // P2-2 + D4: pasting a PLAIN trip B link after auto-seeded link A MUST clear pasted flags (zero leakage!)
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () => 'https://astaruch.github.io/rozdelmudro/#/t/plain-trip?k=secPlain77',
+      },
+    });
+    expect(screen.getByTestId('admin-links-flag-guestMode-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      /\/rozdelmudro\/#\/t\/plain-trip\?k=secPlain77$/,
+    );
+
+    // Manual selection sets source='manual'; pasting a different flagged link keeps manual choices & offers Replace
+    fireEvent.click(screen.getByTestId('admin-links-flag-guestMode-off'));
+    fireEvent.click(screen.getByTestId('admin-links-flag-christmasSnow-on'));
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () =>
+          'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
+      },
+    });
+    expect(screen.getByTestId('admin-links-flag-guestMode-off')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-on')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-load-pasted-btn')).toBeInTheDocument();
+
+    // Clicking "Replace with link's flags" replaces overrides & restores focus to the overridden radio (P2-3)
+    fireEvent.click(screen.getByTestId('admin-links-load-pasted-btn'));
+    expect(screen.getByTestId('admin-links-flag-guestMode-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-off')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(document.activeElement).toBe(screen.getByTestId('admin-links-flag-christmasSnow-off'));
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      '/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
+    );
+
+    // P2-1 + D3: Reset clears pasteNotice and focuses first Global radio; typing a space does NOT re-load flags, while explicit re-paste reloads them!
+    fireEvent.click(screen.getByTestId('admin-links-reset-overrides-btn'));
+    expect(screen.queryByTestId('admin-links-pasted-overrides-notice')).not.toBeInTheDocument();
+    expect(screen.getByTestId('admin-links-generated-url')).toHaveTextContent(
+      /\/rozdelmudro\/#\/t\/tatry-2026\?k=secToken88$/,
+    );
+    expect(document.activeElement).toBe(
+      screen.getByTestId(`admin-links-flag-${FEATURE_FLAG_NAMES[0]}-global`),
+    );
+
+    fireEvent.change(inviteInput, {
+      target: { value: `${(inviteInput as HTMLInputElement).value} ` },
+    });
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    fireEvent.paste(inviteInput, {
+      clipboardData: {
+        getData: () =>
+          'https://astaruch.github.io/rozdelmudro/#/t/tatry-2026?k=secToken88&flag_snow=off',
+      },
+    });
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-off')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    // Clear removes pasted overrides and focuses the invite input
+    fireEvent.click(screen.getByTestId('admin-links-clear-btn'));
+    expect(screen.getByTestId('admin-links-flag-christmasSnow-global')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(document.activeElement).toBe(inviteInput);
+
+    // D5 + B3: Empty clipboard error surfaces even when an invalid-link error is currently showing
+    fireEvent.change(inviteInput, { target: { value: 'invalid-text' } });
+    fireEvent.blur(inviteInput);
+    expect(screen.getByTestId('admin-links-invalid-error')).toBeInTheDocument();
+
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: vi.fn(async () => '   ') },
+    });
+    try {
+      fireEvent.click(screen.getByTestId('admin-links-paste-btn'));
+      expect(await screen.findByTestId('admin-links-clipboard-error')).toHaveTextContent(
+        'Clipboard is empty.',
+      );
+      expect(screen.queryByTestId('admin-links-invalid-error')).not.toBeInTheDocument();
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 });

@@ -357,15 +357,36 @@ export function resolveFeatureFlags(input: {
 }
 
 /**
- * Builds a shareable site variant URL (`<origin><pathname>#/?flag_guest=on|off`).
+ * Serializes sanitized `allowUrlOverride: true` overrides into a canonical query string
+ * in `FEATURE_FLAG_NAMES` order (`flag_guest=off&flag_snow=on`), or `''` when empty.
+ */
+export function formatFlagOverridesQuery(overrides?: FeatureFlagOverrides): string {
+  if (!overrides) return '';
+  const sanitized = sanitizeFlagOverrides(overrides);
+  const parts: string[] = [];
+  for (const name of FEATURE_FLAG_NAMES) {
+    if (Object.prototype.hasOwnProperty.call(sanitized, name)) {
+      const value = sanitized[name];
+      if (typeof value === 'boolean') {
+        parts.push(`${FEATURE_FLAG_REGISTRY[name].urlKey}=${formatFlagOverrideValue(value)}`);
+      }
+    }
+  }
+  return parts.join('&');
+}
+
+/**
+ * Builds a shareable site variant URL (`<origin><pathname>#/` or
+ * `<origin><pathname>#/?flag_guest=on&flag_snow=on`).
  */
 export function buildSiteVariantUrl(
-  guestOverride: boolean,
+  overrides: FeatureFlagOverrides = {},
   loc: Pick<Location, 'origin' | 'pathname'> | undefined = typeof window !== 'undefined'
     ? window.location
     : undefined,
 ): string {
   const origin = loc?.origin && loc.origin !== 'null' ? loc.origin : 'https://astaruch.github.io';
   const pathname = loc?.pathname || '/';
-  return `${origin}${pathname}#/?${FEATURE_FLAG_REGISTRY.guestMode.urlKey}=${formatFlagOverrideValue(guestOverride)}`;
+  const query = formatFlagOverridesQuery(overrides);
+  return query ? `${origin}${pathname}#/?${query}` : `${origin}${pathname}#/`;
 }

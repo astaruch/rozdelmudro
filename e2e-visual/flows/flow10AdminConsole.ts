@@ -122,7 +122,7 @@ export const FLOW_10_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('admin-tab-links').click();
       await page.getByTestId('admin-links-kind-invite').click();
       await page.getByTestId('admin-links-invite-input').fill(inviteUrl);
-      await page.getByTestId('admin-links-variant-on').click();
+      await page.getByTestId('admin-links-flag-guestMode-on').click();
       await expect(page.getByTestId('admin-links-generated-url')).toBeVisible();
     },
   },

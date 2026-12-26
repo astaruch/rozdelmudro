@@ -14,6 +14,7 @@ import {
   type TripRepository,
 } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 
 function makeOverview(tripId: string, name: string, uid = 'uid_1', isSettled = false): JoinedTripOverview {
   const nowIso = '2026-06-01T10:00:00.000Z';
@@ -175,12 +176,7 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     window.sessionStorage.setItem('rm_guest_home_entered_v1', '1');
     const repo = createFirebaseMockRepo({
       getFeatureFlags: vi.fn(async () => ({
-        config: {
-          revision: 1,
-          updatedAtIso: null,
-          allowUrlOverrides: true,
-          flags: { guestMode: false, christmasSnow: false },
-        },
+        config: makeRemoteFeatureFlagsConfig({ flags: { guestMode: false } }),
         fromCache: false,
       })),
     });

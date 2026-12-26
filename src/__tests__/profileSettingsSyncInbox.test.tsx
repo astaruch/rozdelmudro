@@ -5,6 +5,7 @@ import { App } from '../App';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
 import { PushAndInstallCard } from '../components/account/PushAndInstallCard';
 import { FeatureFlagsProvider, writeSessionFlagOverrides } from '../flags';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 import type { Expense } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import {
@@ -1360,12 +1361,7 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
           <SyncProvider repository={wipedFirebaseRepo}>
             <FeatureFlagsProvider
               repository={wipedFirebaseRepo}
-              initialRemoteConfig={{
-                revision: 1,
-                updatedAtIso: null,
-                allowUrlOverrides: true,
-                flags: { guestMode: true, christmasSnow: false },
-              }}
+              initialRemoteConfig={makeRemoteFeatureFlagsConfig()}
             >
               <SyncProbe />
               <App />

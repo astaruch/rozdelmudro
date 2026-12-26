@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { FeatureFlagsProvider } from '../flags';
+import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 import { AccountSettingsView } from '../components/AccountSettingsView';
 import { isInAppWebview } from '../components/PwaInstallBanner';
 import type { Locale } from '../domain/types';
@@ -1273,12 +1274,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
           <SyncProvider repository={repo}>
             <FeatureFlagsProvider
               repository={repo}
-              initialRemoteConfig={{
-                revision: 1,
-                updatedAtIso: null,
-                allowUrlOverrides: true,
-                flags: { guestMode: true, christmasSnow: false },
-              }}
+              initialRemoteConfig={makeRemoteFeatureFlagsConfig()}
             >
               <App />
             </FeatureFlagsProvider>
@@ -1603,12 +1599,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
     try {
       const repoOff = makeFirebaseMockRepo({
         getFeatureFlags: vi.fn(async () => ({
-          config: {
-            revision: 1,
-            updatedAtIso: null,
-            allowUrlOverrides: true,
-            flags: { guestMode: false, christmasSnow: false },
-          },
+          config: makeRemoteFeatureFlagsConfig({ flags: { guestMode: false } }),
           fromCache: false,
         })),
         getAccountStatus: vi.fn(async () => ({
@@ -1649,12 +1640,7 @@ describe('Branch 2 Slice 2E-2 — Invite Step 1 (S1-B), Step 1b, Tunneled Header
   it('P2-5 Option A: established anonymous guest with joined trips opening a new invite under guestMode = OFF sees Account-only Step 1 (no Guest CTA)', async () => {
     const repo = makeFirebaseMockRepo({
       getFeatureFlags: vi.fn(async () => ({
-        config: {
-          revision: 1,
-          updatedAtIso: null,
-          allowUrlOverrides: true,
-          flags: { guestMode: false, christmasSnow: false },
-        },
+        config: makeRemoteFeatureFlagsConfig({ flags: { guestMode: false } }),
         fromCache: false,
       })),
       getCurrentUid: () => 'uid_existing_guest_p25',

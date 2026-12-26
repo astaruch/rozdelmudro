@@ -39,18 +39,19 @@ export const FEATURE_FLAG_REGISTRY: Readonly<Record<FeatureFlagName, FeatureFlag
     }),
   });
 
-export const FEATURE_FLAG_NAMES: readonly FeatureFlagName[] = Object.freeze([
-  'guestMode',
-  'christmasSnow',
-]);
+export const FEATURE_FLAG_NAMES: readonly FeatureFlagName[] = Object.freeze(
+  Object.keys(FEATURE_FLAG_REGISTRY) as FeatureFlagName[],
+);
 
 export type FeatureFlagValues = Record<FeatureFlagName, boolean>;
 export type FeatureFlagOverrides = Partial<Record<FeatureFlagName, boolean>>;
 
-export const DEFAULT_FEATURE_FLAGS: Readonly<FeatureFlagValues> = Object.freeze({
-  guestMode: FEATURE_FLAG_REGISTRY.guestMode.defaultValue,
-  christmasSnow: FEATURE_FLAG_REGISTRY.christmasSnow.defaultValue,
-});
+export const DEFAULT_FEATURE_FLAGS: Readonly<FeatureFlagValues> = Object.freeze(
+  FEATURE_FLAG_NAMES.reduce((acc, name) => {
+    acc[name] = FEATURE_FLAG_REGISTRY[name].defaultValue;
+    return acc;
+  }, {} as FeatureFlagValues),
+);
 
 export const DEFAULT_ALLOW_URL_OVERRIDES = true;
 

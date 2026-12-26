@@ -14,17 +14,21 @@ export interface SegmentedOption<T extends string> {
   ariaControls?: string;
 }
 
-export interface SegmentedControlProps<T extends string> {
+type SegmentedControlAriaLabel =
+  | { ariaLabel: string; ariaLabelledBy?: string }
+  | { ariaLabel?: string; ariaLabelledBy: string };
+
+export type SegmentedControlProps<T extends string> = SegmentedControlAriaLabel & {
   options: ReadonlyArray<SegmentedOption<T>>;
   value: T;
   onChange: (value: T) => void;
-  ariaLabel: string;
+  ariaDescribedBy?: string;
   role?: 'tablist' | 'radiogroup' | 'group';
   columns?: 2 | 3 | 4 | 'auto';
   size?: SegmentedControlSize;
   className?: string;
   testId?: string;
-}
+};
 
 const GRID_CLASSES = {
   2: 'grid grid-cols-2 gap-1',
@@ -43,6 +47,8 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
   role = 'radiogroup',
   columns = 'auto',
   size = 'md',
@@ -89,7 +95,9 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role={role}
-      aria-label={ariaLabel}
+      aria-label={ariaLabelledBy ? undefined : ariaLabel}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       data-testid={testId}
       className={`rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-tab-strip)] p-1 ${GRID_CLASSES[columns]} ${className}`.trim()}
     >
@@ -123,12 +131,12 @@ export function SegmentedControl<T extends string>({
             {...ariaState}
             className={`inline-flex min-h-[44px] min-w-[44px] flex-1 items-center justify-center gap-1.5 rounded-md border text-center leading-snug enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${SIZE_CLASSES[size]} ${
               isSelected
-                ? 'border-[var(--rm-primary)] bg-[var(--rm-surface)] font-semibold text-[var(--rm-text)] shadow-sm'
+                ? 'border-[var(--rm-primary)] bg-[var(--rm-surface)] font-semibold text-[var(--rm-text)] shadow-sm forced-colors:forced-color-adjust-none forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:focus-visible:outline-[CanvasText]'
                 : 'border-transparent bg-transparent font-medium text-[var(--rm-muted)] enabled:hover:text-[var(--rm-text)]'
             }`}
           >
             {opt.icon}
-            <span className="break-words">{opt.label}</span>
+            <span className="min-w-0 break-words">{opt.label}</span>
             {opt.badge}
           </button>
         );

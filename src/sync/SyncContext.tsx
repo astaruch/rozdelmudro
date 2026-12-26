@@ -18,7 +18,12 @@ import {
 import { buildDemoTripWorkspace, isDemoTripId } from '../domain/demoTrip';
 import { isForbiddenObjectKey, isSoloExpense, MAX_MINOR_AMOUNT } from '../domain/math';
 import { isEffectiveMemberOwner, isMemberProtected } from '../domain/security/accessPolicy';
-import { writeSessionFlagOverrides, type FeatureFlagsSessionGuard } from '../flags';
+import {
+  clearSessionFlagOverrides,
+  readSessionFlagOverrides,
+  writeSessionFlagOverrides,
+  type FeatureFlagsSessionGuard,
+} from '../flags';
 import { ASYNC_BUSY_MIN_VISIBLE_MS, ASYNC_BUSY_SHOW_DELAY_MS } from '../hooks/useDelayedFlag';
 import { useI18n } from '../i18n/I18nContext';
 import { normalizeBaseScope } from '../pwa/appUpdateManager';
@@ -415,6 +420,8 @@ export interface OpenInviteFromLinkOptions {
   allowAnonymousCreationAfterRevocation?: boolean;
   /** Effective guestMode flag; when false, stale guestHomeEnteredRef cannot unlock guest creation */
   guestModeEnabled?: boolean;
+  /** Whether global URL flag overrides are currently allowed (defaults to true) */
+  allowUrlOverrides?: boolean;
 }
 export type TripHydrationStatus = 'ready' | 'loading' | 'failed';
 export type SessionMode = 'guest' | 'signedIn' | 'noSession' | 'localOnly';
@@ -445,8 +452,6 @@ export interface WipeDeviceAndSignOutOptions {
 export interface PendingInviteState {
   tripId: string;
   inviteSecret: string;
-  /** Optional `flag_guest=on|off` override carried across the entire invite lifecycle */
-  guestOverride?: boolean;
   preview: PreviewInviteResult | null;
   loading: boolean;
   error: unknown;
@@ -3643,9 +3648,6 @@ export function SyncProvider({
           kind: 'invite' as const,
           tripId: stashedInvite.tripId,
           inviteSecret: stashedInvite.inviteSecret,
-          ...(typeof stashedInvite.guestOverride === 'boolean'
-            ? { guestOverride: stashedInvite.guestOverride }
-            : {}),
         }
       : parsed;
 
@@ -3665,12 +3667,7 @@ export function SyncProvider({
       if (wasWiped || wasRevoked) {
         setAuthSubEpoch((n) => n + 1);
       }
-      const { tripId, inviteSecret, guestOverride } = effectiveRoute;
-      const guestOverrideField =
-        typeof guestOverride === 'boolean' ? { guestOverride } : {};
-      if (typeof guestOverride === 'boolean') {
-        writeSessionFlagOverrides({ guestMode: guestOverride });
-      }
+      const { tripId, inviteSecret } = effectiveRoute;
       const wipeSeq = wipeSeqRef.current;
       const existingInvite = pendingInviteRef.current;
       const nextLoadingInvite: PendingInviteState =
@@ -3678,11 +3675,10 @@ export function SyncProvider({
         existingInvite.tripId === tripId &&
         existingInvite.inviteSecret === inviteSecret &&
         existingInvite.preview
-          ? { ...existingInvite, ...guestOverrideField }
+          ? existingInvite
           : {
               tripId,
               inviteSecret,
-              ...guestOverrideField,
               preview: null,
               loading: true,
               error: null,
@@ -3722,7 +3718,6 @@ export function SyncProvider({
         setPendingInvite({
           tripId,
           inviteSecret,
-          ...guestOverrideField,
           preview,
           loading: false,
           error: null,
@@ -3754,7 +3749,6 @@ export function SyncProvider({
           setPendingInvite({
             tripId,
             inviteSecret,
-            ...guestOverrideField,
             preview: null,
             loading: false,
             error: null,
@@ -3769,7 +3763,6 @@ export function SyncProvider({
         setPendingInvite({
           tripId,
           inviteSecret,
-          ...guestOverrideField,
           preview: null,
           loading: false,
           error: err ?? 'Invalid invite link',
@@ -5434,25 +5427,26 @@ export function SyncProvider({
             repository.getCurrentUid() ||
             repository.hasPersistedSignedInSession?.(),
         );
-      const canReuseGuestHome =
-        options?.guestModeEnabled !== false && guestHomeEnteredRef.current;
+      const { tripId, inviteSecret, pendingExpenseId, flagOverrides } = parsed;
+      const effectiveGuestModeEnabled =
+        options?.allowUrlOverrides !== false && typeof flagOverrides?.guestMode === 'boolean'
+          ? flagOverrides.guestMode
+          : options?.guestModeEnabled !== false;
+      const canReuseGuestHome = effectiveGuestModeEnabled && guestHomeEnteredRef.current;
       const allowGuestCreation = Boolean(
         options?.allowAnonymousCreationAfterRevocation || canReuseGuestHome,
       );
       updateWipedSession(false);
       updateAuthRevokedNoSession(false);
+      if (flagOverrides && Object.keys(flagOverrides).length > 0) {
+        writeSessionFlagOverrides(flagOverrides);
+      }
       if (wasWiped || wasRevoked) {
         setAuthSubEpoch((n) => n + 1);
       }
-      const { tripId, inviteSecret, pendingExpenseId, guestOverride } = parsed;
-      const guestOverrideField =
-        typeof guestOverride === 'boolean' ? { guestOverride } : {};
-      if (typeof guestOverride === 'boolean') {
-        writeSessionFlagOverrides({ guestMode: guestOverride });
-      }
       const seq = ++routeSeqRef.current;
       const wipeSeq = wipeSeqRef.current;
-      savePendingInviteSession(tripId, inviteSecret, undefined, guestOverride);
+      savePendingInviteSession(tripId, inviteSecret);
       if (pendingExpenseId) {
         savePendingExpenseDeepLink(tripId, pendingExpenseId);
       }
@@ -5460,7 +5454,6 @@ export function SyncProvider({
       const nextLoadingInvite: PendingInviteState = {
         tripId,
         inviteSecret,
-        ...guestOverrideField,
         preview: null,
         loading: true,
         error: null,
@@ -5505,7 +5498,6 @@ export function SyncProvider({
         setPendingInvite({
           tripId,
           inviteSecret,
-          ...guestOverrideField,
           preview,
           loading: false,
           error: null,
@@ -5542,7 +5534,6 @@ export function SyncProvider({
           setPendingInvite({
             tripId,
             inviteSecret,
-            ...guestOverrideField,
             preview: null,
             loading: false,
             error: null,
@@ -5560,7 +5551,6 @@ export function SyncProvider({
         setPendingInvite({
           tripId,
           inviteSecret,
-          ...guestOverrideField,
           preview: null,
           loading: false,
           error: err ?? 'Invalid invite link',
@@ -6753,12 +6743,7 @@ export function SyncProvider({
           savePendingInviteSession(
             pendingInviteRef.current.tripId,
             pendingInviteRef.current.inviteSecret,
-            undefined,
-            pendingInviteRef.current.guestOverride,
           );
-          if (typeof pendingInviteRef.current.guestOverride === 'boolean') {
-            writeSessionFlagOverrides({ guestMode: pendingInviteRef.current.guestOverride });
-          }
           setBrowserTripHash(pendingInviteRef.current.tripId);
         } else if (discardedTripIds.has(pendingInviteRef.current.tripId)) {
           clearPendingInviteSession();
@@ -7144,7 +7129,7 @@ export function SyncProvider({
           ? {
               tripId: pendingInviteRef.current.tripId,
               inviteSecret: pendingInviteRef.current.inviteSecret,
-              guestOverride: pendingInviteRef.current.guestOverride,
+              flagOverrides: readSessionFlagOverrides(),
               preview: pendingInviteRef.current.preview
                 ? {
                     ...pendingInviteRef.current.preview,
@@ -7282,14 +7267,11 @@ export function SyncProvider({
         }
 
         if (shouldRestoreInvite && inviteSnap) {
-          savePendingInviteSession(
-            inviteSnap.tripId,
-            inviteSnap.inviteSecret,
-            undefined,
-            inviteSnap.guestOverride,
-          );
-          if (typeof inviteSnap.guestOverride === 'boolean') {
-            writeSessionFlagOverrides({ guestMode: inviteSnap.guestOverride });
+          savePendingInviteSession(inviteSnap.tripId, inviteSnap.inviteSecret);
+          if (Object.keys(inviteSnap.flagOverrides).length > 0) {
+            writeSessionFlagOverrides(inviteSnap.flagOverrides);
+          } else {
+            clearSessionFlagOverrides();
           }
           if (inviteSnap.pendingExpenseId) {
             savePendingExpenseDeepLink(inviteSnap.tripId, inviteSnap.pendingExpenseId);
@@ -7298,9 +7280,6 @@ export function SyncProvider({
           setPendingInvite({
             tripId: inviteSnap.tripId,
             inviteSecret: inviteSnap.inviteSecret,
-            ...(typeof inviteSnap.guestOverride === 'boolean'
-              ? { guestOverride: inviteSnap.guestOverride }
-              : {}),
             preview: inviteSnap.preview,
             loading: false,
             error: null,
@@ -7311,6 +7290,7 @@ export function SyncProvider({
             phase: 'preview',
           });
         } else {
+          clearSessionFlagOverrides();
           setPendingInvite(null);
           setBrowserTripHash(null);
         }
@@ -7441,6 +7421,7 @@ export function SyncProvider({
         if (typeof globalThis !== 'undefined') {
           clearMatchingWebStorage(globalThis.sessionStorage);
         }
+        clearSessionFlagOverrides();
         activeTripIdRef.current = null;
         activeWorkspaceRef.current = null;
         setAuthTransitionActive(false);

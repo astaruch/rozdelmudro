@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatLocalizedError } from '../i18n/errorMessages';
+import { makeFeatureFlags } from './helpers/featureFlagFixtures';
 
 const firebaseMocks = vi.hoisted(() => {
   const authState: { currentUser: Record<string, unknown> | null } = {
@@ -783,7 +784,7 @@ describe('firebaseRepository auth resilience', () => {
         revision: 3,
         updatedAtIso: '2026-12-20T10:00:00.000Z',
         allowUrlOverrides: false,
-        flags: { guestMode: true, christmasSnow: false },
+        flags: makeFeatureFlags(),
       },
     });
 
@@ -795,7 +796,7 @@ describe('firebaseRepository auth resilience', () => {
       repo.setFeatureFlags!({
         expectedRevision: 3,
         allowUrlOverrides: true,
-        flags: { guestMode: false, christmasSnow: false },
+        flags: makeFeatureFlags({ guestMode: false }),
       }),
     ).rejects.toMatchObject({ code: 'AUTH_ERROR' });
     expect(firebaseMocks.initializeApp).toHaveBeenCalledTimes(1);
