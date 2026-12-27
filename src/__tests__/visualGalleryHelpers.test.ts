@@ -2,23 +2,40 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Script } from 'node:vm';
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
+  buildHtml,
+  buildScenarioCaptures,
   classifyScenarioDiffStatus,
   computeScenarioIsNew,
   extractScenarioIdsFromSource,
+  formatFeedbackRegionsLine,
   loadBaseScenarioIds,
+  validateSafeImageSrc,
 } from '../../scripts/generate-visual-gallery.mjs';
 import {
   acquireRunLock,
   collectBaseStatus,
   computeVisualExitCode,
   extractPreflightRegistry,
+  formatDisplayLabels,
   resolveBaseCommit,
+  sanitizeDisplayLabel,
   shouldInstallBaseDependencies,
   validateFiltersPreflight,
   validateVisualWorkersEnv,
 } from '../../scripts/run-visual-diff.mjs';
+import {
+  analyzeVisualDiffCapture,
+  decodePngRgba,
+  extractDiffRegionsFromBuffer,
+  extractDiffRegionsFromRgba,
+  extractShiftAwareRegions,
+  mergeNestedRegions,
+  readPngDimensionsFromBuffer,
+} from '../../scripts/visual-diff-regions.mjs';
 import { resolveActiveScenarios } from '../../e2e-visual/scenarioFilter';
 import { VISUAL_FLOWS, VISUAL_SCENARIOS } from '../../e2e-visual/scenarios';
 import type { FlowMeta, VisualScenario } from '../../e2e-visual/types';
@@ -685,13 +702,36 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(code).not.toMatch(/\bwrite\b|\bsecrets\b|continue-on-error|^\s*ref\s*:/m);
     expect(code).toMatch(/^\s*persist-credentials: false$/m);
     expect(code).toMatch(/^\s*fetch-depth: 2$/m);
-    expect(code).toMatch(/^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1$/m);
-    expect(rawYml.split('${{')).toHaveLength(4);
+    expect(code).toMatch(
+      /^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1 --base-label=main --head-label="\$HEAD_LABEL"$/m,
+    );
+    expect(rawYml.split('${{')).toHaveLength(5);
     expect(Array.from(rawYml.matchAll(/\$\{\{\s*(.+?)\s*\}\}/g)).map((m) => m[1])).toEqual([
       'github.event.pull_request.number',
+      'github.event.pull_request.head.sha',
       'steps.visual_diff.outputs.exit_code',
       'github.event.pull_request.head.sha',
     ]);
+    // Every script spawned/imported by run-visual-diff.mjs or generate-visual-gallery.mjs must be in paths: and pre-merge-gate routing table
+    expect(onBlock).toContain("'scripts/run-visual-diff.mjs'");
+    expect(onBlock).toContain("'scripts/generate-visual-gallery.mjs'");
+    expect(onBlock).toContain("'scripts/visual-diff-regions.mjs'");
+    expect(onBlock).toContain("'scripts/build-visual-coverage.mjs'");
+    const preMergeSkill = readFileSync(resolve(process.cwd(), '.agents/skills/pre-merge-gate/SKILL.md'), 'utf8');
+    const runDiffSrc = readFileSync(resolve(process.cwd(), 'scripts/run-visual-diff.mjs'), 'utf8');
+    const gallerySrc = readFileSync(resolve(process.cwd(), 'scripts/generate-visual-gallery.mjs'), 'utf8');
+    for (const m of (runDiffSrc + '\n' + gallerySrc).matchAll(/['"]\.?\/?(?:scripts\/)?([a-z0-9-]+\.mjs)['"]/gi)) {
+      const name = m[1];
+      if (!name) continue;
+      if (existsSync(resolve(process.cwd(), 'scripts', name))) {
+        expect(onBlock, `scripts/${name} must be listed in visual-review.yml paths:`).toContain(
+          `'scripts/${name}'`,
+        );
+        expect(preMergeSkill, `scripts/${name} must be listed in pre-merge-gate/SKILL.md routing table`).toContain(
+          `scripts/${name}`,
+        );
+      }
+    }
     expect(code).toContain(
       '(s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false"',
     );
@@ -707,6 +747,901 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(usesMatches.length).toBeGreaterThanOrEqual(3);
     for (const ref of usesMatches) {
       expect(ref).toMatch(/^[^@]+@[0-9a-f]{40}$/);
+    }
+  });
+});
+
+// Pure Node PNG encoder helper for deterministic in-memory PNG unit tests (supports filter types 0..4)
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]!;
+    for (let k = 0; k < 8; k++) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crc]);
+}
+
+function encodeTestPng(
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+  { colorType = 6, filterType = 0 }: { colorType?: 2 | 6; filterType?: 0 | 1 | 2 | 3 | 4 } = {},
+): Buffer {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = colorType;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = Buffer.alloc((stride + 1) * height);
+  const prev = new Uint8Array(stride);
+
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const cur = new Uint8Array(stride);
+    for (let x = 0; x < width; x++) {
+      const si = (y * width + x) * 4;
+      const di = x * bpp;
+      cur[di] = rgba[si]!;
+      cur[di + 1] = rgba[si + 1]!;
+      cur[di + 2] = rgba[si + 2]!;
+      if (bpp === 4) cur[di + 3] = rgba[si + 3]!;
+    }
+    const rowOff = y * (stride + 1);
+    raw[rowOff] = filterType;
+    for (let i = 0; i < stride; i++) {
+      const x = cur[i]!;
+      const left = i >= bpp ? cur[i - bpp]! : 0;
+      const up = prev[i]!;
+      const upLeft = i >= bpp ? prev[i - bpp]! : 0;
+      let encoded = x;
+      if (filterType === 1) encoded = (x - left) & 0xff;
+      else if (filterType === 2) encoded = (x - up) & 0xff;
+      else if (filterType === 3) encoded = (x - ((left + up) >> 1)) & 0xff;
+      else if (filterType === 4) encoded = (x - paeth(left, up, upLeft)) & 0xff;
+      raw[rowOff + 1 + i] = encoded;
+    }
+    prev.set(cur);
+  }
+
+  const idat = deflateSync(raw);
+  return Buffer.concat([
+    sig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+describe('visual-diff-regions zero-dep PNG decoder & region clustering', () => {
+  it('decodes RGBA & RGB PNGs across all 5 PNG scanline filters (0..4) and reads 24-byte IHDR dimensions', () => {
+    const w = 12;
+    const h = 8;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        rgba[i] = (x * 21 + y * 13) & 0xff;
+        rgba[i + 1] = (x * 7 + y * 29) & 0xff;
+        rgba[i + 2] = (x * 31 + y * 5) & 0xff;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    for (const filterType of [0, 1, 2, 3, 4] as const) {
+      for (const colorType of [6, 2] as const) {
+        const png = encodeTestPng(w, h, rgba, { colorType, filterType });
+        expect(readPngDimensionsFromBuffer(png.subarray(0, 24))).toEqual({ width: w, height: h });
+        const decoded = decodePngRgba(png);
+        expect(decoded.width).toBe(w);
+        expect(decoded.height).toBe(h);
+        expect(Array.from(decoded.rgba)).toEqual(Array.from(rgba));
+      }
+    }
+  });
+
+  it('extracts ONLY pure red rgb(255,0,0) pixels, skips yellow AA pixels, and keeps 1px diffs non-dilated (1x1)', () => {
+    const w = 120;
+    const h = 120;
+    const rgba = new Uint8Array(w * h * 4);
+    // Fill grayscale unchanged background
+    for (let i = 0; i < w * h; i++) {
+      rgba[i * 4] = 230;
+      rgba[i * 4 + 1] = 230;
+      rgba[i * 4 + 2] = 230;
+      rgba[i * 4 + 3] = 255;
+    }
+    const setPx = (x: number, y: number, r: number, g: number, b: number) => {
+      const i = (y * w + x) * 4;
+      rgba[i] = r;
+      rgba[i + 1] = g;
+      rgba[i + 2] = b;
+      rgba[i + 3] = 255;
+    };
+
+    // Yellow AA pixels MUST be ignored completely
+    for (let x = 5; x < 35; x++) setPx(x, 10, 255, 255, 0);
+
+    // 1x1 tiny red pixel at (20, 20) -> must stay 1x1, isSmall=true, isLikelyAntialias=true
+    setPx(20, 20, 255, 0, 0);
+
+    // 16x16 icon flip at (60..75, 40..55) -> isSmall=true, isLikelyAntialias=false
+    for (let y = 40; y < 56; y++) {
+      for (let x = 60; x < 76; x++) setPx(x, y, 255, 0, 0);
+    }
+
+    // Large 40x28 banner change at (10..49, 85..112) -> isSmall=false, isLikelyAntialias=false
+    for (let y = 85; y < 113; y++) {
+      for (let x = 10; x < 50; x++) setPx(x, y, 255, 0, 0);
+    }
+
+    const png = encodeTestPng(w, h, rgba, { filterType: 4 });
+    const res = extractDiffRegionsFromBuffer(png, {
+      baseDims: { width: w, height: h },
+      headDims: { width: w, height: h },
+    });
+
+    expect(res.changedPixels).toBe(1 + 16 * 16 + 40 * 28);
+    expect(res.regions).toHaveLength(3);
+    expect(res.omittedRegionCount).toBe(0);
+    expect(res.regions[0]).toMatchObject({
+      id: 1,
+      x: 20,
+      y: 20,
+      w: 1,
+      h: 1,
+      pixels: 1,
+      isSmall: true,
+      isLikelyAntialias: true,
+      kind: 'changed',
+    });
+    expect(res.regions[1]).toMatchObject({
+      id: 2,
+      x: 60,
+      y: 40,
+      w: 16,
+      h: 16,
+      pixels: 256,
+      isSmall: true,
+      isLikelyAntialias: false,
+      kind: 'changed',
+    });
+    expect(res.regions[2]).toMatchObject({
+      id: 3,
+      x: 10,
+      y: 85,
+      w: 40,
+      h: 28,
+      pixels: 1120,
+      isSmall: false,
+      isLikelyAntialias: false,
+      kind: 'changed',
+    });
+  });
+
+  it('reserves slots for tiny diffs when capping maxRegions and detects height-mismatch strips & layout shifts', () => {
+    const w = 100;
+    const h = 400;
+    const rgba = new Uint8Array(w * h * 4).fill(255);
+    const paint = (x0: number, y0: number, rw: number, rh: number) => {
+      for (let y = y0; y < y0 + rh; y++) {
+        for (let x = x0; x < x0 + rw; x++) {
+          const i = (y * w + x) * 4;
+          rgba[i] = 255;
+          rgba[i + 1] = 0;
+          rgba[i + 2] = 0;
+          rgba[i + 3] = 255;
+        }
+      }
+    };
+
+    // 5 large regions + 1 tiny 1px region, capped at maxRegions=4 -> tiny 1px MUST survive!
+    paint(5, 10, 40, 25);
+    paint(5, 65, 40, 25);
+    paint(5, 120, 40, 25);
+    paint(5, 175, 40, 25);
+    paint(5, 230, 40, 25);
+    paint(80, 290, 1, 1);
+
+    const res = extractDiffRegionsFromRgba({
+      width: w,
+      height: h,
+      rgba,
+      baseDims: { width: w, height: 345 },
+      headDims: { width: w, height: 400 },
+      maxRegions: 4,
+    });
+    expect(res.regions).toHaveLength(4);
+    expect(res.omittedRegionCount).toBe(3); // 5 large + 1 tiny + 1 explicit added strip = 7 -> 3 omitted
+    expect(res.regions.some((r) => r.pixels === 1 && r.isSmall)).toBe(true);
+    expect(res.layoutShift).toMatchObject({
+      detected: true,
+      heightDeltaPx: 55,
+      startY: 10,
+    });
+  });
+
+  it('merges strictly contained nested boxes (while preserving tiny diffs inside sparse hollow borders) and isolates inserted vertical bands including 1–5px shifts & subtle color edits', () => {
+    // Dense enclosing parent absorbs large interior box, while sparse hollow parent (<15% fill) preserves tiny isSmall child
+    const merged = mergeNestedRegions([
+      { x: 10, y: 100, w: 300, h: 400, pixels: 40_000, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+      { x: 40, y: 150, w: 80, h: 20, pixels: 120, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+      { x: 40, y: 600, w: 50, h: 30, pixels: 200, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.pixels).toBe(40_120);
+
+    const sparseMerged = mergeNestedRegions([
+      { x: 10, y: 10, w: 200, h: 200, pixels: 800, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+      { x: 50, y: 50, w: 10, h: 10, pixels: 16, isSmall: true, isLikelyAntialias: false, kind: 'changed' },
+    ]);
+    expect(sparseMerged).toHaveLength(2);
+
+    // Build synthetic 40x120 Before and 40x144 After (+24px banner inserted at y=40; rows below identical at +24px)
+    const W = 40;
+    const baseH = 120;
+    const insH = 24;
+    const headH = baseH + insH;
+    const baseRgba = new Uint8Array(W * baseH * 4).fill(245);
+    const headRgba = new Uint8Array(W * headH * 4).fill(245);
+    const paintRow = (rgba: Uint8Array, y: number, r: number, g: number, b: number, x1 = 4, x2 = 35) => {
+      for (let x = x1; x <= x2; x += 1) {
+        const i = (y * W + x) * 4;
+        rgba[i] = r;
+        rgba[i + 1] = g;
+        rgba[i + 2] = b;
+        rgba[i + 3] = 255;
+      }
+    };
+    // Unique patterned rows above (y=0..38) and below (y=42..119) so anchors match uniquely
+    for (let y = 0; y < 38; y += 1) {
+      paintRow(baseRgba, y, (y * 5) % 200, (y * 7) % 200, (y * 11) % 200);
+      paintRow(headRgba, y, (y * 5) % 200, (y * 7) % 200, (y * 11) % 200);
+    }
+    // Inserted blue banner inside head at y=42..62, x=6..33
+    for (let y = 42; y < 62; y += 1) {
+      paintRow(headRgba, y, 2, 132, 199, 6, 33);
+    }
+    for (let by = 42; by < baseH; by += 1) {
+      paintRow(baseRgba, by, (by * 3 + 17) % 220, (by * 9 + 5) % 220, (by * 13 + 3) % 220);
+      paintRow(headRgba, by + insH, (by * 3 + 17) % 220, (by * 9 + 5) % 220, (by * 13 + 3) % 220);
+    }
+
+    const res = extractShiftAwareRegions({
+      base: { width: W, height: baseH, rgba: baseRgba },
+      head: { width: W, height: headH, rgba: headRgba },
+      changedPixels: 9999,
+    });
+    expect(res).not.toBeNull();
+    expect(res?.regions).toHaveLength(1);
+    expect(res?.regions[0]).toMatchObject({
+      kind: 'inserted',
+      x: 6,
+      w: 28,
+      h: 20,
+      bandHeight: insH,
+    });
+    expect(res?.layoutShift?.summary).toContain('1 block inserted (+24 px');
+    expect(res?.layoutShift?.summary).toContain('no other changes detected below');
+
+    // Also verify small 3px vertical shift emits an inserted band (never drops to empty regions)
+    const head3Rgba = new Uint8Array(W * (baseH + 3) * 4).fill(245);
+    for (let y = 0; y < 38; y += 1) {
+      paintRow(head3Rgba, y, (y * 5) % 200, (y * 7) % 200, (y * 11) % 200);
+    }
+    for (let by = 42; by < baseH; by += 1) {
+      paintRow(head3Rgba, by + 3, (by * 3 + 17) % 220, (by * 9 + 5) % 220, (by * 13 + 3) % 220);
+    }
+    const resSmallShift = extractShiftAwareRegions({
+      base: { width: W, height: baseH, rgba: baseRgba },
+      head: { width: W, height: baseH + 3, rgba: head3Rgba },
+      changedPixels: 120,
+    });
+    expect(resSmallShift?.regions.length).toBeGreaterThan(0);
+    expect(resSmallShift?.regions[0]?.kind).toBe('inserted');
+    expect(resSmallShift?.regions[0]?.bandHeight).toBe(3);
+
+    // Subtle 10-unit color change inside shifted segment is caught (not ignored by tolerance)
+    const subtleHead = new Uint8Array(headRgba);
+    for (let y = 80 + insH; y < 84 + insH; y += 1) {
+      for (let x = 10; x <= 14; x += 1) {
+        const i = (y * W + x) * 4;
+        subtleHead[i] = Math.min(255, (subtleHead[i] ?? 0) + 10);
+      }
+    }
+    const resSubtle = extractShiftAwareRegions({
+      base: { width: W, height: baseH, rgba: baseRgba },
+      head: { width: W, height: headH, rgba: subtleHead },
+      changedPixels: 9999,
+    });
+    expect(resSubtle?.regions.some((r) => r.kind === 'changed' && r.headY === 80 + insH)).toBe(true);
+    expect(resSubtle?.layoutShift?.summary).toContain('modified region');
+  });
+
+  it('rejects malformed PNG buffers cleanly and gracefully degrades in analyzeVisualDiffCapture', () => {
+    expect(readPngDimensionsFromBuffer(Buffer.from('not a png'))).toBeNull();
+    expect(() => decodePngRgba(Buffer.from('not a png'))).toThrow(/Invalid PNG/);
+
+    const dir = mkdtempSync(join(tmpdir(), 'rm-diff-regions-test-'));
+    try {
+      const basePath = join(dir, 'base.png');
+      const headPath = join(dir, 'head.png');
+      const badDiffPath = join(dir, 'diff.png');
+      const rgba = new Uint8Array(4 * 4 * 4).fill(255);
+      writeFileSync(basePath, encodeTestPng(4, 4, rgba));
+      writeFileSync(headPath, encodeTestPng(4, 6, new Uint8Array(4 * 6 * 4).fill(255)));
+      writeFileSync(badDiffPath, Buffer.from('corrupt-png-bytes'));
+
+      const analysis = analyzeVisualDiffCapture({ basePath, headPath, diffPath: badDiffPath });
+      expect(analysis.baseDims).toEqual({ width: 4, height: 4 });
+      expect(analysis.headDims).toEqual({ width: 4, height: 6 });
+      expect(analysis.regions).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Workstreams A/B/C workbench helpers, display labels & generated HTML invariants', () => {
+  it('formats plain-English display labels without altering manifest.baseRef/headSha conventions', () => {
+    expect(sanitizeDisplayLabel('  feat/foo\r\n\tbar  ')).toBe('feat/foo bar');
+    expect(
+      formatDisplayLabels({
+        mode: 'diff',
+        baseRef: 'HEAD^1 (5e9c765)',
+        headSha: '94fc12e',
+        baseLabelArg: 'main',
+        headLabelArg: 'PR · 94fc12e',
+      }),
+    ).toEqual({
+      baseDisplayLabel: 'main · 5e9c765',
+      headDisplayLabel: 'PR · 94fc12e',
+    });
+
+    expect(
+      formatDisplayLabels({
+        mode: 'diff',
+        baseRef: 'origin/main (5e9c765)',
+        headSha: '94fc12e-dirty',
+        branchName: 'feat/visual-gallery',
+      }),
+    ).toEqual({
+      baseDisplayLabel: 'main · 5e9c765',
+      headDisplayLabel: 'feat/visual-gallery · 94fc12e + uncommitted changes',
+    });
+
+    expect(
+      formatDisplayLabels({
+        mode: 'diff',
+        baseRef: '5e9c765 (5e9c765)',
+        headSha: '94fc12e-dirty',
+        branchName: 'feat/visual-gallery-ux-and-diff-overlays',
+      }),
+    ).toEqual({
+      baseDisplayLabel: '5e9c765',
+      headDisplayLabel: 'feat/visual-gallery-ux-and-diff… · 94fc12e + uncommitted changes',
+    });
+
+    expect(
+      formatDisplayLabels({
+        mode: 'diff',
+        baseRef: 'origin/main (5e9c765)',
+        headSha: '94fc12e',
+        branchName: 'HEAD',
+      }),
+    ).toEqual({
+      baseDisplayLabel: 'main · 5e9c765',
+      headDisplayLabel: '94fc12e',
+    });
+  });
+
+  it('validates safe image paths, formats Copy Feedback region coordinates, and emits syntax-valid zero-innerHTML CSP-hardened HTML', () => {
+    expect(validateSafeImageSrc('images/Y02.png')).toBe(true);
+    expect(validateSafeImageSrc('images/Y04--tall--diff.png')).toBe(true);
+    expect(validateSafeImageSrc('../secret.png')).toBe(false);
+    expect(validateSafeImageSrc('javascript:alert(1)')).toBe(false);
+    expect(validateSafeImageSrc('images/sub/evil.png')).toBe(false);
+
+    const regionsLine = formatFeedbackRegionsLine(
+      [
+        { id: 1, x: 28, y: 546, headY: 620, w: 112, h: 42, pixels: 953, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+        { id: 2, x: 201, y: 412, w: 1, h: 1, pixels: 1, isSmall: true, isLikelyAntialias: true, kind: 'changed' },
+      ],
+      1,
+    );
+    expect(regionsLine).toBe(
+      '  - Diff regions: #1* (953 px @ 28,620 112×42), #2 (1 px @ 201,412 1×1 · tiny)',
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'rm-gallery-caps-'));
+    try {
+      mkdirSync(join(dir, 'images'), { recursive: true });
+      const bg = new Uint8Array(10 * 10 * 4).fill(200);
+      const diff = new Uint8Array(10 * 10 * 4).fill(200);
+      diff[0] = 255;
+      diff[1] = 0;
+      diff[2] = 0;
+      diff[3] = 255;
+      writeFileSync(join(dir, 'images/Y02--base.png'), encodeTestPng(10, 10, bg));
+      writeFileSync(join(dir, 'images/Y02.png'), encodeTestPng(10, 10, bg));
+      writeFileSync(join(dir, 'images/Y02--diff.png'), encodeTestPng(10, 10, diff));
+
+      const caps = buildScenarioCaptures({
+        diffStatus: 'changed',
+        imagePath: 'images/Y02.png',
+        baseImagePath: 'images/Y02--base.png',
+        diffImagePath: 'images/Y02--diff.png',
+        tallImagePath: null,
+        tallBaseImagePath: null,
+        tallDiffImagePath: null,
+        tallModal: false,
+        primaryDiffPixels: 1,
+        galleryDir: dir,
+      });
+      expect(caps).toHaveLength(1);
+      expect(caps[0]?.baseDims).toEqual({ width: 10, height: 10 });
+      expect(caps[0]?.headDims).toEqual({ width: 10, height: 10 });
+      expect(caps[0]?.diffRegions).toHaveLength(1);
+      expect(caps[0]?.diffRegions[0]).toMatchObject({ id: 1, x: 0, y: 0, w: 1, h: 1, pixels: 1, isSmall: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const html = buildHtml({
+      schemaVersion: 2,
+      mode: 'diff',
+      filtered: false,
+      identicalBundle: false,
+      baseRef: 'origin/main (5e9c765)',
+      baseDisplayLabel: 'main · 5e9c765',
+      headSha: '94fc12e',
+      headDisplayLabel: 'PR · 94fc12e',
+      headBuildId: 'build_test_1',
+      viewport: '393x852',
+      theme: 'light',
+      summary: { total: 0, same: 0, changed: 0 },
+      flows: [],
+      scenarios: [
+        {
+          id: 'X99',
+          flow: 1,
+          flowTitle: 'XSS</script><img src=x onerror=alert(1)>',
+          title: 'Safe </script> Title',
+          summary: '',
+          componentFile: 'src/Test.tsx',
+          routeHint: '#/',
+          imagePath: 'images/X99.png',
+          tallImagePath: null,
+          diffStatus: 'same',
+          diffPixels: 0,
+          metrics: { overflowPx: 0, maxRightOverflowPx: 0, axeViolations: 0, undersizedTouchTargets: 0, consoleErrors: [] },
+        },
+      ],
+    });
+
+    // Strict offline CSP (incl. file: for Safari/WebKit), light color-scheme, hollow Red + Ocean Blue overlay tokens, sticky card clip, container queries, zero innerHTML
+    expect(html).toContain('http-equiv="Content-Security-Policy"');
+    expect(html).toContain("default-src 'none'; img-src 'self' file: data:;");
+    expect(html).toContain('color-scheme: light;');
+    expect(html).toContain('--diff-stroke: #dc2626;');
+    expect(html).toContain('--diff-badge-bg: #b91c1c;');
+    expect(html).toContain('--diff-insert-stroke: #0369a1;');
+    expect(html).toContain('min-height: 58px;');
+    expect(html).toContain('height: 94dvh;');
+    expect(html).toContain('overflow: clip;');
+    expect(html).toContain('container-type: inline-size;');
+    expect(html).toContain('max-width: 1640px;');
+    expect(html).toContain('e.ctrlKey || e.metaKey || e.altKey');
+    expect(html).not.toContain('innerHTML');
+    expect(html).not.toContain('HEAD capture failed');
+    expect(html).not.toContain('Base failed (no baseline)');
+    // Embedded JSON must escape </script> so malicious strings cannot break out of the inline script tag
+    expect(html.match(/<\/script>/gi)).toHaveLength(1);
+
+    // Verify the inline <script> parses cleanly as valid JavaScript (catches template-literal escape bugs!)
+    const scriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    expect(() => new Script(scriptMatch![1]!)).not.toThrow();
+  });
+
+  it('rejects oversized compressed IDAT zip-bomb payloads via inflateSync maxOutputLength', () => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(1, 0); // 1x1 image (expectedInflated = 5 bytes)
+    ihdr.writeUInt32BE(1, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const makeChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+    };
+    const bombIdat = deflateSync(Buffer.alloc(10_000, 0));
+    const bombPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makeChunk('IHDR', ihdr),
+      makeChunk('IDAT', bombIdat),
+      makeChunk('IEND', Buffer.alloc(0)),
+    ]);
+    expect(() => decodePngRgba(bombPng)).toThrow();
+  });
+
+  it('executes the generated workbench runtime in jsdom covering Side-by-Side toggles, stale/OK verdicts, tall Markdown, empty filters, Focus partial failures, and Zoom focus/Space behavior', async () => {
+    const manifest = {
+      schemaVersion: 2,
+      mode: 'diff',
+      filtered: false,
+      identicalBundle: false,
+      baseRef: 'origin/main (old0000)',
+      baseDisplayLabel: 'main · old0000',
+      headSha: 'cur1234',
+      headDisplayLabel: 'feat/test · cur1234',
+      headBuildId: 'build_cur',
+      viewport: '393x852',
+      theme: 'light',
+      summary: { total: 4, same: 1, changed: 2, failed: 1, baseCrashed: false },
+      flows: [{ id: 1, title: 'Core Flow', summary: 'Fixture flow' }],
+      scenarios: [
+        {
+          id: 'S1',
+          flow: 1,
+          flowTitle: 'Core Flow',
+          title: 'Primary Changed Screen',
+          summary: 'Changed on primary',
+          componentFile: 'src/S1.tsx',
+          routeHint: '#/s1',
+          imagePath: 'images/S1.png',
+          baseImagePath: 'images/S1--base.png',
+          diffImagePath: 'images/S1--diff.png',
+          tallImagePath: null,
+          diffStatus: 'changed',
+          diffPixels: 120,
+          captures: [
+            {
+              kind: 'primary',
+              label: 'Screen',
+              base: 'images/S1--base.png',
+              head: 'images/S1.png',
+              diff: 'images/S1--diff.png',
+              baseDims: { width: 393, height: 852 },
+              headDims: { width: 393, height: 852 },
+              diffDims: { width: 393, height: 852 },
+              diffPixels: 120,
+              diffRegions: [
+                { id: 1, x: 10, y: 20, w: 40, h: 20, pixels: 100, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+                { id: 2, x: 200, y: 300, w: 2, h: 2, pixels: 20, isSmall: true, isLikelyAntialias: false, kind: 'changed' },
+              ],
+              omittedRegionCount: 0,
+              layoutShift: null,
+            },
+          ],
+          metrics: { overflowPx: 0, maxRightOverflowPx: 0, axeViolations: 0, undersizedTouchTargets: 0, consoleErrors: [] },
+        },
+        {
+          id: 'S2',
+          flow: 1,
+          flowTitle: 'Core Flow',
+          title: 'Tall Modal Only Changed',
+          summary: 'Changed on tall modal only',
+          componentFile: 'src/S2.tsx',
+          routeHint: '#/s2',
+          imagePath: 'images/S2.png',
+          tallImagePath: 'images/S2--tall.png',
+          diffStatus: 'changed',
+          diffPixels: 450,
+          captures: [
+            {
+              kind: 'primary',
+              label: 'Screen',
+              base: null,
+              head: 'images/S2.png',
+              diff: null,
+              baseDims: null,
+              headDims: { width: 393, height: 852 },
+              diffDims: null,
+              diffPixels: 0,
+              diffRegions: [],
+              omittedRegionCount: 0,
+              layoutShift: null,
+            },
+            {
+              kind: 'tall',
+              label: 'Full modal',
+              base: 'images/S2--tall--base.png',
+              head: 'images/S2--tall.png',
+              diff: 'images/S2--tall--diff.png',
+              baseDims: { width: 393, height: 1800 },
+              headDims: { width: 393, height: 1840 },
+              diffDims: { width: 393, height: 1840 },
+              diffPixels: 450,
+              diffRegions: [
+                { id: 1, x: 16, y: 1200, w: 120, h: 40, pixels: 450, isSmall: false, isLikelyAntialias: false, kind: 'changed' },
+              ],
+              omittedRegionCount: 2,
+              layoutShift: { detected: true, heightDeltaPx: 40, startY: 1200, summary: 'Page height grew by +40 px' },
+            },
+          ],
+          metrics: { overflowPx: 0, maxRightOverflowPx: 0, axeViolations: 0, undersizedTouchTargets: 0, consoleErrors: [] },
+        },
+        {
+          id: 'S3',
+          flow: 1,
+          flowTitle: 'Core Flow',
+          title: 'Unchanged Screen',
+          summary: 'Same pixels',
+          componentFile: 'src/S3.tsx',
+          routeHint: '#/s3',
+          imagePath: 'images/S3.png',
+          tallImagePath: null,
+          diffStatus: 'same',
+          diffPixels: 0,
+          captures: [
+            {
+              kind: 'primary',
+              label: 'Screen',
+              base: null,
+              head: 'images/S3.png',
+              diff: null,
+              baseDims: null,
+              headDims: { width: 393, height: 852 },
+              diffDims: null,
+              diffPixels: 0,
+              diffRegions: [],
+              omittedRegionCount: 0,
+              layoutShift: null,
+            },
+          ],
+          metrics: { overflowPx: 0, maxRightOverflowPx: 0, axeViolations: 0, undersizedTouchTargets: 0, consoleErrors: [] },
+        },
+        {
+          id: 'S4',
+          flow: 1,
+          flowTitle: 'Core Flow',
+          title: 'Partial Failed Capture',
+          summary: 'Head failed after base succeeded',
+          componentFile: 'src/S4.tsx',
+          routeHint: '#/s4',
+          imagePath: null,
+          baseImagePath: 'images/S4--base.png',
+          diffImagePath: null,
+          tallImagePath: null,
+          diffStatus: 'failed',
+          diffPixels: 0,
+          errorSummary: 'Crash in collectQualityMetrics',
+          captures: [
+            {
+              kind: 'primary',
+              label: 'Screen',
+              base: 'images/S4--base.png',
+              head: null,
+              diff: null,
+              baseDims: { width: 393, height: 852 },
+              headDims: null,
+              diffDims: null,
+              diffPixels: 0,
+              diffRegions: [],
+              omittedRegionCount: 0,
+              layoutShift: null,
+            },
+          ],
+          metrics: { overflowPx: 0, maxRightOverflowPx: 0, axeViolations: 0, undersizedTouchTargets: 0, consoleErrors: [] },
+        },
+      ],
+    };
+
+    const html = buildHtml(manifest);
+    const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+    const scriptMatch = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
+    expect(bodyMatch).toBeTruthy();
+    expect(scriptMatch).toBeTruthy();
+
+    const origScrollTo = window.scrollTo;
+    const origElScrollTo = HTMLElement.prototype.scrollTo;
+    const origClipboard = navigator.clipboard;
+    let lastCopied = '';
+
+    try {
+      window.scrollTo = () => undefined;
+      HTMLElement.prototype.scrollTo = () => undefined;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            lastCopied = text;
+          },
+        },
+      });
+
+      localStorage.clear();
+      localStorage.setItem(
+        'rm_visual_review_flags_v1',
+        JSON.stringify({
+          S1: { status: 'ok', tags: [], note: 'stale ok note', headSha: 'old9999', headBuildId: 'build_old' },
+          S2: { status: 'flag', tags: ['layout'], note: 'stale flag note', headSha: 'old9999', headBuildId: 'build_old' },
+          S3: { status: 'ok', tags: [], note: 'approved with note', headSha: 'cur1234', headBuildId: 'build_cur' },
+        }),
+      );
+      localStorage.setItem('rm_visual_view_mode_v1', 'sbs');
+
+      document.body.innerHTML = bodyMatch![1]!;
+      new Script(scriptMatch![1]!).runInThisContext();
+
+      // 0. PR-first landing opens smart:issues (Changed / Warnings) showing S1, S2, S4 (not unchanged S3)
+      expect(document.querySelector('.flow-header h2')?.textContent).toBe('Changed / Warnings');
+      expect(document.querySelector('article.card[data-scenario-id="S3"]')).toBeNull();
+
+      // Switch to Flow 1 so all 4 fixture scenarios (incl. unchanged S3) are visible
+      document.querySelector<HTMLButtonElement>('#rail-flows .rail-item')!.click();
+
+      // 1. Neither stale flag S2 nor OK-with-note S3 is counted in active Copy Feedback
+      expect(document.getElementById('btn-copy-md')?.textContent).toBe('Copy Feedback (0)');
+      expect(document.getElementById('btn-clear-stale')?.textContent).toBe('Clear stale verdicts (2)');
+      expect(document.getElementById('progress-text')?.textContent).toBe('1 / 4');
+
+      // 2. Clearing the note on stale OK (S1) must NOT silently revalidate S1 into a current OK
+      const s1Card = document.querySelector('article.card[data-scenario-id="S1"]')!;
+      const s1Note = s1Card.querySelector('textarea.note-input') as HTMLTextAreaElement;
+      expect(s1Note).toBeTruthy();
+      s1Note.value = '';
+      s1Note.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(document.getElementById('progress-text')?.textContent).toBe('1 / 4');
+      expect(s1Card.querySelector('.stale-verdict-banner')?.textContent).toContain('OK on old9999');
+
+      // Clicking a tag on stale S1 promotes it to current flag and updates Flag button + counts
+      const s1BugTag = Array.from(s1Card.querySelectorAll<HTMLButtonElement>('.tag-btn')).find(
+        (b) => b.textContent === 'bug',
+      )!;
+      s1BugTag.click();
+      expect(document.getElementById('btn-copy-md')?.textContent).toBe('Copy Feedback (1)');
+      expect(s1Card.querySelector('[data-verdict-btn="flag"]')?.getAttribute('aria-pressed')).toBe('true');
+
+      // 3. Global Compare (sbs) card tabs use chronological order (Before | After | Side-by-Side | Pixel Diff)
+      //    and per-card Pixel Diff toggle actually renders Diff image (not stuck in 2-col .sbs-pair)
+      expect(s1Card.querySelectorAll('.sbs-pair img').length).toBe(2);
+      const s1ToggleLabels = Array.from(s1Card.querySelectorAll<HTMLButtonElement>('.card-toggles button')).map(
+        (b) => b.textContent,
+      );
+      expect(s1ToggleLabels).toEqual(['Before', 'After', 'Side-by-Side', 'Pixel Diff']);
+      const s1DiffBtn = Array.from(s1Card.querySelectorAll<HTMLButtonElement>('.card-toggles button')).find(
+        (b) => b.textContent === 'Pixel Diff',
+      )!;
+      s1DiffBtn.click();
+      const s1AfterDiff = document.querySelector('article.card[data-scenario-id="S1"]')!;
+      expect(s1AfterDiff.querySelector('.sbs-pair')).toBeNull();
+      expect(s1AfterDiff.querySelector('img')?.getAttribute('src')).toBe('images/S1--diff.png');
+
+      // Unchanged card S3 has no redundant dead After toggle button in Compare mode
+      const s3Card = document.querySelector('article.card[data-scenario-id="S3"]')!;
+      expect(s3Card.querySelector('.card-toggles')).toBeNull();
+
+      // 4. Switching tall-only changed S2 from Full modal -> Screen clears active region & renders "Identical to Before"
+      const s2Card = document.querySelector('article.card[data-scenario-id="S2"]')!;
+      const s2ScreenBtn = Array.from(s2Card.querySelectorAll<HTMLButtonElement>('.card-toggles button')).find((b) =>
+        b.textContent?.startsWith('Screen'),
+      )!;
+      s2ScreenBtn.click();
+      const s2OnScreen = document.querySelector('article.card[data-scenario-id="S2"]')!;
+      expect(s2OnScreen.querySelector('.sbs-same-banner')?.textContent).toContain('Identical to Before');
+      expect(s2OnScreen.textContent).not.toContain('No Before image available');
+
+      // Switch S2 back to Full modal, flag it, and verify Copy Feedback Markdown provenance + --tall.png + layout shift + (+2 more)
+      const s2FullBtn = Array.from(s2OnScreen.querySelectorAll<HTMLButtonElement>('.card-toggles button')).find((b) =>
+        b.textContent?.startsWith('Full modal'),
+      )!;
+      s2FullBtn.click();
+      const s2OnFull = document.querySelector('article.card[data-scenario-id="S2"]')!;
+      s2OnFull.querySelector<HTMLButtonElement>('[data-verdict-btn="flag"]')!.click();
+      document.getElementById('btn-copy-md')!.click();
+      await Promise.resolve();
+      expect(lastCopied).toContain('Before: main · old0000 → After: feat/test · cur1234');
+      expect(lastCopied).toContain('visual-gallery/images/S2--tall.png` (Full modal)');
+      expect(lastCopied).toContain('Layout shift: Page height grew by +40 px');
+      expect(lastCopied).toContain('(+2 more)');
+      expect(lastCopied).not.toContain('S3 (FLAG)');
+
+      // 5. P1 A1 regression test: marking a card OK under Unreviewed filter must NOT focus card #1's OK button
+      document.querySelector<HTMLButtonElement>('[data-focus-key="view-mode-grid"]')!.click();
+      // Unflag S1 and S2 so S1, S2, S4 are unreviewed; filter to Unreviewed
+      document.querySelector<HTMLButtonElement>('article.card[data-scenario-id="S1"] [data-verdict-btn="flag"]')!.click();
+      document.querySelector<HTMLButtonElement>('article.card[data-scenario-id="S2"] [data-verdict-btn="flag"]')!.click();
+      document.querySelector<HTMLButtonElement>('[data-focus-key="filter-unreviewed"]')!.click();
+      const s2OkBtn = document.querySelector<HTMLButtonElement>('article.card[data-scenario-id="S2"] [data-verdict-btn="ok"]')!;
+      s2OkBtn.focus();
+      s2OkBtn.click();
+      expect(document.activeElement?.getAttribute('data-verdict-btn')).not.toBe('ok');
+      expect(document.activeElement?.getAttribute('data-scenario-id')).toBe('S4');
+      // Restore filter to All
+      document.querySelector<HTMLButtonElement>('[data-focus-key="filter-all"]')!.click();
+
+      // 6. Workspace focus restoration captures data-focus-key BEFORE ws.replaceChildren()
+      const gridBtn = document.querySelector<HTMLButtonElement>('[data-focus-key="view-mode-grid"]')!;
+      gridBtn.focus();
+      gridBtn.click();
+      expect(document.activeElement?.getAttribute('data-focus-key')).toBe('view-mode-grid');
+
+      // 7. Searching with 0 matches in smart:issues shows Clear filters (never "All automated checks passed")
+      const issuesRailBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('#rail-smart .rail-item')).find(
+        (b) => b.textContent?.includes('Changed / Warnings'),
+      )!;
+      issuesRailBtn.click();
+      const searchEl = document.getElementById('search-input') as HTMLInputElement;
+      searchEl.value = 'zzzz-no-match';
+      searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+      const emptyBox = document.querySelector('.empty')!;
+      expect(emptyBox.textContent).toContain('No screens match this filter or search.');
+      expect(emptyBox.textContent).not.toContain('All automated checks passed');
+      const clearBtn = emptyBox.querySelector<HTMLButtonElement>('button')!;
+      expect(clearBtn.textContent).toBe('Clear filters');
+      clearBtn.click();
+
+      // 8. Focus mode on partial failed capture S4 (head: null, base present) does NOT throw
+      document.querySelector<HTMLButtonElement>('[data-focus-key="view-mode-focus"]')!.click();
+      for (let step = 0; step < 4; step += 1) {
+        if (document.querySelector('.inspector h3')?.textContent === 'Partial Failed Capture') break;
+        document.querySelector<HTMLButtonElement>('[data-focus-key="focus-next"]')?.click();
+      }
+      expect(document.querySelector('.inspector h3')?.textContent).toBe('Partial Failed Capture');
+      expect(document.querySelector('.capture-failed-box')?.textContent).toContain('After capture failed');
+
+      // 9. Zoom modal opens with focus on #zoom-stage (Space flips Before/After on stage, does NOT hijack focused #zoom-close),
+      //    Tab escape pulls focus back inside zoomDialog, and Escape unlocks body scroll
+      document.querySelector<HTMLButtonElement>('[data-focus-key="view-mode-grid"]')!.click();
+      const s1StageBtn = document.querySelector<HTMLButtonElement>('article.card[data-scenario-id="S1"] .phone-stage-btn')!;
+      s1StageBtn.click(); // clicking screenshot in Grid opens Zoom directly
+      expect(document.getElementById('zoom-modal')?.classList.contains('open')).toBe(true);
+      expect(document.body.style.overflow).toBe('hidden');
+      expect(document.activeElement?.id).toBe('zoom-stage');
+      expect(document.getElementById('zoom-stage')?.getAttribute('tabindex')).toBe('0');
+
+      const titleOnOpen = document.getElementById('zoom-title')?.textContent;
+      document.getElementById('zoom-stage')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      expect(document.getElementById('zoom-title')?.textContent).not.toBe(titleOnOpen);
+
+      const titleBeforeCloseSpace = document.getElementById('zoom-title')?.textContent;
+      const closeBtn = document.getElementById('zoom-close') as HTMLButtonElement;
+      closeBtn.focus();
+      closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      expect(document.getElementById('zoom-title')?.textContent).toBe(titleBeforeCloseSpace);
+
+      // Escaped focus on document.body is pulled back inside zoomDialog on Tab
+      closeBtn.blur();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      expect(document.getElementById('zoom-dialog-content')?.contains(document.activeElement)).toBe(true);
+
+      // Escape closes Zoom and restores body scroll
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      expect(document.getElementById('zoom-modal')?.classList.contains('open')).toBe(false);
+      expect(document.body.style.overflow).toBe('');
+    } finally {
+      window.scrollTo = origScrollTo;
+      HTMLElement.prototype.scrollTo = origElScrollTo;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard });
+      document.body.innerHTML = '';
+      document.body.style.overflow = '';
+      localStorage.clear();
     }
   });
 });

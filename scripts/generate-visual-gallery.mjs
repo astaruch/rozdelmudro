@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analyzeVisualDiffCapture } from './visual-diff-regions.mjs';
 
 const ROOT_DIR = process.cwd();
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
@@ -33,12 +34,26 @@ const TEST_RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const RESULTS_JSON_PATH = resolve(GALLERY_DIR, 'playwright-results.json');
 const COVERAGE_SUMMARY_PATH = resolve(ROOT_DIR, 'coverage-visual', 'summary.json');
 
+function sanitizeLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  return Array.from(raw, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || code === 127 ? ' ' : ch;
+  })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+}
+
 function parseArgs(argv) {
   const opts = {
     mode: 'gallery',
     baseRef: '',
     compareBase: '',
     headSha: '',
+    baseLabel: '',
+    headLabel: '',
     baseBuildId: '',
     headBuildId: '',
     scenarios: '',
@@ -50,6 +65,8 @@ function parseArgs(argv) {
     else if (arg.startsWith('--base-ref=')) opts.baseRef = arg.slice('--base-ref='.length);
     else if (arg.startsWith('--compare-base=')) opts.compareBase = arg.slice('--compare-base='.length);
     else if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
+    else if (arg.startsWith('--base-label=')) opts.baseLabel = sanitizeLabel(arg.slice('--base-label='.length));
+    else if (arg.startsWith('--head-label=')) opts.headLabel = sanitizeLabel(arg.slice('--head-label='.length));
     else if (arg.startsWith('--base-build-id=')) opts.baseBuildId = arg.slice('--base-build-id='.length);
     else if (arg.startsWith('--head-build-id=')) opts.headBuildId = arg.slice('--head-build-id='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
@@ -57,6 +74,104 @@ function parseArgs(argv) {
     else if (arg === '--identical-bundle=1') opts.identicalBundle = true;
   }
   return opts;
+}
+
+export function validateSafeImageSrc(src) {
+  return typeof src === 'string' && /^images\/[^/\\]+\.png$/.test(src);
+}
+
+export function formatFeedbackRegionsLine(regions, activeRegionId = null, omittedCount = 0) {
+  if (!Array.isArray(regions) || regions.length === 0) return '';
+  const parts = regions.map((r) => {
+    const marker = activeRegionId === r.id ? '*' : '';
+    const px = Number.isFinite(r.pixels) ? r.pixels : 0;
+    const tinySuffix = r.isLikelyAntialias
+      ? ' · tiny'
+      : r.kind === 'inserted'
+        ? ` · +${r.bandHeight || r.h} px inserted`
+        : r.kind === 'added'
+          ? ' · added'
+          : r.kind === 'removed'
+            ? ` · −${r.bandHeight || r.h} px removed`
+            : '';
+    const yCoord = typeof r.headY === 'number' ? r.headY : r.y;
+    return `#${r.id}${marker} (${px} px @ ${r.x},${yCoord} ${r.w}×${r.h}${tinySuffix})`;
+  });
+  const extra = omittedCount && omittedCount > 0 ? ` (+${omittedCount} more)` : '';
+  return `  - Diff regions: ${parts.join(', ')}${extra}`;
+}
+
+/**
+ * Builds structured `captures[]` (`primary` + optional `tall`) with per-image PNG IHDR
+ * dimensions and build-time diff-region overlays for changed captures.
+ */
+export function buildScenarioCaptures({
+  diffStatus,
+  imagePath,
+  baseImagePath,
+  diffImagePath,
+  tallImagePath,
+  tallBaseImagePath,
+  tallDiffImagePath,
+  tallModal = false,
+  primaryDiffPixels = 0,
+  galleryDir = GALLERY_DIR,
+}) {
+  const resolveRel = (rel) => (rel ? resolve(galleryDir, rel) : null);
+  const analyzeOne = ({ kind, label, head, base, diff, fallbackPixels }) => {
+    const shouldExtractRegions = diffStatus === 'changed' && Boolean(diff);
+    const analysis = analyzeVisualDiffCapture({
+      basePath: resolveRel(base),
+      headPath: resolveRel(head),
+      diffPath: shouldExtractRegions ? resolveRel(diff) : null,
+    });
+    const effectivePixels =
+      analysis.changedPixels > 0
+        ? analysis.changedPixels
+        : diff
+          ? fallbackPixels
+          : 0;
+    return {
+      kind,
+      label,
+      base: base || null,
+      head: head || null,
+      diff: diff || null,
+      baseDims: analysis.baseDims,
+      headDims: analysis.headDims,
+      diffDims: analysis.diffDims,
+      diffPixels: effectivePixels,
+      diffRegions: analysis.regions,
+      omittedRegionCount: analysis.omittedRegionCount,
+      layoutShift: analysis.layoutShift,
+    };
+  };
+
+  const captures = [
+    analyzeOne({
+      kind: 'primary',
+      label: 'Screen',
+      head: imagePath,
+      base: baseImagePath,
+      diff: diffImagePath,
+      fallbackPixels: primaryDiffPixels,
+    }),
+  ];
+
+  if (tallModal || tallImagePath || tallBaseImagePath || tallDiffImagePath) {
+    captures.push(
+      analyzeOne({
+        kind: 'tall',
+        label: 'Full modal',
+        head: tallImagePath,
+        base: tallBaseImagePath,
+        diff: tallDiffImagePath,
+        fallbackPixels: diffImagePath ? 0 : primaryDiffPixels,
+      }),
+    );
+  }
+
+  return captures;
 }
 
 /**
@@ -295,16 +410,18 @@ function escapeJsonForScript(obj) {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function buildHtml(manifest) {
+export function buildHtml(manifest) {
   const serialized = escapeJsonForScript(manifest);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none';" />
 <title>RozdelMúdro Visual Review Workbench</title>
 <style>
   :root {
+    color-scheme: light;
     --bg: #f1f5f9;
     --surface: #ffffff;
     --subtle: #f8fafc;
@@ -320,11 +437,17 @@ function buildHtml(manifest) {
     --danger: #be123c;
     --danger-soft: #ffe4e6;
     --danger-hover: #fecdd3;
-    --warn: #b45309;
+    --warn: #92400e;
     --warn-soft: #fef3c7;
     --info: #0369a1;
     --info-soft: #e0f2fe;
     --info-border: #0284c7;
+    --diff-stroke: #dc2626;
+    --diff-badge-bg: #b91c1c;
+    --diff-insert-stroke: #0369a1;
+    --diff-insert-badge-bg: #0369a1;
+    --diff-badge-fg: #ffffff;
+    --diff-halo: #ffffff;
     --topbar-h: 58px;
   }
   * { box-sizing: border-box; }
@@ -342,22 +465,23 @@ function buildHtml(manifest) {
     outline-offset: 2px;
   }
 
-  /* Compact 1-row top app bar */
+  /* Compact top app bar (wraps cleanly on narrow viewports; static min-height avoids --topbar-h CSS ratchet) */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 40;
-    height: var(--topbar-h);
+    min-height: 58px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
-    padding: 0 16px;
+    padding: 8px 16px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
   }
-  .brand { min-width: 0; display: flex; align-items: baseline; gap: 10px; }
-  .brand h1 { margin: 0; font-size: 15px; font-weight: 700; white-space: nowrap; }
+  .brand { min-width: 0; flex: 1 1 180px; display: flex; align-items: baseline; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .brand-meta {
     font-size: 12px;
     color: var(--muted);
@@ -365,7 +489,7 @@ function buildHtml(manifest) {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .topbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
   .search-input {
     border: 1px solid var(--input-border);
     border-radius: 8px;
@@ -404,18 +528,40 @@ function buildHtml(manifest) {
   .btn.danger-solid:hover { background: #9f1239; }
   .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); font-weight: 500; padding: 4px 8px; min-height: 30px; }
   .btn.ghost:hover { background: var(--panel-tint); color: var(--text); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
 
   .toast {
-    font-size: 12px;
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    z-index: 95;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--accent-text);
     background: var(--accent-soft);
     border: 1px solid var(--accent);
-    padding: 3px 9px;
+    padding: 6px 12px;
     border-radius: 999px;
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
     display: none;
   }
   .toast.show { display: inline-flex; }
+  .toast.error {
+    color: var(--danger);
+    background: var(--danger-soft);
+    border-color: var(--danger);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
 
   /* More menu popover */
   .menu-wrap { position: relative; }
@@ -541,6 +687,11 @@ function buildHtml(manifest) {
     display: flex;
     flex-direction: column;
     gap: 18px;
+    container-type: inline-size;
+    container-name: ws;
+  }
+  .workspace.wide-sbs {
+    max-width: 1640px;
   }
   .flow-header {
     display: flex;
@@ -554,10 +705,11 @@ function buildHtml(manifest) {
   .flow-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .segmented {
     display: inline-flex;
+    flex-wrap: wrap;
     border: 1px solid var(--input-border);
     border-radius: 9px;
-    overflow: hidden;
     background: var(--surface);
+    max-width: 100%;
   }
   .segmented button {
     border: 0;
@@ -568,8 +720,13 @@ function buildHtml(manifest) {
     font-weight: 600;
     cursor: pointer;
     color: var(--muted);
+    border-radius: 7px;
   }
-  .segmented button + button { border-left: 1px solid var(--border); }
+  .segmented button:focus-visible {
+    outline: 2px solid var(--info-border);
+    outline-offset: -2px;
+  }
+  .segmented button + button { border-left: 1px solid var(--border); border-top-left-radius: 0; border-bottom-left-radius: 0; }
   .segmented button.active { background: var(--text); color: var(--surface); }
 
   /* Auto-generated Flow Map panel */
@@ -612,24 +769,29 @@ function buildHtml(manifest) {
   .svg-node:focus-visible .node-ring { stroke: var(--info-border); stroke-width: 3; }
   .svg-node:hover .node-box { stroke: var(--info-border); stroke-width: 2.2; }
 
-  /* Grid Mode */
+  /* Grid & 1-Column Side-by-Side Mode */
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-    gap: 20px;
+    gap: 22px;
     align-items: start;
+  }
+  .grid.mode-sbs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
   }
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-left: 4px solid var(--border);
     border-radius: 12px;
-    overflow: hidden;
+    overflow: clip;
     display: flex;
     flex-direction: column;
     scroll-margin-top: calc(var(--topbar-h) + 18px);
     transition: box-shadow 180ms ease;
   }
+  .card.expanded-sbs { grid-column: 1 / -1; }
   .card.state-ok { border-left-color: var(--accent); }
   .card.state-flag { border-left-color: var(--danger); background: #fffcfd; }
   .card.state-i18n { border-left-color: var(--info-border); background: #f8fcff; }
@@ -639,6 +801,40 @@ function buildHtml(manifest) {
     border-bottom: 1px solid var(--border);
     background: var(--subtle);
   }
+  .card-head.sticky-head {
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 15;
+    padding: 8px 14px;
+    box-shadow: 0 1px 0 var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .card-head-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+  .card-head.sticky-head .card-title { font-size: 14px; }
+  .card-head.sticky-head .pills { margin-top: 0; }
+  .card-head-quick {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .card-head-quick .triage-row .btn { min-height: 30px; padding: 3px 9px; font-size: 11.5px; }
+  .card-body-meta {
+    padding: 8px 14px 0;
+  }
+  .card-body-meta .card-summary { margin: 0; }
   .card-top {
     display: flex;
     align-items: flex-start;
@@ -653,7 +849,7 @@ function buildHtml(manifest) {
     font-weight: 600;
     color: var(--muted);
     background: var(--panel-tint);
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border);
     border-radius: 6px;
     padding: 2px 6px;
     cursor: pointer;
@@ -691,9 +887,9 @@ function buildHtml(manifest) {
     margin: 12px 14px;
     padding: 12px;
     border-radius: 10px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border);
     background: var(--panel-tint);
-    cursor: zoom-in;
+    cursor: pointer;
   }
   .phone-stage-btn:hover { border-color: var(--info-border); }
   .capture-failed-box {
@@ -717,13 +913,300 @@ function buildHtml(manifest) {
   }
   .phone-stage-btn img {
     width: 100%;
-    max-width: 340px;
+    max-width: 360px;
     height: auto;
     display: block;
     border-radius: 6px;
     box-shadow: 0 3px 12px rgba(15, 23, 42, 0.14);
     background: #fff;
   }
+
+  /* Side-by-Side card stage & diff-region overlays */
+  .sbs-stage {
+    margin: 12px 14px;
+    padding: 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--panel-tint);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .sbs-pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+    justify-items: center;
+  }
+  .sbs-pair.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .sbs-pair.single-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sbs-frame {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    max-width: 420px;
+  }
+  .sbs-frame-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 10px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sbs-frame-btn {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    cursor: zoom-in;
+    display: block;
+    width: 100%;
+    max-width: 420px;
+    border-radius: 8px;
+  }
+  .sbs-frame-btn:focus-visible { outline: 2px solid var(--info-border); outline-offset: 3px; }
+  .sbs-missing-panel {
+    width: 100%;
+    max-width: 420px;
+    min-height: 200px;
+    padding: 20px 16px;
+    border-radius: 10px;
+    border: 1.5px dashed var(--input-border);
+    background: var(--surface);
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .sbs-missing-panel strong { color: var(--text); font-size: 13.5px; }
+  .sbs-same-banner {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 6px 10px;
+    text-align: center;
+  }
+  .img-overlay-wrap {
+    position: relative;
+    display: block;
+    width: 100%;
+    max-width: 420px;
+    line-height: 0;
+    border-radius: 8px;
+    overflow: visible;
+  }
+  .img-overlay-wrap img {
+    width: 100%;
+    max-width: 420px;
+    height: auto;
+    display: block;
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
+    background: #fff;
+  }
+  .diff-overlay-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+  }
+  body.overlays-hidden .diff-overlay-svg,
+  body.overlays-peek .diff-overlay-svg {
+    opacity: 0;
+  }
+  .diff-region-halo {
+    fill: none;
+    stroke: var(--diff-halo);
+    stroke-width: 6px;
+    vector-effect: non-scaling-stroke;
+  }
+  .diff-region-stroke {
+    fill: none;
+    stroke: var(--diff-stroke);
+    stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
+  }
+  .diff-region.diff-kind-inserted .diff-region-stroke,
+  .diff-region.diff-kind-removed .diff-region-stroke {
+    stroke: var(--diff-insert-stroke);
+    stroke-dasharray: 6 3;
+  }
+  .diff-region.region-active .diff-region-halo {
+    stroke-width: 8px;
+  }
+  .diff-region.region-active .diff-region-stroke {
+    stroke-width: 3.5px;
+    fill: none;
+  }
+  .diff-seam-halo {
+    stroke: var(--diff-halo);
+    stroke-width: 5px;
+    vector-effect: non-scaling-stroke;
+  }
+  .diff-seam-line {
+    stroke: var(--diff-insert-stroke);
+    stroke-width: 2px;
+    stroke-dasharray: 6 3;
+    vector-effect: non-scaling-stroke;
+  }
+  .diff-badge-rect {
+    fill: var(--diff-badge-bg);
+    stroke: var(--diff-halo);
+  }
+  .diff-badge-rect.kind-insert {
+    fill: var(--diff-insert-badge-bg);
+  }
+  .diff-badge-text {
+    fill: var(--diff-badge-fg);
+    font-weight: 700;
+    font-family: ui-sans-serif, system-ui, sans-serif;
+  }
+  @keyframes rm-region-pulse {
+    0%, 100% { stroke-opacity: 1; }
+    50% { stroke-opacity: 0.45; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .diff-region.region-active .diff-region-stroke {
+      animation: rm-region-pulse 1.1s ease-in-out 2;
+    }
+  }
+  .page-ends-marker {
+    margin-top: 6px;
+    width: 100%;
+    border-top: 2px dashed var(--diff-insert-stroke);
+    padding-top: 4px;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--diff-insert-badge-bg);
+    line-height: 1.3;
+  }
+  .region-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px 0;
+  }
+  .region-bar.in-spotlight { padding: 0; }
+  .region-chip {
+    border: 1px solid var(--input-border);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 3px 9px;
+    min-height: 28px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .region-chip:hover { background: var(--panel-tint); }
+  .region-chip.active {
+    background: var(--text);
+    color: var(--surface);
+    border-color: var(--text);
+  }
+  .region-chip-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--diff-badge-bg);
+    color: var(--diff-badge-fg);
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .region-chip-badge.kind-insert {
+    background: var(--diff-insert-badge-bg);
+  }
+  .region-omitted {
+    font-size: 11.5px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .region-hint {
+    margin: 8px 14px 0;
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .region-hint.in-spotlight { margin: 0; }
+  .ws-banner {
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--info-border);
+    border-left: 4px solid var(--info-border);
+    background: var(--info-soft);
+    color: var(--info);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.45;
+  }
+  .ws-banner.error {
+    border-color: var(--danger);
+    border-left-color: var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .shift-banner {
+    margin: 8px 14px 0;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--info-border);
+    border-left: 4px solid var(--info-border);
+    background: var(--info-soft);
+    color: var(--info);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .shift-banner.in-spotlight { margin: 0; }
+  .stale-verdict-banner {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid #b45309;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 11.5px;
+    font-weight: 700;
+  }
+  .menu-toggle-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border-radius: 8px;
+  }
+  .menu-toggle-label:hover { background: var(--panel-tint); }
+  .menu-toggle-label input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 
   .triage {
     padding: 0 14px 14px;
@@ -760,12 +1243,15 @@ function buildHtml(manifest) {
     min-height: 60px;
   }
 
-  /* Focus Mode (Spotlight + Inspector) */
+  /* Focus Mode (Spotlight + Container-Query Responsive Inspector) */
   .focus-shell {
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+    grid-template-columns: minmax(0, 1fr) 320px;
     gap: 20px;
     align-items: start;
+  }
+  .focus-shell.three-col {
+    grid-template-columns: minmax(0, 1fr);
   }
   .spotlight-card {
     background: var(--surface);
@@ -775,6 +1261,7 @@ function buildHtml(manifest) {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
   }
   .spotlight-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
   .spotlight-canvas {
@@ -783,25 +1270,18 @@ function buildHtml(manifest) {
     border-radius: 10px;
     padding: 16px;
     display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    gap: 14px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
   }
-  .spotlight-frame { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 100%; }
-  .spotlight-frame-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .spotlight-frame img {
-    width: 100%;
-    max-width: 393px;
-    height: auto;
-    border-radius: 8px;
-    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
-    background: #fff;
-    cursor: zoom-in;
-  }
+  .spotlight-canvas .sbs-pair { width: 100%; }
+  .spotlight-frame { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; max-width: 420px; }
+  .spotlight-frame-label { font-size: 11.5px; font-weight: 700; color: var(--text); }
   .inspector {
     position: sticky;
     top: calc(var(--topbar-h) + 16px);
+    max-height: calc(100vh - var(--topbar-h) - 32px);
+    overflow-y: auto;
     background: var(--surface);
     border: 1px solid var(--border);
     border-left: 4px solid var(--border);
@@ -811,6 +1291,40 @@ function buildHtml(manifest) {
     flex-direction: column;
     gap: 14px;
   }
+  .focus-shell.three-col .inspector {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+  @container ws (min-width: 1580px) {
+    .focus-shell.three-col {
+      grid-template-columns: minmax(0, 1fr) 320px;
+    }
+    .focus-shell.three-col .inspector {
+      position: sticky;
+      top: calc(var(--topbar-h) + 16px);
+      max-height: calc(100vh - var(--topbar-h) - 32px);
+      overflow-y: auto;
+    }
+  }
+  @container ws (max-width: 1160px) {
+    .focus-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .inspector {
+      position: static;
+      max-height: none;
+      overflow-y: visible;
+    }
+  }
+  @container ws (max-width: 680px) {
+    .sbs-pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sbs-pair.cols-3 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
   .inspector.state-ok { border-left-color: var(--accent); }
   .inspector.state-flag { border-left-color: var(--danger); }
   .inspector.state-i18n { border-left-color: var(--info-border); }
@@ -818,6 +1332,7 @@ function buildHtml(manifest) {
   .inspector h3 { margin: 2px 0 4px; font-size: 18px; }
   .journey-links { display: flex; flex-direction: column; gap: 6px; }
   .journey-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .journey-btn { min-height: 28px; padding: 2px 8px; font-size: 12px; }
   .inspector-sep { height: 1px; background: var(--border); }
   .tech-details summary { font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; padding: 4px 0; }
   .tech-grid { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
@@ -834,22 +1349,85 @@ function buildHtml(manifest) {
     border-radius: 12px;
   }
 
-  /* Zoom Modal */
+  /* Zoom Modal (Before/After/Diff parity, 1x-8x scale, SVG diff overlay) */
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.8);
+    background: rgba(15, 23, 42, 0.84);
     display: none;
-    align-items: flex-start;
+    align-items: center;
     justify-content: center;
-    overflow: auto;
-    padding: 24px;
+    padding: 16px;
     z-index: 80;
   }
   .modal-backdrop.open { display: flex; }
-  .modal-content { background: var(--surface); border-radius: 12px; padding: 12px; max-width: 96vw; }
-  .modal-caption { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
-  .modal-content img { display: block; max-width: 90vw; height: auto; cursor: zoom-out; border-radius: 6px; }
+  .modal-content {
+    background: var(--surface);
+    border-radius: 12px;
+    padding: 12px;
+    width: min(96vw, 1440px);
+    height: 94dvh;
+    max-height: 94dvh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .modal-caption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .zoom-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .zoom-controls .btn { min-height: 32px; padding: 4px 9px; font-size: 12px; }
+  .zoom-region-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .zoom-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--panel-tint);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    display: flex;
+    justify-content: flex-start;
+    align-items: flex-start;
+  }
+  .zoom-stage:focus-visible {
+    outline: 2px solid var(--info-border);
+    outline-offset: -2px;
+  }
+  .zoom-canvas {
+    position: relative;
+    display: inline-block;
+    line-height: 0;
+    flex-shrink: 0;
+    margin: 0 auto;
+  }
+  .zoom-canvas img {
+    display: block;
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 4px 20px rgba(15, 23, 42, 0.2);
+  }
+  .zoom-canvas.pixelated img {
+    image-rendering: pixelated;
+  }
 
   /* Coverage View */
   .cov-banner { border: 1px solid #d97706; border-left: 4px solid #b45309; background: #fef3c7; color: #78350f; border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; }
@@ -881,16 +1459,59 @@ function buildHtml(manifest) {
   .cov-chip:hover { background: #e0f2fe; border-color: #0284c7; }
   .cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 
+  @media (pointer: coarse), (max-width: 960px) {
+    .btn,
+    .btn.ghost,
+    .segmented button,
+    .region-chip,
+    .triage-row .btn,
+    .card-head-quick .triage-row .btn,
+    .card-toggles .btn,
+    .zoom-controls .btn,
+    .journey-btn,
+    .tag-btn,
+    .id-chip,
+    .cov-chip,
+    .menu-toggle-label,
+    .search-input {
+      min-height: 44px;
+    }
+    #btn-more { min-width: 44px; justify-content: center; }
+  }
+
   @media (max-width: 960px) {
     .shell { grid-template-columns: 1fr; }
     .rail { display: none; }
     .mobile-flow-bar { display: flex; }
     .brand-meta { display: none; }
-    .search-input { width: 140px; }
+    .search-input { width: 150px; }
     .focus-shell { grid-template-columns: 1fr; }
-    .inspector { position: static; }
+    .inspector { position: static; max-height: none; overflow-y: visible; }
     .workspace { padding: 14px; }
     .grid { grid-template-columns: 1fr; }
+    .sbs-pair, .sbs-pair.cols-3 { grid-template-columns: 1fr; }
+  }
+
+  @media (max-width: 600px) {
+    .topbar-actions { width: 100%; }
+    .search-input { flex: 1 1 140px; width: auto; }
+  }
+
+  @media (forced-colors: active) {
+    .segmented button.active,
+    .btn.active,
+    .btn.ok-active,
+    .btn.flag-active,
+    .btn.i18n-active,
+    .rail-item.active,
+    .region-chip.active,
+    .tag-btn.selected {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+      border-color: Highlight;
+    }
+    .progress-fill { background-color: Highlight; }
+    .diff-overlay-svg { forced-color-adjust: none; }
   }
 </style>
 </head>
@@ -901,20 +1522,27 @@ function buildHtml(manifest) {
     <span class="brand-meta" id="brand-meta"></span>
   </div>
   <div class="topbar-actions">
-    <span class="toast" id="toast" role="status" aria-live="polite"></span>
     <input type="search" class="search-input" id="search-input" placeholder="Search screen..." aria-label="Search screens" />
     <button type="button" class="btn primary" id="btn-copy-md">Copy Feedback (0)</button>
     <div class="menu-wrap">
-      <button type="button" class="btn" id="btn-more" aria-expanded="false" aria-haspopup="menu" aria-label="More export options">⋯</button>
-      <div class="menu-popover" id="more-menu" role="menu">
-        <button type="button" class="btn" id="btn-copy-json" role="menuitem">Copy Feedback (JSON)</button>
-        <button type="button" class="btn" id="btn-download" role="menuitem">Download review-flags.json</button>
-        <div class="menu-sep"></div>
-        <button type="button" class="btn danger-outline" id="btn-clear" role="menuitem">Clear all flags</button>
+      <button type="button" class="btn" id="btn-more" aria-expanded="false" aria-controls="more-menu" aria-label="More options">⋯</button>
+      <div class="menu-popover" id="more-menu">
+        <button type="button" class="btn" id="btn-copy-json">Copy Feedback (JSON)</button>
+        <button type="button" class="btn" id="btn-download">Download review-flags.json</button>
+        <div class="menu-sep" aria-hidden="true"></div>
+        <label class="menu-toggle-label">
+          <input type="checkbox" id="toggle-shortcuts" checked />
+          <span>Single-key shortcuts (O/F/C/H/V/B/A)</span>
+        </label>
+        <div class="menu-sep" aria-hidden="true"></div>
+        <button type="button" class="btn" id="btn-clear-stale" style="display:none;">Clear stale verdicts (0)</button>
+        <button type="button" class="btn danger-outline" id="btn-clear">Clear all verdicts &amp; notes</button>
       </div>
     </div>
   </div>
 </header>
+<div class="toast" id="toast" aria-hidden="true"></div>
+<div class="sr-only" id="sr-live" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <div class="mobile-flow-bar">
   <label for="mobile-flow-select" style="font-size:12px;font-weight:700;color:var(--muted);">View</label>
@@ -944,12 +1572,18 @@ function buildHtml(manifest) {
 </div>
 
 <div class="modal-backdrop" id="zoom-modal" role="dialog" aria-modal="true" aria-labelledby="zoom-title">
-  <div class="modal-content">
+  <div class="modal-content" id="zoom-dialog-content">
     <div class="modal-caption">
       <span id="zoom-title"></span>
+      <div class="zoom-controls" id="zoom-toolbar"></div>
       <button type="button" class="btn" id="zoom-close">Close (Esc)</button>
     </div>
-    <img id="zoom-img" alt="Zoomed screenshot" />
+    <div class="zoom-region-bar" id="zoom-regions"></div>
+    <div class="zoom-stage" id="zoom-stage" tabindex="0" role="region" aria-label="Zoomed screenshot viewport">
+      <div class="zoom-canvas" id="zoom-canvas">
+        <img id="zoom-img" alt="Zoomed screenshot" />
+      </div>
+    </div>
   </div>
 </div>
 
@@ -958,7 +1592,33 @@ function buildHtml(manifest) {
   const MANIFEST = ${serialized};
   const STORAGE_KEY = 'rm_visual_review_flags_v1';
   const MAP_COLLAPSED_KEY = 'rm_visual_map_collapsed_v1';
+  const VIEW_MODE_KEY = 'rm_visual_view_mode_v1';
+  const SHORTCUTS_KEY = 'rm_visual_shortcuts_v1';
   const TAGS = ['layout', 'spacing', 'clipping', 'contrast', 'copy', 'bug'];
+  const CAN_COMPARE = MANIFEST.mode !== 'gallery' && !MANIFEST.identicalBundle;
+  const CURRENT_HEAD_SHA = String(MANIFEST.headSha || '');
+  const CURRENT_HEAD_BUILD_ID = String(MANIFEST.headBuildId || '');
+
+  const escSel = (id) =>
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(id))
+      : String(id).replace(/[^A-Za-z0-9_-]/g, '');
+
+  const isSafeImgSrc = (src) =>
+    typeof src === 'string' && /^images\\/[^/\\\\]+\\.png$/.test(src);
+
+  const prefersReducedMotion = () =>
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const beforeFrameTitle = () =>
+    MANIFEST.baseDisplayLabel ? 'Before (' + MANIFEST.baseDisplayLabel + ')' : 'Before';
+  const afterFrameTitle = () =>
+    MANIFEST.mode === 'gallery'
+      ? 'Capture'
+      : MANIFEST.headDisplayLabel
+        ? 'After (' + MANIFEST.headDisplayLabel + ')'
+        : 'After';
 
   const flowMap = new Map();
   for (const f of MANIFEST.flows || []) flowMap.set(f.id, f);
@@ -977,9 +1637,39 @@ function buildHtml(manifest) {
     }
   }
 
-  let activeScope = orderedFlowIds.length > 0 ? 'flow:' + orderedFlowIds[0] : 'smart:flagged';
+  const hasInitialIssues =
+    MANIFEST.mode === 'diff' &&
+    (MANIFEST.scenarios || []).some(
+      (s) =>
+        s.diffStatus === 'changed' ||
+        s.diffStatus === 'failed' ||
+        s.diffStatus === 'new-no-baseline' ||
+        s.diffStatus === 'base-failed' ||
+        (s.metrics && (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1 || s.metrics.axeViolations > 0 || (s.metrics.consoleErrors && s.metrics.consoleErrors.length > 0))),
+    );
+  let activeScope = hasInitialIssues
+    ? 'smart:issues'
+    : orderedFlowIds.length > 0
+      ? 'flow:' + orderedFlowIds[0]
+      : 'smart:flagged';
   let localFilter = 'all'; // all | unreviewed | flagged | issues
-  let viewMode = 'grid';   // grid | focus
+  let viewMode = (() => {
+    try {
+      const saved = localStorage.getItem(VIEW_MODE_KEY);
+      if (saved === 'grid' || saved === 'focus') return saved;
+      if (saved === 'sbs' && CAN_COMPARE) return 'sbs';
+    } catch { /* ignore */ }
+    return hasInitialIssues && CAN_COMPARE ? 'sbs' : 'grid';
+  })();
+  let focusCompareMode = CAN_COMPARE ? 'sbs' : 'after'; // before | after | sbs | diff
+  let showOverlays = true;
+  let showThirdDiffCol = false;
+  let shortcutsEnabled = (() => {
+    try {
+      const raw = localStorage.getItem(SHORTCUTS_KEY);
+      return raw === null ? true : raw === '1';
+    } catch { return true; }
+  })();
   let focusedId = null;
   let searchQuery = '';
   let clearConfirmArmed = false;
@@ -988,10 +1678,20 @@ function buildHtml(manifest) {
     try { return localStorage.getItem(MAP_COLLAPSED_KEY) === '1'; } catch { return false; }
   })();
 
+  const saveViewMode = (mode) => {
+    if (viewMode !== mode) {
+      for (const k of Object.keys(cardViewState)) delete cardViewState[k];
+      for (const k of Object.keys(expandedSbsCards)) delete expandedSbsCards[k];
+    }
+    viewMode = mode;
+    try { localStorage.setItem(VIEW_MODE_KEY, mode); } catch { /* ignore */ }
+  };
+
   const loadFlags = () => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : {};
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch { return {}; }
   };
   let flags = loadFlags();
@@ -1000,6 +1700,11 @@ function buildHtml(manifest) {
   };
 
   const cardViewState = {};
+  const expandedSbsCards = {};
+  const captureKindByScenario = {};
+  const activeRegionByScenario = {};
+  const expandedRegionsByScenario = {};
+  const narrowFlipByScenario = {};
   const noteOpenState = {};
 
   const el = (tag, attrs = {}, children = []) => {
@@ -1026,15 +1731,99 @@ function buildHtml(manifest) {
   };
 
   let toastTimer = null;
-  const showToast = (msg) => {
+  const showToast = (msg, isError) => {
     const t = document.getElementById('toast');
-    t.textContent = msg;
-    t.classList.add('show');
+    const sr = document.getElementById('sr-live');
+    if (t) {
+      t.textContent = msg;
+      t.classList.toggle('error', Boolean(isError));
+      t.classList.add('show');
+    }
+    if (sr) {
+      sr.textContent = '';
+      sr.textContent = msg;
+    }
     if (toastTimer) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => t.classList.remove('show'), 2200);
+    toastTimer = window.setTimeout(() => {
+      if (t) t.classList.remove('show');
+    }, 2400);
   };
 
-  const getStatus = (id) => (flags[id] && flags[id].status) || 'unreviewed';
+  const getScenarioCaptures = (s) => {
+    if (Array.isArray(s.captures) && s.captures.length > 0) return s.captures;
+    const list = [
+      {
+        kind: 'primary',
+        label: 'Screen',
+        base: s.baseImagePath || null,
+        head: s.imagePath || null,
+        diff: s.diffImagePath || null,
+        baseDims: null,
+        headDims: null,
+        diffDims: null,
+        diffPixels: s.diffPixels || 0,
+        diffRegions: [],
+        omittedRegionCount: 0,
+        layoutShift: null,
+      },
+    ];
+    if (s.tallImagePath || s.tallBaseImagePath || s.tallDiffImagePath) {
+      list.push({
+        kind: 'tall',
+        label: 'Full modal',
+        base: s.tallBaseImagePath || null,
+        head: s.tallImagePath || null,
+        diff: s.tallDiffImagePath || null,
+        baseDims: null,
+        headDims: null,
+        diffDims: null,
+        diffPixels: 0,
+        diffRegions: [],
+        omittedRegionCount: 0,
+        layoutShift: null,
+      });
+    }
+    return list;
+  };
+
+  const getDefaultCaptureKind = (s) => {
+    const caps = getScenarioCaptures(s);
+    const primary = caps.find((c) => c.kind === 'primary') || caps[0];
+    const tall = caps.find((c) => c.kind === 'tall');
+    if (tall && !primary.diff && tall.diff) return 'tall';
+    if (tall && (primary.diffPixels || 0) === 0 && (tall.diffPixels || 0) > 0) return 'tall';
+    return 'primary';
+  };
+
+  const getActiveCapture = (s) => {
+    const caps = getScenarioCaptures(s);
+    const desired = captureKindByScenario[s.id] || getDefaultCaptureKind(s);
+    return caps.find((c) => c.kind === desired) || caps[0];
+  };
+
+  const isStaleVerdict = (id) => {
+    const f = flags[id];
+    if (!f || !f.status || f.status === 'unreviewed') return false;
+    if (CURRENT_HEAD_BUILD_ID && f.headBuildId) {
+      return f.headBuildId !== CURRENT_HEAD_BUILD_ID;
+    }
+    if (CURRENT_HEAD_SHA && f.headSha) {
+      return f.headSha !== CURRENT_HEAD_SHA;
+    }
+    // Legacy verdicts saved before headSha/headBuildId scoping are marked stale when current SHA is known
+    return Boolean(CURRENT_HEAD_SHA && !f.headSha && !f.headBuildId);
+  };
+
+  const getRawStatus = (id) => (flags[id] && flags[id].status) || 'unreviewed';
+  const getStatus = (id) => (isStaleVerdict(id) ? 'unreviewed' : getRawStatus(id));
+  const getStaleVerdictLabel = (id) => {
+    if (!isStaleVerdict(id)) return '';
+    const f = flags[id];
+    const stName = f.status === 'ok' ? 'OK' : f.status === 'i18n' ? 'Copy' : 'Flagged';
+    const oldSha = f.headSha ? String(f.headSha).slice(0, 12) : 'previous run';
+    return stName + ' on ' + oldSha + ' — review again';
+  };
+
   const hasRealIssue = (s) =>
     s.diffStatus === 'changed' ||
     s.diffStatus === 'failed' ||
@@ -1051,39 +1840,92 @@ function buildHtml(manifest) {
     return st === 'flag' || st === 'i18n';
   };
 
+  const hasActiveFeedbackNote = (id) => {
+    if (isStaleVerdict(id)) return false;
+    if (getStatus(id) === 'ok') return false;
+    return Boolean(flags[id] && String(flags[id].note || '').trim().length > 0);
+  };
+
   const copyText = async (text, label) => {
     try {
-      await navigator.clipboard.writeText(text);
-      showToast('Copied ' + label);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        showToast('Copied ' + label);
+        return;
+      }
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      showToast('Copied ' + label);
+      // Fall through to execCommand fallback below (e.g. file:// restrictions)
     }
+    const prevFocus = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = Boolean(document.execCommand && document.execCommand('copy'));
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+    if (ok) showToast('Copied ' + label);
+    else showToast('Copy blocked by browser — download JSON or copy manually', true);
+  };
+
+  const formatClientRegionsLine = (regions, activeId, omittedCount) => {
+    if (!Array.isArray(regions) || regions.length === 0) return '';
+    const parts = regions.map((r) => {
+      const mark = activeId === r.id ? '*' : '';
+      const px = Number.isFinite(r.pixels) ? r.pixels : 0;
+      const suffix = r.isLikelyAntialias
+        ? ' · tiny'
+        : r.kind === 'inserted'
+          ? ' · +' + (r.bandHeight || r.h) + ' px inserted'
+          : r.kind === 'added'
+            ? ' · added'
+            : r.kind === 'removed'
+              ? ' · −' + (r.bandHeight || r.h) + ' px removed'
+              : '';
+      const yCoord = typeof r.headY === 'number' ? r.headY : r.y;
+      return '#' + r.id + mark + ' (' + px + ' px @ ' + r.x + ',' + yCoord + ' ' + r.w + '×' + r.h + suffix + ')';
+    });
+    const extra = omittedCount && omittedCount > 0 ? ' (+' + omittedCount + ' more)' : '';
+    return '  - Diff regions: ' + parts.join(', ') + extra;
   };
 
   const buildFeedbackItems = () =>
     MANIFEST.scenarios
-      .filter((s) => isFlagged(s.id) || (flags[s.id] && String(flags[s.id].note || '').trim().length > 0))
+      .filter((s) => isFlagged(s.id) || hasActiveFeedbackNote(s.id))
       .map((s) => {
         const f = flags[s.id] || {};
+        const st = getStatus(s.id);
+        const cap = getActiveCapture(s);
         return {
           id: s.id,
           flow: s.flow,
           flowTitle: s.flowTitle,
           title: s.title,
-          status: f.status === 'i18n' ? 'i18n' : 'flag',
+          status: st === 'i18n' ? 'i18n' : 'flag',
           tags: Array.isArray(f.tags) ? f.tags : [],
           note: typeof f.note === 'string' ? f.note : '',
           componentFile: s.componentFile,
           imagePath: s.imagePath,
           tallImagePath: s.tallImagePath,
+          activeCaptureKind: cap.kind,
+          activeCaptureLabel: cap.label || (cap.kind === 'tall' ? 'Full modal' : 'Screen'),
+          activeCaptureImagePath: cap.head || (cap.kind === 'tall' ? s.tallImagePath : s.imagePath) || s.imagePath,
           diffStatus: s.diffStatus,
-          diffPixels: s.diffPixels,
+          diffPixels: cap.diffPixels || s.diffPixels,
+          activeRegionId: activeRegionByScenario[s.id] || null,
+          diffRegions: Array.isArray(cap.diffRegions) ? cap.diffRegions : [],
+          omittedRegionCount: Number(cap.omittedRegionCount || 0),
+          layoutShiftSummary: cap.layoutShift && cap.layoutShift.detected ? cap.layoutShift.summary : '',
         };
       });
 
@@ -1092,26 +1934,103 @@ function buildHtml(manifest) {
     if (items.length === 0) return 'No flagged visual review items.';
     const lines = [
       '# Visual Review Feedback (' + MANIFEST.viewport + ' · ' + MANIFEST.theme + ' · ' + MANIFEST.mode + ')',
-      '',
     ];
+    if (MANIFEST.mode === 'diff' && (MANIFEST.baseDisplayLabel || MANIFEST.headDisplayLabel)) {
+      lines.push(
+        '_Before: ' +
+          (MANIFEST.baseDisplayLabel || MANIFEST.baseRef || 'baseline') +
+          ' → After: ' +
+          (MANIFEST.headDisplayLabel || MANIFEST.headSha || 'current') +
+          '_',
+      );
+    }
+    lines.push('');
     for (const it of items) {
       const label = it.status === 'i18n' ? 'COPY/i18n' : 'FLAG';
       const tags = it.tags.length ? ' [' + it.tags.join(', ') + ']' : '';
+      const imgPath = it.activeCaptureImagePath || it.imagePath;
+      const capSuffix = it.activeCaptureKind === 'tall' ? ' (' + (it.activeCaptureLabel || 'Full modal') + ')' : '';
       lines.push('- **' + it.id + ' (' + label + ')' + tags + '** — ' + it.title + ' _(Flow ' + it.flow + ')_');
-      lines.push('  - File: \`' + it.componentFile + '\` · Image: \`' + (it.imagePath ? 'visual-gallery/' + it.imagePath : '(capture failed)') + '\`');
+      lines.push('  - File: \`' + it.componentFile + '\` · Image: \`' + (imgPath ? 'visual-gallery/' + imgPath : '(capture failed)') + '\`' + capSuffix);
+      if (it.layoutShiftSummary) lines.push('  - Layout shift: ' + it.layoutShiftSummary);
+      const regionLine = formatClientRegionsLine(it.diffRegions, it.activeRegionId, it.omittedRegionCount);
+      if (regionLine) lines.push(regionLine);
       if (it.note) lines.push('  - Note: ' + it.note);
     }
     return lines.join('\\n');
   };
 
+  // Toggle diff overlays in-place via body class (zero DOM teardown / zero focus loss)
+  const syncOverlayBodyClass = () => {
+    document.body.classList.toggle('overlays-hidden', !showOverlays);
+    for (const btn of document.querySelectorAll('[data-overlay-toggle="1"]')) {
+      btn.setAttribute('aria-pressed', String(showOverlays));
+      btn.classList.toggle('active', showOverlays);
+    }
+  };
+  const toggleOverlaysInPlace = () => {
+    showOverlays = !showOverlays;
+    syncOverlayBodyClass();
+  };
+  const setPeekClean = (active) => {
+    document.body.classList.toggle('overlays-peek', Boolean(active));
+  };
+
+  const syncRegionHighlightInDom = (scenarioId) => {
+    const activeId = activeRegionByScenario[scenarioId] || null;
+    const esc = escSel(scenarioId);
+    for (const g of document.querySelectorAll('.diff-overlay-svg[data-scenario-id="' + esc + '"] .diff-region')) {
+      const rid = Number(g.getAttribute('data-region-id'));
+      g.classList.toggle('region-active', activeId !== null && rid === activeId);
+    }
+    for (const chip of document.querySelectorAll('.region-chip[data-scenario-id="' + esc + '"]')) {
+      const rid = Number(chip.getAttribute('data-region-id'));
+      const isAct = activeId !== null && rid === activeId;
+      chip.classList.toggle('active', isAct);
+      chip.setAttribute('aria-pressed', String(isAct));
+    }
+  };
+
+  const selectRegionInPlace = (scenarioId, regionId, scrollContainer) => {
+    const nextId = activeRegionByScenario[scenarioId] === regionId ? null : regionId;
+    activeRegionByScenario[scenarioId] = nextId;
+    syncRegionHighlightInDom(scenarioId);
+    const esc = escSel(scenarioId);
+    if (nextId !== null) {
+      if (scrollContainer && zoomModal.classList.contains('open')) {
+        centerZoomOnRegion(nextId);
+      } else {
+        const target = document.querySelector(
+          '.diff-overlay-svg[data-scenario-id="' + esc + '"] .diff-region[data-region-id="' + nextId + '"]',
+        );
+        if (target && typeof target.scrollIntoView === 'function') {
+          const rect = target.getBoundingClientRect();
+          const isTallRegion = rect.height > window.innerHeight * 0.7;
+          target.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'instant' : 'smooth',
+            block: isTallRegion ? 'start' : 'center',
+          });
+        }
+      }
+    }
+  };
+
   // Top bar bindings
   const moreBtn = document.getElementById('btn-more');
   const moreMenu = document.getElementById('more-menu');
+  const shortcutsCheckbox = document.getElementById('toggle-shortcuts');
+  shortcutsCheckbox.checked = shortcutsEnabled;
+  shortcutsCheckbox.addEventListener('change', (e) => {
+    shortcutsEnabled = Boolean(e.target.checked);
+    try { localStorage.setItem(SHORTCUTS_KEY, shortcutsEnabled ? '1' : '0'); } catch { /* ignore */ }
+    showToast(shortcutsEnabled ? 'Shortcuts enabled' : 'Shortcuts disabled');
+  });
+
   const closeMoreMenu = () => {
     moreMenu.classList.remove('open');
     moreBtn.setAttribute('aria-expanded', 'false');
     clearConfirmArmed = false;
-    document.getElementById('btn-clear').textContent = 'Clear all flags';
+    document.getElementById('btn-clear').textContent = 'Clear all verdicts & notes';
     document.getElementById('btn-clear').className = 'btn danger-outline';
   };
   moreBtn.addEventListener('click', (e) => {
@@ -1149,17 +2068,33 @@ function buildHtml(manifest) {
     const a = document.createElement('a');
     a.href = url;
     a.download = 'review-flags.json';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('Downloaded review-flags.json');
     closeMoreMenu();
+  });
+  document.getElementById('btn-clear-stale').addEventListener('click', (e) => {
+    e.stopPropagation();
+    let cleared = 0;
+    for (const id of Object.keys(flags)) {
+      if (isStaleVerdict(id)) {
+        delete flags[id];
+        cleared += 1;
+      }
+    }
+    saveFlags();
+    closeMoreMenu();
+    renderAll();
+    showToast('Cleared ' + cleared + ' stale verdict' + (cleared === 1 ? '' : 's'));
   });
   document.getElementById('btn-clear').addEventListener('click', (e) => {
     e.stopPropagation();
     const btn = e.currentTarget;
     if (!clearConfirmArmed) {
       clearConfirmArmed = true;
-      btn.textContent = 'Confirm: clear all flags';
+      btn.textContent = 'Confirm: clear all verdicts & notes';
       btn.className = 'btn danger-solid';
       return;
     }
@@ -1167,7 +2102,7 @@ function buildHtml(manifest) {
     saveFlags();
     closeMoreMenu();
     renderAll();
-    showToast('Cleared all flags');
+    showToast('Cleared all verdicts & notes');
   });
 
   document.getElementById('search-input').addEventListener('input', (e) => {
@@ -1182,59 +2117,634 @@ function buildHtml(manifest) {
     renderAll();
   });
 
-  // Zoom modal with focus restore
+  // Build per-image viewBox SVG overlay (hollow Red #dc2626 modified / dashed Ocean Blue #0369a1 inserted/removed)
+  const buildDiffOverlaySvg = (scenarioId, capture, slot) => {
+    if (!capture || !Array.isArray(capture.diffRegions) || capture.diffRegions.length === 0) return null;
+    const dims = slot === 'base' ? capture.baseDims : slot === 'diff' ? capture.diffDims : capture.headDims;
+    const fallbackDims = capture.diffDims || capture.headDims || capture.baseDims;
+    const imgDims = dims || fallbackDims;
+    if (!imgDims || !imgDims.width || !imgDims.height) return null;
+
+    const W = imgDims.width;
+    const H = imgDims.height;
+    const dprScale = W / 393;
+    const pad = Math.max(4, Math.round(4 * dprScale));
+    const badgeH = Math.max(18, Math.round(18 * dprScale));
+    const badgeFont = Math.max(11, Math.round(11 * dprScale));
+    const activeId = activeRegionByScenario[scenarioId] || null;
+
+    const svg = svgEl('svg', {
+      class: 'diff-overlay-svg',
+      'data-scenario-id': scenarioId,
+      'data-slot': slot,
+      viewBox: '0 0 ' + W + ' ' + H,
+      'aria-hidden': 'true',
+      focusable: 'false',
+    });
+
+    const placedBadges = [];
+    const overlaps = (a, b) => !(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y);
+
+    for (const r of capture.diffRegions) {
+      const isInsertOrRemoved = r.kind === 'inserted' || r.kind === 'added' || r.kind === 'removed';
+      // Inserted block on Before (base): draw dashed horizontal seam line instead of boxing untouched Before content
+      if (r.kind === 'inserted' && slot === 'base') {
+        const seamY = Math.max(2, Math.min(H - 2, typeof r.baseSeamY === 'number' ? r.baseSeamY : r.y));
+        const x1 = Math.max(4, r.x);
+        const x2 = Math.min(W - 4, r.x + r.w);
+        const g = svgEl('g', {
+          class: 'diff-region diff-kind-inserted' + (activeId === r.id ? ' region-active' : ''),
+          'data-region-id': String(r.id),
+        });
+        g.appendChild(svgEl('line', { class: 'diff-seam-halo', x1, y1: seamY, x2, y2: seamY }));
+        g.appendChild(svgEl('line', { class: 'diff-seam-line', x1, y1: seamY, x2, y2: seamY }));
+        const lbl = '+#' + r.id + ' · +' + (r.bandHeight || r.h) + ' px';
+        const bw = Math.round((lbl.length * 6.5 + 12) * dprScale);
+        const bx = Math.max(2, Math.min(W - bw - 2, x1));
+        const by = Math.max(2, seamY - badgeH - Math.round(3 * dprScale));
+        g.appendChild(svgEl('rect', {
+          class: 'diff-badge-rect kind-insert',
+          x: bx, y: by, width: bw, height: badgeH, rx: Math.round(4 * dprScale),
+          'stroke-width': Math.max(1.5, 1.5 * dprScale),
+        }));
+        const txt = svgEl('text', {
+          class: 'diff-badge-text', x: bx + bw / 2, y: by + badgeH * 0.72,
+          'text-anchor': 'middle', 'font-size': String(badgeFont),
+        });
+        txt.textContent = lbl;
+        g.appendChild(txt);
+        svg.appendChild(g);
+        continue;
+      }
+      // Removed block on After (head): draw dashed horizontal seam line
+      if (r.kind === 'removed' && slot === 'head') {
+        const seamY = Math.max(2, Math.min(H - 2, typeof r.headSeamY === 'number' ? r.headSeamY : r.y));
+        const x1 = Math.max(4, r.x);
+        const x2 = Math.min(W - 4, r.x + r.w);
+        const g = svgEl('g', {
+          class: 'diff-region diff-kind-removed' + (activeId === r.id ? ' region-active' : ''),
+          'data-region-id': String(r.id),
+        });
+        g.appendChild(svgEl('line', { class: 'diff-seam-halo', x1, y1: seamY, x2, y2: seamY }));
+        g.appendChild(svgEl('line', { class: 'diff-seam-line', x1, y1: seamY, x2, y2: seamY }));
+        const lbl = '−#' + r.id + ' · −' + (r.bandHeight || r.h) + ' px';
+        const bw = Math.round((lbl.length * 6.5 + 12) * dprScale);
+        const bx = Math.max(2, Math.min(W - bw - 2, x1));
+        const by = Math.max(2, seamY - badgeH - Math.round(3 * dprScale));
+        g.appendChild(svgEl('rect', {
+          class: 'diff-badge-rect kind-insert',
+          x: bx, y: by, width: bw, height: badgeH, rx: Math.round(4 * dprScale),
+          'stroke-width': Math.max(1.5, 1.5 * dprScale),
+        }));
+        const txt = svgEl('text', {
+          class: 'diff-badge-text', x: bx + bw / 2, y: by + badgeH * 0.72,
+          'text-anchor': 'middle', 'font-size': String(badgeFont),
+        });
+        txt.textContent = lbl;
+        g.appendChild(txt);
+        svg.appendChild(g);
+        continue;
+      }
+      if (r.kind === 'added' && slot === 'base') continue;
+
+      const regionY = slot === 'head' && typeof r.headY === 'number' ? r.headY : r.y;
+      // Clip region to this image's own dimensions (important when Before & After heights differ)
+      if (r.x >= W || regionY >= H) continue;
+      const rx1 = Math.max(0, r.x);
+      const ry1 = Math.max(0, regionY);
+      const rx2 = Math.min(W, r.x + r.w);
+      const ry2 = Math.min(H, regionY + r.h);
+      const cw = rx2 - rx1;
+      const ch = ry2 - ry1;
+      if (cw <= 0 || ch <= 0) continue;
+
+      const kindClass = isInsertOrRemoved ? ' diff-kind-inserted' : '';
+      const g = svgEl('g', {
+        class: 'diff-region' + kindClass + (activeId === r.id ? ' region-active' : ''),
+        'data-region-id': String(r.id),
+      });
+
+      let anchorX = rx1;
+      let anchorY = ry1;
+      let bottomAnchorY = ry2 + pad;
+      if (r.isSmall) {
+        const cx = rx1 + cw / 2;
+        const cy = ry1 + ch / 2;
+        const rad = Math.max(18, Math.round(18 * dprScale));
+        g.appendChild(svgEl('circle', { class: 'diff-region-halo', cx, cy, r: rad }));
+        g.appendChild(svgEl('circle', { class: 'diff-region-stroke', cx, cy, r: rad }));
+        anchorX = Math.max(2, cx - rad);
+        anchorY = Math.max(2, cy - rad);
+        bottomAnchorY = cy + rad;
+      } else {
+        const bx = Math.max(1, rx1 - pad);
+        const by = Math.max(1, ry1 - pad);
+        const bw = Math.min(W - bx - 1, cw + pad * 2);
+        const bh = Math.min(H - by - 1, ch + pad * 2);
+        g.appendChild(svgEl('rect', { class: 'diff-region-halo', x: bx, y: by, width: bw, height: bh, rx: Math.round(4 * dprScale) }));
+        g.appendChild(svgEl('rect', { class: 'diff-region-stroke', x: bx, y: by, width: bw, height: bh, rx: Math.round(4 * dprScale) }));
+        anchorX = bx;
+        anchorY = by;
+      }
+
+      const labelText = (r.kind === 'inserted' || r.kind === 'added' ? '+#' : r.kind === 'removed' ? '−#' : '#') + r.id;
+      const badgeW = Math.max(Math.round(24 * dprScale), Math.round((labelText.length * 7 + 10) * dprScale));
+      // Place badge outside top-left; flip below circle/box near edges and nudge if overlapping another badge
+      let bx = Math.max(2, Math.min(W - badgeW - 2, anchorX));
+      let by = anchorY - badgeH - Math.round(3 * dprScale);
+      if (by < 2) {
+        by = Math.min(H - badgeH - 2, bottomAnchorY + Math.round(3 * dprScale));
+      }
+      let box = { x: bx, y: by, w: badgeW, h: badgeH };
+      for (let tries = 0; tries < 6; tries += 1) {
+        if (!placedBadges.some((pb) => overlaps(box, pb))) break;
+        bx = Math.min(W - badgeW - 2, bx + badgeW + Math.round(4 * dprScale));
+        if (bx + badgeW >= W - 2) {
+          bx = Math.max(2, anchorX);
+          by = Math.min(H - badgeH - 2, by + badgeH + Math.round(3 * dprScale));
+        }
+        box = { x: bx, y: by, w: badgeW, h: badgeH };
+      }
+      placedBadges.push(box);
+
+      g.appendChild(svgEl('rect', {
+        class: 'diff-badge-rect' + (isInsertOrRemoved ? ' kind-insert' : ''),
+        x: box.x,
+        y: box.y,
+        width: box.w,
+        height: box.h,
+        rx: Math.round(4 * dprScale),
+        'stroke-width': Math.max(1.5, 1.5 * dprScale),
+      }));
+      const txt = svgEl('text', {
+        class: 'diff-badge-text',
+        x: box.x + box.w / 2,
+        y: box.y + box.h * 0.72,
+        'text-anchor': 'middle',
+        'font-size': String(badgeFont),
+      });
+      txt.textContent = labelText;
+      g.appendChild(txt);
+      svg.appendChild(g);
+    }
+
+    return svg;
+  };
+
+  // Zoom modal with full Before/After/Diff parity, 1x-8x scale, SVG diff overlays & Tab focus trap
   const zoomModal = document.getElementById('zoom-modal');
+  const zoomDialog = document.getElementById('zoom-dialog-content');
   const zoomImg = document.getElementById('zoom-img');
   const zoomTitle = document.getElementById('zoom-title');
-  const openZoom = (src, title, triggerEl) => {
-    lastZoomTrigger = triggerEl || document.activeElement;
-    zoomImg.src = src;
-    zoomTitle.textContent = title;
-    zoomModal.classList.add('open');
-    document.getElementById('zoom-close').focus();
+  const zoomToolbar = document.getElementById('zoom-toolbar');
+  const zoomRegions = document.getElementById('zoom-regions');
+  const zoomStage = document.getElementById('zoom-stage');
+  const zoomCanvas = document.getElementById('zoom-canvas');
+  let zoomState = null;
+
+  const getZoomDims = (cap, slot) => {
+    if (!cap) return null;
+    if (slot === 'base') return cap.baseDims || cap.diffDims || cap.headDims;
+    if (slot === 'diff') return cap.diffDims || cap.headDims || cap.baseDims;
+    return cap.headDims || cap.diffDims || cap.baseDims;
   };
+
+  const getZoomSrc = (cap, slot) => {
+    if (!cap) return null;
+    if (slot === 'base') return cap.base;
+    if (slot === 'diff') return cap.diff;
+    return cap.head;
+  };
+
+  const centerZoomOnRegion = (regionId) => {
+    if (!zoomState || !regionId) return;
+    const cap = zoomState.capture;
+    const r = (cap.diffRegions || []).find((x) => x.id === regionId);
+    const dims = getZoomDims(cap, zoomState.slot);
+    if (!r || !dims || !dims.width || !dims.height) return;
+    const imgRect = zoomImg.getBoundingClientRect();
+    const stageRect = zoomStage.getBoundingClientRect();
+    if (!imgRect.width || !imgRect.height) return;
+    const scaleX = imgRect.width / dims.width;
+    const scaleY = imgRect.height / dims.height;
+    const regionY =
+      zoomState.slot === 'base' && r.kind === 'inserted' && typeof r.baseSeamY === 'number'
+        ? r.baseSeamY
+        : zoomState.slot === 'head' && r.kind === 'removed' && typeof r.headSeamY === 'number'
+          ? r.headSeamY
+          : zoomState.slot === 'head' && typeof r.headY === 'number'
+            ? r.headY
+            : r.y;
+    const regionH = (r.kind === 'inserted' && zoomState.slot === 'base') || (r.kind === 'removed' && zoomState.slot === 'head') ? 4 : r.h;
+    const imgOffsetLeft = imgRect.left - stageRect.left + zoomStage.scrollLeft;
+    const imgOffsetTop = imgRect.top - stageRect.top + zoomStage.scrollTop;
+    const cx = imgOffsetLeft + (r.x + r.w / 2) * scaleX;
+    const renderedH = regionH * scaleY;
+    const targetTop =
+      renderedH > zoomStage.clientHeight * 0.7
+        ? Math.max(0, imgOffsetTop + regionY * scaleY - 24)
+        : Math.max(0, imgOffsetTop + (regionY + regionH / 2) * scaleY - zoomStage.clientHeight / 2);
+    zoomStage.scrollTo({
+      left: Math.max(0, cx - zoomStage.clientWidth / 2),
+      top: targetTop,
+      behavior: prefersReducedMotion() ? 'instant' : 'smooth',
+    });
+  };
+
+  let prevBodyOverflow = '';
+
+  const renderZoomContents = (preserveScroll) => {
+    if (!zoomState) return;
+    const { scenario, capture, slot, scale } = zoomState;
+    const prevLeft = preserveScroll ? zoomStage.scrollLeft : 0;
+    const prevTop = preserveScroll ? zoomStage.scrollTop : 0;
+    const hadFocusInControls =
+      zoomToolbar.contains(document.activeElement) || zoomRegions.contains(document.activeElement);
+    const prevZoomFocusKey =
+      hadFocusInControls && document.activeElement && document.activeElement.getAttribute
+        ? document.activeElement.getAttribute('data-zoom-focus-key')
+        : null;
+    const src = getZoomSrc(capture, slot);
+    const dims = getZoomDims(capture, slot);
+    const slotLabel = slot === 'base' ? beforeFrameTitle() : slot === 'diff' ? 'Diff' : afterFrameTitle();
+    zoomTitle.textContent = scenario.title + ' · ' + capture.label + ' · ' + slotLabel;
+
+    // Toolbar: Before / After / Diff + Highlight diffs + Hold to peek + Fit / 1x / 2x / 4x / 8x
+    zoomToolbar.replaceChildren();
+    const slotGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Comparison image' });
+    const addSlotBtn = (k, lbl, available) => {
+      if (!available) return;
+      slotGroup.appendChild(el('button', {
+        type: 'button',
+        className: slot === k ? 'active' : '',
+        'aria-pressed': String(slot === k),
+        'data-zoom-focus-key': 'slot-' + k,
+        text: lbl,
+        onclick: () => {
+          zoomState.slot = k;
+          renderZoomContents(true);
+        },
+      }));
+    };
+    addSlotBtn('base', 'Before (B)', Boolean(capture.base));
+    addSlotBtn('head', MANIFEST.mode === 'gallery' ? 'Capture' : 'After (A)', Boolean(capture.head));
+    addSlotBtn('diff', 'Pixel Diff (D)', Boolean(capture.diff));
+    if (slotGroup.childNodes.length > 1) zoomToolbar.appendChild(slotGroup);
+
+    if (capture.diffRegions && capture.diffRegions.length > 0 && slot !== 'diff') {
+      zoomToolbar.appendChild(el('button', {
+        type: 'button',
+        className: 'btn' + (showOverlays ? ' active' : ''),
+        'data-overlay-toggle': '1',
+        'data-zoom-focus-key': 'overlay-toggle',
+        'aria-pressed': String(showOverlays),
+        text: 'Highlight diffs (H)',
+        onclick: toggleOverlaysInPlace,
+      }));
+      zoomToolbar.appendChild(el('button', {
+        type: 'button',
+        className: 'btn ghost',
+        'data-zoom-focus-key': 'overlay-peek',
+        title: 'Hold button or press & hold V to temporarily hide highlights',
+        style: 'user-select:none;touch-action:none;',
+        text: 'Hold to peek (V)',
+        onpointerdown: () => setPeekClean(true),
+        onpointerup: () => setPeekClean(false),
+        onpointerleave: () => setPeekClean(false),
+        onpointercancel: () => setPeekClean(false),
+        onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); setPeekClean(true); } },
+        onkeyup: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPeekClean(false); } },
+        onblur: () => setPeekClean(false),
+      }));
+    }
+
+    const scaleGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Zoom scale' });
+    for (const sc of ['fit', 1, 2, 4, 8]) {
+      const lbl = sc === 'fit' ? 'Fit' : sc + '×';
+      scaleGroup.appendChild(el('button', {
+        type: 'button',
+        className: scale === sc ? 'active' : '',
+        'aria-pressed': String(scale === sc),
+        'data-zoom-focus-key': 'scale-' + sc,
+        text: lbl,
+        onclick: () => {
+          zoomState.scale = sc;
+          renderZoomContents(false);
+          if (activeRegionByScenario[scenario.id]) {
+            window.requestAnimationFrame(() => centerZoomOnRegion(activeRegionByScenario[scenario.id]));
+          }
+        },
+      }));
+    }
+    zoomToolbar.appendChild(scaleGroup);
+
+    // Region chips + layout shift + omitted count inside Zoom modal
+    zoomRegions.replaceChildren();
+    if (capture.layoutShift && capture.layoutShift.detected && capture.layoutShift.summary) {
+      zoomRegions.appendChild(el('span', {
+        className: 'shift-banner in-spotlight',
+        text: '↕ ' + capture.layoutShift.summary,
+      }));
+    }
+    if (capture.diffRegions && capture.diffRegions.length > 0) {
+      const totalR = capture.diffRegions.length;
+      for (const r of capture.diffRegions) {
+        const isAct = activeRegionByScenario[scenario.id] === r.id;
+        const isIns = r.kind === 'inserted' || r.kind === 'added' || r.kind === 'removed';
+        const badgeLbl = (r.kind === 'inserted' || r.kind === 'added' ? '+#' : r.kind === 'removed' ? '−#' : '#') + r.id;
+        const metaLbl =
+          r.kind === 'inserted'
+            ? '+' + (r.bandHeight || r.h) + ' px inserted'
+            : r.kind === 'removed'
+              ? '−' + (r.bandHeight || r.h) + ' px removed'
+              : r.kind === 'added'
+                ? '+' + r.h + ' px height'
+                : Number(r.pixels || 0).toLocaleString('en-US') + ' px' + (r.isLikelyAntialias ? ' ≈ tiny' : '');
+        const ariaLabel =
+          'Region ' + r.id + ' of ' + totalR + ', ' + metaLbl +
+          (r.isLikelyAntialias ? ', tiny change' : '');
+        zoomRegions.appendChild(el('button', {
+          type: 'button',
+          className: 'region-chip' + (isAct ? ' active' : ''),
+          'data-scenario-id': scenario.id,
+          'data-region-id': String(r.id),
+          'data-zoom-focus-key': 'region-' + r.id,
+          'aria-pressed': String(isAct),
+          'aria-label': ariaLabel,
+          onclick: () => {
+            const wasFit = zoomState.scale === 'fit';
+            let needsRerender = false;
+            if ((r.kind === 'added' || r.kind === 'inserted') && capture.head && zoomState.slot !== 'head') {
+              zoomState.slot = 'head';
+              needsRerender = true;
+            } else if (r.kind === 'removed' && capture.base && zoomState.slot !== 'base') {
+              zoomState.slot = 'base';
+              needsRerender = true;
+            }
+            if (wasFit) {
+              zoomState.scale = 2;
+              needsRerender = true;
+            }
+            if (needsRerender) {
+              activeRegionByScenario[scenario.id] = r.id;
+              syncRegionHighlightInDom(scenario.id);
+              renderZoomContents(false);
+              window.requestAnimationFrame(() => centerZoomOnRegion(r.id));
+            } else {
+              selectRegionInPlace(scenario.id, r.id, zoomStage);
+            }
+          },
+        }, [
+          el('span', { className: 'region-chip-badge' + (isIns ? ' kind-insert' : ''), text: badgeLbl }),
+          el('span', { text: metaLbl }),
+        ]));
+      }
+      if (capture.omittedRegionCount && capture.omittedRegionCount > 0) {
+        zoomRegions.appendChild(el('span', { className: 'region-omitted', text: '+' + capture.omittedRegionCount + ' more' }));
+      }
+    }
+
+    // Image + SVG overlay inside zoomCanvas
+    if (isSafeImgSrc(src)) {
+      zoomImg.src = src;
+    } else {
+      zoomImg.removeAttribute('src');
+    }
+    zoomImg.alt = scenario.title + ' (' + slotLabel + ')';
+    const naturalW = (dims && dims.width) || 393;
+    const naturalH = (dims && dims.height) || 852;
+    zoomImg.setAttribute('width', String(naturalW));
+    zoomImg.setAttribute('height', String(naturalH));
+
+    if (scale === 'fit') {
+      // Reset prior inline width before measuring fixed-height zoomStage (avoids shrink ratchet on flips)
+      zoomImg.style.width = '';
+      zoomImg.style.height = 'auto';
+      const availW = zoomStage.clientWidth > 40 ? zoomStage.clientWidth - 32 : 0;
+      const availH = zoomStage.clientHeight > 40 ? zoomStage.clientHeight - 32 : 0;
+      if (availW > 0 && availH > 0) {
+        const fitScale = Math.min(1, availW / naturalW, availH / naturalH);
+        const fittedW = Math.max(120, Math.round(naturalW * fitScale));
+        zoomImg.style.maxWidth = 'none';
+        zoomImg.style.width = fittedW + 'px';
+        zoomImg.style.height = 'auto';
+      } else {
+        zoomImg.style.maxWidth = 'min(90vw, 480px)';
+      }
+    } else {
+      // Base CSS display width is 393px (1x = 1:1 CSS phone width, 2x = 786px, etc.)
+      const cssW = Math.round(393 * scale);
+      zoomImg.style.maxWidth = 'none';
+      zoomImg.style.width = cssW + 'px';
+      zoomImg.style.height = 'auto';
+    }
+    zoomCanvas.classList.toggle('pixelated', typeof scale === 'number' && scale >= 2);
+
+    for (const oldSvg of zoomCanvas.querySelectorAll('.diff-overlay-svg')) oldSvg.remove();
+    if (slot !== 'diff') {
+      const overlaySvg = buildDiffOverlaySvg(scenario.id, capture, slot);
+      if (overlaySvg) zoomCanvas.appendChild(overlaySvg);
+    }
+
+    if (preserveScroll) {
+      zoomStage.scrollLeft = prevLeft;
+      zoomStage.scrollTop = prevTop;
+    }
+
+    if (hadFocusInControls) {
+      const restored = prevZoomFocusKey
+        ? zoomDialog.querySelector('[data-zoom-focus-key="' + escSel(prevZoomFocusKey) + '"]')
+        : null;
+      if (restored && typeof restored.focus === 'function') restored.focus();
+      else document.getElementById('zoom-close').focus();
+    }
+  };
+
+  const openZoom = ({ scenario, captureKind, slot, regionId, triggerEl }) => {
+    const caps = getScenarioCaptures(scenario);
+    const capture = caps.find((c) => c.kind === captureKind) || getActiveCapture(scenario);
+    const resolvedSlot =
+      slot === 'base' && capture.base
+        ? 'base'
+        : slot === 'diff' && capture.diff
+          ? 'diff'
+          : capture.head
+            ? 'head'
+            : capture.base
+              ? 'base'
+              : 'diff';
+    const activeReg = regionId || activeRegionByScenario[scenario.id] || null;
+    if (activeReg) activeRegionByScenario[scenario.id] = activeReg;
+
+    lastZoomTrigger = triggerEl || document.activeElement;
+    prevBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    zoomState = {
+      scenario,
+      capture,
+      slot: resolvedSlot,
+      scale: activeReg ? 2 : 'fit',
+    };
+    zoomModal.classList.add('open');
+    renderZoomContents(false);
+    // Focus the pannable stage on open so Space flips Before/After and Arrow/PageDown keys scroll immediately
+    zoomStage.focus();
+    if (activeReg) {
+      window.requestAnimationFrame(() => centerZoomOnRegion(activeReg));
+    }
+  };
+
   const closeZoom = () => {
+    setPeekClean(false);
     zoomModal.classList.remove('open');
+    document.body.style.overflow = prevBodyOverflow;
+    zoomState = null;
     if (lastZoomTrigger && typeof lastZoomTrigger.focus === 'function') {
       lastZoomTrigger.focus();
     }
   };
+
   document.getElementById('zoom-close').addEventListener('click', closeZoom);
+  // Close only on backdrop click — never when clicking the zoomed image itself
   zoomModal.addEventListener('click', (e) => {
-    if (e.target === zoomModal || e.target === zoomImg) closeZoom();
+    if (e.target === zoomModal) closeZoom();
   });
 
+  // Keyboard focus trap inside Zoom modal + modifier-safe shortcuts
   document.addEventListener('keydown', (e) => {
+    if (zoomModal.classList.contains('open')) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeZoom();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = Array.from(
+          zoomDialog.querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+        );
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (!zoomDialog.contains(document.activeElement)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          } else if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!shortcutsEnabled || !zoomState) return;
+      const cap = zoomState.capture;
+      if (e.key === 'b' || e.key === 'B') {
+        if (cap.base) { e.preventDefault(); zoomState.slot = 'base'; renderZoomContents(true); }
+      } else if (e.key === 'a' || e.key === 'A') {
+        if (cap.head) { e.preventDefault(); zoomState.slot = 'head'; renderZoomContents(true); }
+      } else if (e.key === 'd' || e.key === 'D') {
+        if (cap.diff) { e.preventDefault(); zoomState.slot = 'diff'; renderZoomContents(true); }
+      } else if (e.key === ' ') {
+        const isInteractiveTarget =
+          e.target && e.target.closest && e.target.closest('button, [role="button"], input, textarea, select');
+        if (!isInteractiveTarget && cap.base && cap.head) {
+          e.preventDefault();
+          zoomState.slot = zoomState.slot === 'base' ? 'head' : 'base';
+          renderZoomContents(true);
+        }
+      } else if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        toggleOverlaysInPlace();
+      } else if ((e.key === 'v' || e.key === 'V') && !e.repeat) {
+        setPeekClean(true);
+      }
+      return;
+    }
+
     if (e.key === 'Escape') {
-      if (zoomModal.classList.contains('open')) { closeZoom(); return; }
       if (moreMenu.classList.contains('open')) { closeMoreMenu(); moreBtn.focus(); return; }
     }
+
+    // Never hijack Ctrl+C / Cmd+C / Ctrl+F / Alt+... browser shortcuts!
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (zoomModal.classList.contains('open')) return;
     if (activeScope === 'smart:coverage') return;
+
+    if (shortcutsEnabled && (e.key === 'h' || e.key === 'H')) {
+      toggleOverlaysInPlace();
+      return;
+    }
+    if (shortcutsEnabled && (e.key === 'v' || e.key === 'V') && !e.repeat) {
+      setPeekClean(true);
+      return;
+    }
+
     if (viewMode !== 'focus' || !focusedId) return;
     const list = getVisibleScenarios();
     const idx = list.findIndex((s) => s.id === focusedId);
     if (idx < 0) return;
+    const focusScenario = list[idx];
+    const focusCap = getActiveCapture(focusScenario);
     if (e.key === 'ArrowRight' && idx < list.length - 1) {
       focusedId = list[idx + 1].id;
       renderWorkspace();
     } else if (e.key === 'ArrowLeft' && idx > 0) {
       focusedId = list[idx - 1].id;
       renderWorkspace();
-    } else if (e.key === 'o' || e.key === 'O') {
+    } else if (shortcutsEnabled && (e.key === 'o' || e.key === 'O')) {
       setVerdict(focusedId, 'ok');
-    } else if (e.key === 'f' || e.key === 'F') {
+    } else if (shortcutsEnabled && (e.key === 'f' || e.key === 'F')) {
       setVerdict(focusedId, 'flag');
-    } else if (e.key === 'c' || e.key === 'C') {
+    } else if (shortcutsEnabled && (e.key === 'c' || e.key === 'C')) {
       setVerdict(focusedId, 'i18n');
+    } else if (shortcutsEnabled && (e.key === 'b' || e.key === 'B') && focusCap.base) {
+      e.preventDefault();
+      focusCompareMode = 'before';
+      renderWorkspace();
+    } else if (shortcutsEnabled && (e.key === 'a' || e.key === 'A') && focusCap.head) {
+      e.preventDefault();
+      focusCompareMode = 'after';
+      renderWorkspace();
+    } else if (shortcutsEnabled && (e.key === 'd' || e.key === 'D') && focusCap.diff) {
+      e.preventDefault();
+      focusCompareMode = 'diff';
+      renderWorkspace();
+    } else if (shortcutsEnabled && (e.key === 's' || e.key === 'S') && CAN_COMPARE && focusCap.base && focusCap.head) {
+      e.preventDefault();
+      focusCompareMode = 'sbs';
+      renderWorkspace();
+    } else if (shortcutsEnabled && e.key === ' ' && focusCap.base && focusCap.head) {
+      const isInteractiveTarget =
+        e.target && e.target.closest && e.target.closest('button, [role="button"], input, textarea, select, a, summary');
+      if (!isInteractiveTarget) {
+        e.preventDefault();
+        focusCompareMode = focusCompareMode === 'before' ? 'after' : 'before';
+        renderWorkspace();
+      }
+    } else if (shortcutsEnabled && (e.key === 'z' || e.key === 'Z')) {
+      if (focusCap.head || focusCap.base || focusCap.diff) {
+        e.preventDefault();
+        const slot = focusCompareMode === 'before' && focusCap.base ? 'base' : focusCompareMode === 'diff' && focusCap.diff ? 'diff' : focusCap.head ? 'head' : 'base';
+        openZoom({ scenario: focusScenario, captureKind: focusCap.kind, slot, regionId: activeRegionByScenario[focusScenario.id] || null, triggerEl: document.activeElement });
+      }
     }
+  });
+
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'v' || e.key === 'V') setPeekClean(false);
+  });
+  window.addEventListener('blur', () => setPeekClean(false));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) setPeekClean(false);
   });
 
   const getScopeScenarios = () => {
     if (activeScope === 'smart:flagged') {
-      return MANIFEST.scenarios.filter((s) => isFlagged(s.id));
+      return MANIFEST.scenarios.filter((s) => isFlagged(s.id) || hasActiveFeedbackNote(s.id));
     }
     if (activeScope === 'smart:new') {
       return MANIFEST.scenarios.filter((s) => Boolean(s.isNew));
@@ -1272,9 +2782,21 @@ function buildHtml(manifest) {
     const reviewedCount = MANIFEST.scenarios.filter((s) => getStatus(s.id) !== 'unreviewed').length;
     const total = MANIFEST.scenarios.length;
 
+    const compareMeta =
+      MANIFEST.mode === 'diff' && MANIFEST.baseDisplayLabel && MANIFEST.headDisplayLabel
+        ? 'Before: ' + MANIFEST.baseDisplayLabel + ' → After: ' + MANIFEST.headDisplayLabel
+        : MANIFEST.mode === 'self-test'
+          ? 'Self-test (' + (MANIFEST.headDisplayLabel || MANIFEST.headSha || 'current') + ')'
+          : 'Gallery (' + (MANIFEST.headDisplayLabel || MANIFEST.headSha || 'current') + ')';
     document.getElementById('brand-meta').textContent =
-      MANIFEST.viewport + ' · ' + MANIFEST.theme + ' · ' + total + ' screens · ' + MANIFEST.mode;
+      MANIFEST.viewport + ' · ' + MANIFEST.theme + ' · ' + total + ' screens · ' + compareMeta;
     document.getElementById('btn-copy-md').textContent = 'Copy Feedback (' + flaggedCount + ')';
+    const staleCount = Object.keys(flags).filter((id) => isStaleVerdict(id)).length;
+    const clearStaleBtn = document.getElementById('btn-clear-stale');
+    if (clearStaleBtn) {
+      clearStaleBtn.style.display = staleCount > 0 ? '' : 'none';
+      clearStaleBtn.textContent = 'Clear stale verdicts (' + staleCount + ')';
+    }
     document.getElementById('progress-text').textContent = reviewedCount + ' / ' + total;
     document.getElementById('progress-fill').style.width =
       (total > 0 ? Math.round((reviewedCount / total) * 100) : 0) + '%';
@@ -1286,6 +2808,7 @@ function buildHtml(manifest) {
         el('button', {
           type: 'button',
           className: 'rail-item' + (activeScope === key ? ' active' : ''),
+          'aria-current': activeScope === key ? 'page' : false,
           onclick: () => {
             activeScope = key;
             localFilter = 'all';
@@ -1315,7 +2838,7 @@ function buildHtml(manifest) {
     mobileSel.replaceChildren();
     mobileSel.appendChild(el('option', { value: 'smart:flagged', text: '⚑ Flagged (' + flaggedCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:new', text: '✦ New (' + newCount + ')' }));
-    mobileSel.appendChild(el('option', { value: 'smart:issues', text: '≠ Issues (' + issuesCount + ')' }));
+    mobileSel.appendChild(el('option', { value: 'smart:issues', text: '≠ Changed / Warnings (' + issuesCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:coverage', text: '◎ Coverage (' + covBadge + ')' }));
 
     for (const fId of orderedFlowIds) {
@@ -1324,12 +2847,14 @@ function buildHtml(manifest) {
       const items = MANIFEST.scenarios.filter((s) => s.flow === fId);
       const done = items.filter((s) => getStatus(s.id) !== 'unreviewed').length;
       const flg = items.filter((s) => isFlagged(s.id)).length;
+      const changedInFlow = items.filter(hasRealIssue).length;
       const newInFlow = items.filter((s) => Boolean(s.isNew)).length;
       const key = 'flow:' + fId;
       railFlows.appendChild(
         el('button', {
           type: 'button',
           className: 'rail-item' + (activeScope === key ? ' active' : ''),
+          'aria-current': activeScope === key ? 'page' : false,
           onclick: () => {
             activeScope = key;
             localFilter = 'all';
@@ -1340,6 +2865,7 @@ function buildHtml(manifest) {
         }, [
           el('span', { className: 'rail-title', text: fId + '. ' + title }),
           el('span', { className: 'rail-badges' }, [
+            changedInFlow > 0 ? el('span', { className: 'count-pill warn', text: '≠ ' + changedInFlow }) : null,
             newInFlow > 0 ? el('span', { className: 'count-pill info', text: '+' + newInFlow }) : null,
             flg > 0 ? el('span', { className: 'count-pill flag', text: '⚑ ' + flg }) : null,
             el('span', { className: 'count-pill', text: done + '/' + items.length }),
@@ -1348,7 +2874,7 @@ function buildHtml(manifest) {
       );
       mobileSel.appendChild(el('option', {
         value: key,
-        text: fId + '. ' + title + ' (' + done + '/' + items.length + (newInFlow > 0 ? ' · +' + newInFlow + ' new' : '') + ')',
+        text: fId + '. ' + title + ' (' + done + '/' + items.length + (changedInFlow > 0 ? ' · ≠ ' + changedInFlow : '') + (newInFlow > 0 ? ' · +' + newInFlow + ' new' : '') + ')',
       }));
     }
     mobileSel.value = activeScope;
@@ -1364,7 +2890,7 @@ function buildHtml(manifest) {
   };
 
   const updateSvgNodeStatus = (id) => {
-    const node = document.querySelector('g.svg-node[data-node-id="' + id + '"]');
+    const node = document.querySelector('g.svg-node[data-node-id="' + escSel(id) + '"]');
     if (!node) return;
     const cue = statusCue(id);
     const badgeBg = node.querySelector('.node-status-bg');
@@ -1464,7 +2990,7 @@ function buildHtml(manifest) {
       viewBox: '0 0 ' + svgW + ' ' + svgH,
       width: Math.min(svgW, 1140),
       height: svgH,
-      role: 'img',
+      role: 'group',
       'aria-label': (fMeta ? fMeta.title : 'Flow ' + flowId) + ' interactive flowchart',
       style: 'display:block;max-width:100%;height:auto;',
     });
@@ -1689,18 +3215,19 @@ function buildHtml(manifest) {
           renderWorkspace();
           return;
         }
-        const card = document.querySelector('article.card[data-scenario-id="' + s.id + '"]');
+        const sel = 'article.card[data-scenario-id="' + escSel(s.id) + '"]';
+        const card = document.querySelector(sel);
         if (card) {
-          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          card.scrollIntoView({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block: 'center' });
           card.classList.add('highlight');
           window.setTimeout(() => card.classList.remove('highlight'), 1400);
         } else {
           // If hidden by a local filter, switch filter to all first
           localFilter = 'all';
           renderWorkspace();
-          const c2 = document.querySelector('article.card[data-scenario-id="' + s.id + '"]');
+          const c2 = document.querySelector(sel);
           if (c2) {
-            c2.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            c2.scrollIntoView({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block: 'center' });
             c2.classList.add('highlight');
             window.setTimeout(() => c2.classList.remove('highlight'), 1400);
           }
@@ -1719,17 +3246,49 @@ function buildHtml(manifest) {
 
   // In-place verdict update (avoids tearing down images/DOM unless filtered out)
   const setVerdict = (id, nextStatus) => {
+    const prevVisible = getVisibleScenarios();
+    const prevIdx = prevVisible.findIndex((x) => x.id === id);
     const cur = flags[id] || { tags: [], note: '' };
-    const finalStatus = cur.status === nextStatus ? 'unreviewed' : nextStatus;
-    flags[id] = { ...cur, status: finalStatus };
+    const effective = getStatus(id);
+    const finalStatus = effective === nextStatus ? 'unreviewed' : nextStatus;
+    flags[id] = {
+      ...cur,
+      status: finalStatus,
+      headSha: CURRENT_HEAD_SHA,
+      headBuildId: CURRENT_HEAD_BUILD_ID,
+    };
     if (finalStatus === 'flag' || finalStatus === 'i18n') noteOpenState[id] = true;
     saveFlags();
     updateMetaAndRail();
     updateSvgNodeStatus(id);
 
-    // If active filter or smart view excludes the updated card, re-render workspace
+    // If active filter or smart view excludes the updated card, re-render workspace cleanly
+    // without jumping keyboard focus to card #1's OK button (P1 A1 guardrail)
     if (activeScope === 'smart:flagged' || localFilter === 'unreviewed' || localFilter === 'flagged') {
-      renderWorkspace();
+      const nextVisible = getVisibleScenarios();
+      const targetIdx = prevIdx >= 0 ? Math.min(prevIdx, Math.max(0, nextVisible.length - 1)) : 0;
+      if (viewMode === 'focus') {
+        if (!nextVisible.some((x) => x.id === focusedId) && nextVisible[targetIdx]) {
+          focusedId = nextVisible[targetIdx].id;
+        }
+        renderWorkspace();
+      } else {
+        renderWorkspace();
+        const nextScenario = nextVisible[targetIdx];
+        if (nextScenario) {
+          const nextCard = document.querySelector('article.card[data-scenario-id="' + escSel(nextScenario.id) + '"]');
+          if (nextCard) {
+            nextCard.setAttribute('tabindex', '-1');
+            nextCard.focus({ preventScroll: true });
+          }
+        } else {
+          const emptyEl = document.querySelector('#workspace .empty button') || document.querySelector('#workspace .empty');
+          if (emptyEl) {
+            if (!emptyEl.hasAttribute('tabindex') && emptyEl.tagName !== 'BUTTON') emptyEl.setAttribute('tabindex', '-1');
+            emptyEl.focus({ preventScroll: true });
+          }
+        }
+      }
       return;
     }
 
@@ -1738,11 +3297,20 @@ function buildHtml(manifest) {
       return;
     }
 
-    const oldCard = document.querySelector('article.card[data-scenario-id="' + id + '"]');
+    const oldCard = document.querySelector('article.card[data-scenario-id="' + escSel(id) + '"]');
     const s = scenarioById.get(id);
     if (oldCard && s) {
+      const focusKey =
+        oldCard.contains(document.activeElement) && document.activeElement && document.activeElement.getAttribute
+          ? document.activeElement.getAttribute('data-card-focus-key')
+          : null;
       const idx = Number(oldCard.getAttribute('data-seq') || '1');
-      oldCard.replaceWith(buildGridCard(s, idx));
+      const nextCard = buildGridCard(s, idx);
+      oldCard.replaceWith(nextCard);
+      if (focusKey) {
+        const restored = nextCard.querySelector('[data-card-focus-key="' + escSel(focusKey) + '"]');
+        if (restored && typeof restored.focus === 'function') restored.focus();
+      }
     }
   };
 
@@ -1753,13 +3321,16 @@ function buildHtml(manifest) {
       pills.push(el('span', { className: 'pill info', text: '✦ New' }));
     }
     if (s.diffStatus === 'failed') {
-      checkPills.push(el('span', { className: 'pill bad', text: '✕ HEAD capture failed' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '✕ After capture failed' }));
     } else if (s.diffStatus === 'base-failed') {
-      checkPills.push(el('span', { className: 'pill bad', text: '! Base failed (no baseline)' }));
+      checkPills.push(el('span', { className: 'pill bad', text: '! Before failed (no baseline)' }));
     } else if (s.diffStatus === 'new-no-baseline') {
       checkPills.push(el('span', { className: 'pill info', text: '✦ New (no baseline)' }));
     } else if (s.diffStatus === 'changed') {
-      checkPills.push(el('span', { className: 'pill bad', text: '≠ diff: ' + (s.diffPixels || 'changed') + ' px' }));
+      const cap = getActiveCapture(s);
+      const px = (cap && cap.diffPixels) || s.diffPixels || 0;
+      const diffTxt = px > 0 ? '≠ diff: ' + Number(px).toLocaleString('en-US') + ' px' : '≠ changed';
+      checkPills.push(el('span', { className: 'pill info', text: diffTxt }));
     }
     if (s.metrics.overflowPx > 0 || s.metrics.maxRightOverflowPx > 1) {
       checkPills.push(el('span', { className: 'pill bad', text: '! overflow: ' + Math.max(s.metrics.overflowPx, s.metrics.maxRightOverflowPx) + 'px' }));
@@ -1778,7 +3349,7 @@ function buildHtml(manifest) {
         s.diffStatus === 'same'
           ? MANIFEST.identicalBundle
             ? '✓ Identical bundle · checks passed'
-            : '✓ Visual match · checks passed'
+            : '✓ Identical to Before · checks passed'
           : '✓ Checks passed';
       pills.push(el('span', { className: 'pill good', text: okLabel }));
     } else {
@@ -1790,55 +3361,113 @@ function buildHtml(manifest) {
     return el('div', { className: 'pills' }, pills);
   };
 
-  const buildTriageControls = (s, compact) => {
+  const buildTriageControls = (s, compact, hideVerdictRow) => {
     const st = getStatus(s.id);
+    const staleLabel = getStaleVerdictLabel(s.id);
     const f = flags[s.id] || { status: 'unreviewed', tags: [], note: '' };
-    const showDetails = st === 'flag' || st === 'i18n' || Boolean(noteOpenState[s.id]) || Boolean((f.note || '').trim());
+    const showDetails =
+      st === 'flag' ||
+      st === 'i18n' ||
+      isFlagged(s.id) ||
+      Boolean(noteOpenState[s.id]) ||
+      Boolean((f.note || '').trim());
 
     const wrap = el('div', { className: 'triage' });
-    const row = el('div', { className: 'triage-row' }, [
-      el('button', {
-        type: 'button',
-        className: 'btn' + (st === 'ok' ? ' ok-active' : ''),
-        'aria-pressed': String(st === 'ok'),
-        text: compact ? '✓ OK' : '✓ OK (O)',
-        onclick: () => setVerdict(s.id, 'ok'),
-      }),
-      el('button', {
-        type: 'button',
-        className: 'btn' + (st === 'flag' ? ' flag-active' : ''),
-        'aria-pressed': String(st === 'flag'),
-        text: compact ? '⚑ Flag' : '⚑ Flag (F)',
-        onclick: () => setVerdict(s.id, 'flag'),
-      }),
-      el('button', {
-        type: 'button',
-        className: 'btn' + (st === 'i18n' ? ' i18n-active' : ''),
-        'aria-pressed': String(st === 'i18n'),
-        text: compact ? '✎ Copy' : '✎ Copy (C)',
-        onclick: () => setVerdict(s.id, 'i18n'),
-      }),
-      !showDetails
-        ? el('button', {
-            type: 'button',
-            className: 'btn ghost',
-            text: '+ Note',
-            onclick: () => {
-              noteOpenState[s.id] = true;
-              const oldCard = document.querySelector('article.card[data-scenario-id="' + s.id + '"]');
-              if (oldCard) {
-                const idx = Number(oldCard.getAttribute('data-seq') || '1');
-                oldCard.replaceWith(buildGridCard(s, idx));
-                const nextInput = document.querySelector('article.card[data-scenario-id="' + s.id + '"] textarea');
-                if (nextInput) nextInput.focus();
-              } else {
-                renderWorkspace();
-              }
-            },
-          })
-        : null,
-    ]);
-    wrap.appendChild(row);
+    if (staleLabel) {
+      wrap.appendChild(el('div', { className: 'stale-verdict-banner', text: '↺ ' + staleLabel }));
+    }
+    const addNoteBtn = !showDetails
+      ? el('button', {
+          type: 'button',
+          className: 'btn ghost',
+          'aria-label': 'Add review note for ' + s.id + ' ' + s.title,
+          'data-card-focus-key': 'add-note',
+          text: '+ Note',
+          onclick: () => {
+            noteOpenState[s.id] = true;
+            const oldCard = document.querySelector('article.card[data-scenario-id="' + escSel(s.id) + '"]');
+            if (oldCard) {
+              const idx = Number(oldCard.getAttribute('data-seq') || '1');
+              oldCard.replaceWith(buildGridCard(s, idx));
+              const nextInput = document.querySelector('article.card[data-scenario-id="' + escSel(s.id) + '"] textarea');
+              if (nextInput) nextInput.focus();
+            } else {
+              renderWorkspace();
+              const focusNote = document.querySelector('.inspector textarea');
+              if (focusNote) focusNote.focus();
+            }
+          },
+        })
+      : null;
+
+    if (!hideVerdictRow) {
+      const row = el('div', { className: 'triage-row' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn' + (st === 'ok' ? ' ok-active' : ''),
+          'aria-pressed': String(st === 'ok'),
+          'aria-label': 'Mark ' + s.id + ' ' + s.title + ' as OK',
+          'data-verdict-btn': 'ok',
+          'data-card-focus-key': 'verdict-ok',
+          ...(!compact ? { 'data-focus-key': 'focus-verdict-ok' } : {}),
+          text: compact ? '✓ OK' : '✓ OK (O)',
+          onclick: () => setVerdict(s.id, 'ok'),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn' + (st === 'flag' ? ' flag-active' : ''),
+          'aria-pressed': String(st === 'flag'),
+          'aria-label': 'Flag ' + s.id + ' ' + s.title,
+          'data-verdict-btn': 'flag',
+          'data-card-focus-key': 'verdict-flag',
+          ...(!compact ? { 'data-focus-key': 'focus-verdict-flag' } : {}),
+          text: compact ? '⚑ Flag' : '⚑ Flag (F)',
+          onclick: () => setVerdict(s.id, 'flag'),
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn' + (st === 'i18n' ? ' i18n-active' : ''),
+          'aria-pressed': String(st === 'i18n'),
+          'aria-label': 'Flag copy issue on ' + s.id + ' ' + s.title,
+          'data-verdict-btn': 'i18n',
+          'data-card-focus-key': 'verdict-copy',
+          ...(!compact ? { 'data-focus-key': 'focus-verdict-copy' } : {}),
+          text: compact ? '✎ Copy' : '✎ Copy (C)',
+          onclick: () => setVerdict(s.id, 'i18n'),
+        }),
+        addNoteBtn,
+      ]);
+      wrap.appendChild(row);
+    } else if (addNoteBtn) {
+      wrap.appendChild(el('div', { className: 'triage-row' }, [addNoteBtn]));
+    }
+
+    const syncFlagVisualInDom = (scenarioId) => {
+      const containers = [];
+      const card = document.querySelector('article.card[data-scenario-id="' + escSel(scenarioId) + '"]');
+      if (card) containers.push(card);
+      const insp = document.querySelector('.inspector');
+      if (insp && focusedId === scenarioId) containers.push(insp);
+      for (const box of containers) {
+        box.classList.remove('state-ok', 'state-i18n');
+        box.classList.add('state-flag');
+        for (const b of box.querySelectorAll('[data-verdict-btn="ok"]')) {
+          b.classList.remove('ok-active');
+          b.setAttribute('aria-pressed', 'false');
+        }
+        for (const b of box.querySelectorAll('[data-verdict-btn="i18n"]')) {
+          b.classList.remove('i18n-active');
+          b.setAttribute('aria-pressed', 'false');
+        }
+        for (const b of box.querySelectorAll('[data-verdict-btn="flag"]')) {
+          b.classList.add('flag-active');
+          b.setAttribute('aria-pressed', 'true');
+        }
+        for (const banner of box.querySelectorAll('.stale-verdict-banner')) {
+          banner.remove();
+        }
+      }
+    };
 
     if (showDetails) {
       const tagsRow = el('div', { className: 'tags-row' });
@@ -1851,13 +3480,35 @@ function buildHtml(manifest) {
             'aria-pressed': String(selected),
             text: tag,
             onclick: (e) => {
-              const cur = flags[s.id] || { status: st === 'unreviewed' ? 'flag' : st, tags: [], note: '' };
+              const wasStale = isStaleVerdict(s.id);
+              const cur = flags[s.id] || { status: 'unreviewed', tags: [], note: '' };
               const list = Array.isArray(cur.tags) ? [...cur.tags] : [];
               const idx = list.indexOf(tag);
+              const adding = idx < 0;
               if (idx >= 0) list.splice(idx, 1);
               else list.push(tag);
-              flags[s.id] = { ...cur, tags: list };
-              saveFlags();
+              const effectiveStatus = getStatus(s.id);
+              if (adding && (effectiveStatus === 'unreviewed' || wasStale)) {
+                flags[s.id] = {
+                  ...cur,
+                  status: 'flag',
+                  tags: list,
+                  headSha: CURRENT_HEAD_SHA,
+                  headBuildId: CURRENT_HEAD_BUILD_ID,
+                };
+                saveFlags();
+                updateMetaAndRail();
+                updateSvgNodeStatus(s.id);
+                syncFlagVisualInDom(s.id);
+              } else {
+                // Preserve existing status & build stamps so editing tags never revalidates a stale verdict
+                flags[s.id] = {
+                  ...cur,
+                  tags: list,
+                };
+                saveFlags();
+                updateMetaAndRail();
+              }
               const nowSel = list.includes(tag);
               e.currentTarget.classList.toggle('selected', nowSel);
               e.currentTarget.setAttribute('aria-pressed', String(nowSel));
@@ -1876,25 +3527,30 @@ function buildHtml(manifest) {
       noteBox.value = f.note || '';
       noteBox.addEventListener('input', (e) => {
         const val = e.target.value;
+        const wasStale = isStaleVerdict(s.id);
         const cur = flags[s.id] || { status: 'unreviewed', tags: [], note: '' };
-        // Auto-flag unreviewed cards when a note is typed so notes are never silently dropped on export
-        const nextStatus = cur.status === 'unreviewed' && val.trim().length > 0 ? 'flag' : cur.status;
-        const statusChanged = nextStatus !== cur.status;
-        flags[s.id] = { ...cur, status: nextStatus, note: val };
-        saveFlags();
-        updateMetaAndRail();
-        if (statusChanged) {
+        const effectiveStatus = getStatus(s.id);
+        // Auto-flag unreviewed/stale cards when a non-empty note is typed, but never re-stamp a stale OK on clear
+        if (effectiveStatus === 'unreviewed' && val.trim().length > 0) {
+          flags[s.id] = {
+            ...cur,
+            status: 'flag',
+            note: val,
+            headSha: CURRENT_HEAD_SHA,
+            headBuildId: CURRENT_HEAD_BUILD_ID,
+          };
+          saveFlags();
+          updateMetaAndRail();
           updateSvgNodeStatus(s.id);
-          const card = document.querySelector('article.card[data-scenario-id="' + s.id + '"]');
-          if (card) {
-            card.classList.remove('state-ok', 'state-i18n');
-            card.classList.add('state-flag');
-          }
-          const insp = document.querySelector('.inspector');
-          if (insp) {
-            insp.classList.remove('state-ok', 'state-i18n');
-            insp.classList.add('state-flag');
-          }
+          syncFlagVisualInDom(s.id);
+        } else {
+          flags[s.id] = {
+            ...cur,
+            note: val,
+            ...(wasStale ? {} : { headSha: cur.headSha || CURRENT_HEAD_SHA, headBuildId: cur.headBuildId || CURRENT_HEAD_BUILD_ID }),
+          };
+          saveFlags();
+          updateMetaAndRail();
         }
       });
       wrap.appendChild(noteBox);
@@ -1902,81 +3558,472 @@ function buildHtml(manifest) {
     return wrap;
   };
 
-  const resolveActiveSrc = (s, view) => {
-    if (view === 'tall' && s.tallImagePath) return s.tallImagePath;
-    if (view === 'base' && s.baseImagePath) return s.baseImagePath;
-    if (view === 'diff' && s.diffImagePath) return s.diffImagePath;
-    if (view === 'tall-base' && s.tallBaseImagePath) return s.tallBaseImagePath;
-    if (view === 'tall-diff' && s.tallDiffImagePath) return s.tallDiffImagePath;
-    return s.imagePath;
+  const buildImageFrame = ({ scenario, capture, slot, label, onOpen, includeOverlay }) => {
+    const src = slot === 'base' ? capture.base : slot === 'diff' ? capture.diff : capture.head;
+    if (!isSafeImgSrc(src)) return null;
+    const dims = slot === 'base' ? capture.baseDims : slot === 'diff' ? capture.diffDims : capture.headDims;
+    const imgAttrs = {
+      src,
+      alt: (label ? label + ' — ' : '') + scenario.title,
+      loading: 'lazy',
+    };
+    if (dims && dims.width && dims.height) {
+      imgAttrs.width = String(dims.width);
+      imgAttrs.height = String(dims.height);
+    }
+    const overlay = includeOverlay && slot !== 'diff' ? buildDiffOverlaySvg(scenario.id, capture, slot) : null;
+    const wrapChildren = [el('img', imgAttrs), overlay];
+
+    // If Before & After heights differ, display "Page ends here (±N px)" marker on the shorter image
+    let endMarker = null;
+    if (capture.baseDims && capture.headDims && capture.baseDims.height !== capture.headDims.height) {
+      const delta = capture.headDims.height - capture.baseDims.height;
+      if (slot === 'base' && delta > 0) {
+        endMarker = el('div', { className: 'page-ends-marker', text: 'Page ends here (After is +' + delta + ' px taller)' });
+      } else if (slot === 'head' && delta < 0) {
+        endMarker = el('div', { className: 'page-ends-marker', text: 'Page ends here (After is ' + Math.abs(delta) + ' px shorter)' });
+      }
+    }
+
+    return el('div', { className: 'sbs-frame' }, [
+      label ? el('span', { className: 'sbs-frame-label', title: label, text: label }) : null,
+      el('button', {
+        type: 'button',
+        className: 'sbs-frame-btn',
+        'aria-label': 'Inspect ' + (label || 'screenshot') + ' for ' + scenario.title,
+        onclick: (e) => onOpen(e.currentTarget),
+      }, [
+        el('div', { className: 'img-overlay-wrap' }, wrapChildren),
+      ]),
+      endMarker,
+    ]);
+  };
+
+  const buildRegionBar = (scenario, capture, inSpotlight, onExpandToggle) => {
+    const regions = Array.isArray(capture.diffRegions) ? capture.diffRegions : [];
+    const omitted = capture.omittedRegionCount || 0;
+    const nodes = [];
+
+    if (capture.layoutShift && capture.layoutShift.detected && capture.layoutShift.summary) {
+      nodes.push(el('div', {
+        className: 'shift-banner' + (inSpotlight ? ' in-spotlight' : ''),
+        text: '↕ ' + capture.layoutShift.summary,
+      }));
+    }
+
+    if (regions.length > 0) {
+      const bar = el('div', {
+        className: 'region-bar' + (inSpotlight ? ' in-spotlight' : ''),
+        role: 'group',
+        'aria-label': 'Diff regions for ' + scenario.title,
+      });
+      const totalR = regions.length;
+      const expanded = Boolean(expandedRegionsByScenario[scenario.id]);
+      const MAX_VISIBLE_CHIPS = 4;
+      const shownRegions = !expanded && totalR > MAX_VISIBLE_CHIPS ? regions.slice(0, MAX_VISIBLE_CHIPS) : regions;
+      for (const r of shownRegions) {
+        const isAct = activeRegionByScenario[scenario.id] === r.id;
+        const isIns = r.kind === 'inserted' || r.kind === 'added' || r.kind === 'removed';
+        const badgeLbl = (r.kind === 'inserted' || r.kind === 'added' ? '+#' : r.kind === 'removed' ? '−#' : '#') + r.id;
+        const metaLbl =
+          r.kind === 'inserted'
+            ? '+' + (r.bandHeight || r.h) + ' px inserted'
+            : r.kind === 'removed'
+              ? '−' + (r.bandHeight || r.h) + ' px removed'
+              : r.kind === 'added'
+                ? '+' + r.h + ' px height'
+                : Number(r.pixels || 0).toLocaleString('en-US') + ' px' + (r.isLikelyAntialias ? ' ≈ tiny' : '');
+        const ariaLabel =
+          'Region ' + r.id + ' of ' + totalR + ', ' + metaLbl +
+          (r.isLikelyAntialias ? ', tiny change' : '');
+        bar.appendChild(el('button', {
+          type: 'button',
+          className: 'region-chip' + (isAct ? ' active' : ''),
+          'data-scenario-id': scenario.id,
+          'data-region-id': String(r.id),
+          'aria-pressed': String(isAct),
+          'aria-label': ariaLabel,
+          onclick: () => selectRegionInPlace(scenario.id, r.id, null),
+        }, [
+          el('span', { className: 'region-chip-badge' + (isIns ? ' kind-insert' : ''), text: badgeLbl }),
+          el('span', { text: metaLbl }),
+        ]));
+      }
+      if (totalR > MAX_VISIBLE_CHIPS) {
+        const hiddenCount = totalR - MAX_VISIBLE_CHIPS;
+        bar.appendChild(el('button', {
+          type: 'button',
+          className: 'btn ghost',
+          style: 'min-height:28px;padding:2px 8px;font-size:11.5px;',
+          'aria-expanded': String(expanded),
+          'data-card-focus-key': 'regions-expand',
+          ...(inSpotlight ? { 'data-focus-key': 'focus-regions-expand' } : {}),
+          text: expanded ? 'Show fewer ▴' : '+' + hiddenCount + ' more regions ▾',
+          onclick: () => {
+            expandedRegionsByScenario[scenario.id] = !expanded;
+            if (typeof onExpandToggle === 'function') onExpandToggle();
+            else renderWorkspace();
+          },
+        }));
+      }
+      if (omitted > 0) {
+        bar.appendChild(el('span', { className: 'region-omitted', text: '+' + omitted + ' smaller (see Pixel Diff)' }));
+      }
+      nodes.push(bar);
+    } else if (scenario.diffStatus === 'changed' && capture.diff) {
+      nodes.push(el('div', {
+        className: 'region-hint' + (inSpotlight ? ' in-spotlight' : ''),
+        text: 'Highlights unavailable for this diff — open Pixel Diff to inspect pixel changes.',
+      }));
+    }
+
+    return nodes;
+  };
+
+  const buildOverlayToggleButtons = () => [
+    el('button', {
+      type: 'button',
+      className: 'btn' + (showOverlays ? ' active' : ''),
+      'data-overlay-toggle': '1',
+      'aria-pressed': String(showOverlays),
+      text: 'Highlight diffs (H)',
+      onclick: toggleOverlaysInPlace,
+    }),
+    el('button', {
+      type: 'button',
+      className: 'btn ghost',
+      title: 'Hold button or press & hold V to temporarily hide highlights',
+      style: 'user-select:none;touch-action:none;',
+      text: 'Hold to peek (V)',
+      onpointerdown: () => setPeekClean(true),
+      onpointerup: () => setPeekClean(false),
+      onpointerleave: () => setPeekClean(false),
+      onpointercancel: () => setPeekClean(false),
+      onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) { e.preventDefault(); setPeekClean(true); } },
+      onkeyup: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPeekClean(false); } },
+      onblur: () => setPeekClean(false),
+    }),
+  ];
+
+  const buildMissingBeforePanel = (s) => {
+    const title =
+      s.diffStatus === 'new-no-baseline'
+        ? 'New screen (no Before baseline)'
+        : s.diffStatus === 'base-failed'
+          ? 'Before capture failed'
+          : 'No Before image available';
+    const desc =
+      s.diffStatus === 'new-no-baseline'
+        ? 'This scenario did not exist on the Before commit, so only After is shown.'
+        : s.diffStatus === 'base-failed'
+          ? 'The Before pass failed to capture this screen; review the After capture directly.'
+          : 'Run visual:diff against a baseline ref to compare Before vs After.';
+    return el('div', { className: 'sbs-frame' }, [
+      el('span', { className: 'sbs-frame-label', text: beforeFrameTitle() }),
+      el('div', { className: 'sbs-missing-panel' }, [
+        el('strong', { text: title }),
+        el('span', { text: desc }),
+      ]),
+    ]);
+  };
+
+  const buildCaptureSelector = (s, caps, activeCap, onSwitch, inFocus) => {
+    if (caps.length <= 1) return null;
+    const grp = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Capture variant' });
+    for (const c of caps) {
+      const hasDiffBadge = (c.diffPixels || 0) > 0 || (c.diffRegions && c.diffRegions.length > 0);
+      grp.appendChild(el('button', {
+        type: 'button',
+        className: activeCap.kind === c.kind ? 'active' : '',
+        'aria-pressed': String(activeCap.kind === c.kind),
+        'data-card-focus-key': 'cap-' + c.kind,
+        ...(inFocus ? { 'data-focus-key': 'focus-cap-' + c.kind } : {}),
+        text: c.label + (hasDiffBadge ? ' ≠' : ''),
+        onclick: () => onSwitch(c.kind),
+      }));
+    }
+    return grp;
   };
 
   const buildGridCard = (s, seqNum) => {
     const st = getStatus(s.id);
-    const view = cardViewState[s.id] || 'head';
-    const activeSrc = resolveActiveSrc(s, view);
+    const caps = getScenarioCaptures(s);
+    const activeCap = getActiveCapture(s);
+    const isGlobalSbs = viewMode === 'sbs' && CAN_COMPARE;
+    const isCardSbs = isGlobalSbs || Boolean(expandedSbsCards[s.id]);
+    const defaultView = isCardSbs ? 'sbs' : 'after';
+    const view = cardViewState[s.id] || defaultView;
+    const isTallCapture =
+      (activeCap.headDims && activeCap.headDims.height > 1200) ||
+      (activeCap.baseDims && activeCap.baseDims.height > 1200) ||
+      activeCap.kind === 'tall';
+    const useStickyHead = isGlobalSbs || Boolean(expandedSbsCards[s.id]) || isTallCapture;
+
+    const rebuildThisCard = (preserveScroll) => {
+      const yBefore = preserveScroll ? window.scrollY : null;
+      const old = document.querySelector('article.card[data-scenario-id="' + escSel(s.id) + '"]');
+      if (old) {
+        const focusKey =
+          old.contains(document.activeElement) && document.activeElement && document.activeElement.getAttribute
+            ? document.activeElement.getAttribute('data-card-focus-key')
+            : null;
+        const nextCard = buildGridCard(s, seqNum);
+        old.replaceWith(nextCard);
+        if (yBefore !== null) window.scrollTo({ top: yBefore, behavior: 'instant' });
+        if (focusKey) {
+          const restored = nextCard.querySelector('[data-card-focus-key="' + escSel(focusKey) + '"]');
+          if (restored && typeof restored.focus === 'function') restored.focus();
+        }
+      } else {
+        renderWorkspace();
+      }
+    };
 
     const toggles = el('div', { className: 'card-toggles' });
+    const capSelector = buildCaptureSelector(s, caps, activeCap, (kind) => {
+      captureKindByScenario[s.id] = kind;
+      delete activeRegionByScenario[s.id];
+      delete cardViewState[s.id];
+      rebuildThisCard(false);
+    }, false);
+    if (capSelector) toggles.appendChild(capSelector);
+
+    const compareBtns = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Comparison mode' });
     const addT = (k, lbl) => {
-      toggles.appendChild(
+      compareBtns.appendChild(
         el('button', {
           type: 'button',
-          className: 'btn' + (view === k ? ' active' : ''),
+          className: view === k ? 'active' : '',
           'aria-pressed': String(view === k),
+          'aria-label': lbl + ' view for ' + s.id + ' ' + s.title,
+          'data-card-focus-key': 'view-' + k,
           text: lbl,
           onclick: () => {
-            cardViewState[s.id] = k;
-            const old = document.querySelector('article.card[data-scenario-id="' + s.id + '"]');
-            if (old) old.replaceWith(buildGridCard(s, seqNum));
+            if (k === 'sbs') {
+              expandedSbsCards[s.id] = true;
+              cardViewState[s.id] = 'sbs';
+            } else {
+              expandedSbsCards[s.id] = false;
+              cardViewState[s.id] = k;
+            }
+            const ws = document.getElementById('workspace');
+            if (ws) ws.classList.toggle('wide-sbs', viewMode === 'sbs' || Object.values(expandedSbsCards).some(Boolean));
+            rebuildThisCard(true);
           },
         }),
       );
     };
-    addT('head', s.tallImagePath ? '393×852' : 'Head');
-    if (s.tallImagePath) addT('tall', 'Full modal');
-    if (s.baseImagePath) addT('base', 'Base');
-    if (s.diffImagePath) addT('diff', 'Diff');
 
-    const mediaNode = activeSrc
-      ? el('button', {
+    // Strict chronological order everywhere: Before | After | Side-by-Side | Pixel Diff
+    if (CAN_COMPARE && (activeCap.base || activeCap.diff)) {
+      if (activeCap.base) addT('before', 'Before');
+      addT('after', 'After');
+      if (activeCap.base && activeCap.head) addT('sbs', 'Side-by-Side');
+      if (activeCap.diff) addT('diff', 'Pixel Diff');
+    }
+    if (compareBtns.childNodes.length > 0) toggles.appendChild(compareBtns);
+
+    const openZoomFor = (slot, triggerEl) => {
+      openZoom({
+        scenario: s,
+        captureKind: activeCap.kind,
+        slot,
+        regionId: activeRegionByScenario[s.id] || null,
+        triggerEl,
+      });
+    };
+
+    let mediaNode;
+    if (s.diffStatus === 'failed' && !activeCap.head) {
+      const failBox = el('div', { className: 'capture-failed-box', role: 'alert' }, [
+        el('strong', { text: '✕ After capture failed' }),
+        el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+      ]);
+      if (isGlobalSbs && activeCap.base) {
+        mediaNode = el('div', { className: 'sbs-stage' }, [
+          el('div', { className: 'sbs-pair' }, [
+            buildImageFrame({
+              scenario: s,
+              capture: activeCap,
+              slot: 'base',
+              label: beforeFrameTitle(),
+              onOpen: (tr) => openZoomFor('base', tr),
+              includeOverlay: false,
+            }),
+            el('div', { className: 'sbs-frame' }, [
+              el('span', { className: 'sbs-frame-label', text: afterFrameTitle() }),
+              failBox,
+            ]),
+          ]),
+        ]);
+      } else {
+        mediaNode = failBox;
+      }
+    } else if (view === 'sbs' && (s.diffStatus === 'same' || (s.diffStatus === 'changed' && !activeCap.base && !activeCap.diff))) {
+      // Clean state for unchanged screens/captures in Side-by-Side: compact single frame with 0px diff note
+      mediaNode = el('div', { className: 'sbs-stage' }, [
+        el('div', { className: 'sbs-same-banner', text: '✓ Identical to Before (0 px diff)' }),
+        el('div', { className: 'sbs-pair single-col' }, [
+          buildImageFrame({
+            scenario: s,
+            capture: activeCap,
+            slot: 'head',
+            label: afterFrameTitle(),
+            onOpen: (tr) => openZoomFor('head', tr),
+            includeOverlay: false,
+          }),
+        ]),
+      ]);
+    } else if (view === 'sbs') {
+      const leftNode = activeCap.base
+        ? buildImageFrame({
+            scenario: s,
+            capture: activeCap,
+            slot: 'base',
+            label: beforeFrameTitle(),
+            onOpen: (tr) => openZoomFor('base', tr),
+            includeOverlay: true,
+          })
+        : buildMissingBeforePanel(s);
+      const rightNode = buildImageFrame({
+        scenario: s,
+        capture: activeCap,
+        slot: 'head',
+        label: afterFrameTitle(),
+        onOpen: (tr) => openZoomFor('head', tr),
+        includeOverlay: true,
+      });
+      mediaNode = el('div', { className: 'sbs-stage' }, [
+        el('div', { className: 'sbs-pair' }, [leftNode, rightNode]),
+      ]);
+    } else {
+      const slot = view === 'before' && activeCap.base ? 'base' : view === 'diff' && activeCap.diff ? 'diff' : 'head';
+      const src = slot === 'base' ? activeCap.base : slot === 'diff' ? activeCap.diff : activeCap.head;
+      const dims = slot === 'base' ? activeCap.baseDims : slot === 'diff' ? activeCap.diffDims : activeCap.headDims;
+      if (isSafeImgSrc(src)) {
+        const imgAttrs = { src, alt: s.title, loading: 'lazy' };
+        if (dims && dims.width && dims.height) {
+          imgAttrs.width = String(dims.width);
+          imgAttrs.height = String(dims.height);
+        }
+        const overlay = slot !== 'diff' ? buildDiffOverlaySvg(s.id, activeCap, slot) : null;
+        mediaNode = el('button', {
           type: 'button',
           className: 'phone-stage-btn',
-          'aria-label': 'Inspect ' + s.title,
-          onclick: () => {
-            focusedId = s.id;
-            viewMode = 'focus';
-            renderWorkspace();
-          },
+          'aria-label': 'Inspect ' + s.title + ' in Zoom',
+          onclick: (e) => openZoomFor(slot, e.currentTarget),
         }, [
-          el('img', { src: activeSrc, alt: s.title, loading: 'lazy' }),
-        ])
-      : el('div', { className: 'capture-failed-box', role: 'alert' }, [
-          el('strong', { text: '✕ HEAD capture failed' }),
+          el('div', { className: 'img-overlay-wrap' }, [el('img', imgAttrs), overlay]),
+        ]);
+      } else {
+        mediaNode = el('div', { className: 'capture-failed-box', role: 'alert' }, [
+          el('strong', { text: '✕ After capture failed' }),
           el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+        ]);
+      }
+    }
+
+    const enterFocusForCard = () => {
+      focusedId = s.id;
+      saveViewMode('focus');
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      renderWorkspace();
+    };
+
+    const cardHeadNode = useStickyHead
+      ? el('div', { className: 'card-head sticky-head' }, [
+          el('div', { className: 'card-head-main' }, [
+            el('h3', { className: 'card-title', text: seqNum + '. ' + s.title }),
+            el('button', {
+              type: 'button',
+              className: 'id-chip',
+              title: s.componentFile + ' · ' + s.routeHint + ' (click to copy ID)',
+              text: s.id,
+              onclick: () => { void copyText(s.id, s.id); },
+            }),
+            buildChecksPills(s),
+          ]),
+          el('div', { className: 'card-head-quick' }, [
+            el('div', { className: 'triage-row' }, [
+              el('button', {
+                type: 'button',
+                className: 'btn' + (st === 'ok' ? ' ok-active' : ''),
+                'aria-pressed': String(st === 'ok'),
+                'aria-label': 'Mark ' + s.id + ' ' + s.title + ' as OK',
+                'data-verdict-btn': 'ok',
+                'data-card-focus-key': 'head-verdict-ok',
+                text: '✓ OK',
+                onclick: () => setVerdict(s.id, 'ok'),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn' + (st === 'flag' ? ' flag-active' : ''),
+                'aria-pressed': String(st === 'flag'),
+                'aria-label': 'Flag ' + s.id + ' ' + s.title,
+                'data-verdict-btn': 'flag',
+                'data-card-focus-key': 'head-verdict-flag',
+                text: '⚑ Flag',
+                onclick: () => setVerdict(s.id, 'flag'),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn' + (st === 'i18n' ? ' i18n-active' : ''),
+                'aria-pressed': String(st === 'i18n'),
+                'aria-label': 'Flag copy issue on ' + s.id + ' ' + s.title,
+                'data-verdict-btn': 'i18n',
+                'data-card-focus-key': 'head-verdict-copy',
+                text: '✎ Copy',
+                onclick: () => setVerdict(s.id, 'i18n'),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn ghost',
+                'aria-label': 'Open ' + s.id + ' ' + s.title + ' in Focus mode',
+                text: 'Focus →',
+                onclick: enterFocusForCard,
+              }),
+            ]),
+          ]),
+        ])
+      : el('div', { className: 'card-head' }, [
+          el('div', { className: 'card-top' }, [
+            el('h3', { className: 'card-title', text: seqNum + '. ' + s.title }),
+            el('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
+              el('button', {
+                type: 'button',
+                className: 'id-chip',
+                title: s.componentFile + ' · ' + s.routeHint + ' (click to copy ID)',
+                text: s.id,
+                onclick: () => { void copyText(s.id, s.id); },
+              }),
+              el('button', {
+                type: 'button',
+                className: 'btn ghost',
+                style: 'min-height:24px;padding:1px 6px;font-size:11px;',
+                'aria-label': 'Open ' + s.id + ' ' + s.title + ' in Focus mode',
+                text: 'Focus →',
+                onclick: enterFocusForCard,
+              }),
+            ]),
+          ]),
+          s.summary ? el('p', { className: 'card-summary', text: s.summary }) : null,
+          buildChecksPills(s),
         ]);
 
     return el('article', {
-      className: 'card' + (st === 'ok' ? ' state-ok' : st === 'flag' ? ' state-flag' : st === 'i18n' ? ' state-i18n' : ''),
+      className:
+        'card' +
+        (st === 'ok' ? ' state-ok' : st === 'flag' ? ' state-flag' : st === 'i18n' ? ' state-i18n' : '') +
+        (expandedSbsCards[s.id] ? ' expanded-sbs' : ''),
       'data-scenario-id': s.id,
       'data-seq': String(seqNum),
     }, [
-      el('div', { className: 'card-head' }, [
-        el('div', { className: 'card-top' }, [
-          el('h3', { className: 'card-title', text: seqNum + '. ' + s.title }),
-          el('button', {
-            type: 'button',
-            className: 'id-chip',
-            title: s.componentFile + ' · ' + s.routeHint + ' (click to copy ID)',
-            text: s.id,
-            onclick: () => { void copyText(s.id, s.id); },
-          }),
-        ]),
-        s.summary ? el('p', { className: 'card-summary', text: s.summary }) : null,
-        buildChecksPills(s),
-      ]),
-      toggles.childNodes.length > 1 ? toggles : null,
+      cardHeadNode,
+      useStickyHead && s.summary ? el('div', { className: 'card-body-meta' }, [el('p', { className: 'card-summary', text: s.summary })]) : null,
+      toggles.childNodes.length > 0 ? toggles : null,
+      ...buildRegionBar(s, activeCap, false, () => rebuildThisCard(true)),
       mediaNode,
-      buildTriageControls(s, true),
+      buildTriageControls(s, true, useStickyHead),
     ]);
   };
 
@@ -1987,65 +4034,224 @@ function buildHtml(manifest) {
     const idx = visible.findIndex((s) => s.id === focusedId);
     const s = visible[idx];
     const st = getStatus(s.id);
-    const view = cardViewState[s.id] || 'head';
-    const activeSrc = resolveActiveSrc(s, view);
+    const caps = getScenarioCaptures(s);
+    const activeCap = getActiveCapture(s);
 
-    const toolbarBtns = el('div', { className: 'flow-controls' });
+    // Unified comparison mode persists across Prev/Next stepping
+    const fallbackCompare = activeCap.head ? 'after' : activeCap.base ? 'before' : activeCap.diff ? 'diff' : 'after';
+    let activeCompare = focusCompareMode;
+    if (activeCompare === 'sbs' && !(activeCap.base && activeCap.head)) {
+      activeCompare = fallbackCompare;
+    } else if (activeCompare === 'after' && !activeCap.head) {
+      activeCompare = fallbackCompare;
+    } else if (activeCompare === 'before' && !activeCap.base) {
+      activeCompare = fallbackCompare;
+    } else if (activeCompare === 'diff' && !activeCap.diff) {
+      activeCompare = fallbackCompare;
+    }
+
+    const wsEl = document.getElementById('workspace');
+    const isNarrow =
+      wsEl && wsEl.clientWidth > 0 ? wsEl.clientWidth <= 680 : window.innerWidth < 700;
+
+    const toolbarLeft = el('div', { className: 'flow-controls' });
+    const capSelector = buildCaptureSelector(s, caps, activeCap, (kind) => {
+      captureKindByScenario[s.id] = kind;
+      delete activeRegionByScenario[s.id];
+      renderWorkspace();
+    }, true);
+    if (capSelector) toolbarLeft.appendChild(capSelector);
+
+    const compareGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Comparison mode' });
     const addVT = (k, lbl) => {
-      toolbarBtns.appendChild(
+      compareGroup.appendChild(
         el('button', {
           type: 'button',
-          className: 'btn' + (view === k ? ' active' : ''),
-          'aria-pressed': String(view === k),
+          className: activeCompare === k ? 'active' : '',
+          'aria-pressed': String(activeCompare === k),
+          'data-focus-key': 'focus-cmp-' + k,
           text: lbl,
-          onclick: () => { cardViewState[s.id] = k; renderWorkspace(); },
+          onclick: () => {
+            focusCompareMode = k;
+            renderWorkspace();
+          },
         }),
       );
     };
-    addVT('head', s.tallImagePath ? '393×852' : 'Head');
-    if (s.tallImagePath) addVT('tall', 'Full modal (393×2400)');
-    if (s.baseImagePath) addVT('base', 'Base');
-    if (s.diffImagePath) addVT('diff', 'Diff');
-    if (s.baseImagePath && s.diffImagePath) addVT('sbs', 'Side-by-Side');
+    // Strict chronological order everywhere: Before | After | Side-by-Side | Pixel Diff
+    if (activeCap.base) addVT('before', 'Before');
+    if (activeCap.head) {
+      addVT('after', MANIFEST.mode === 'gallery' ? 'Capture' : 'After');
+    }
+    if (CAN_COMPARE && activeCap.base && activeCap.head) {
+      addVT('sbs', 'Side-by-Side');
+    }
+    if (activeCap.diff) addVT('diff', 'Pixel Diff');
+    if (compareGroup.childNodes.length > 0) toolbarLeft.appendChild(compareGroup);
+
+    if (activeCompare === 'sbs' && activeCap.diff && !isNarrow) {
+      toolbarLeft.appendChild(el('button', {
+        type: 'button',
+        className: 'btn' + (showThirdDiffCol ? ' active' : ''),
+        'aria-pressed': String(showThirdDiffCol),
+        'data-focus-key': 'focus-third-diff',
+        text: '+ Pixel Diff',
+        onclick: () => {
+          showThirdDiffCol = !showThirdDiffCol;
+          renderWorkspace();
+        },
+      }));
+    }
+
+    const toolbarRight = el('div', { className: 'flow-controls' });
+    const openFocusZoom = (slot, triggerEl) => {
+      openZoom({
+        scenario: s,
+        captureKind: activeCap.kind,
+        slot,
+        regionId: activeRegionByScenario[s.id] || null,
+        triggerEl,
+      });
+    };
+
+    const primaryZoomSlot =
+      activeCompare === 'before' && activeCap.base
+        ? 'base'
+        : activeCompare === 'diff' && activeCap.diff
+          ? 'diff'
+          : activeCap.head
+            ? 'head'
+            : activeCap.base
+              ? 'base'
+              : 'diff';
+    if (activeCap.head || activeCap.base || activeCap.diff) {
+      toolbarRight.appendChild(el('button', {
+        type: 'button',
+        className: 'btn',
+        text: 'Zoom (Z)',
+        onclick: (e) => openFocusZoom(primaryZoomSlot, e.currentTarget),
+      }));
+    }
 
     const canvas = el('div', { className: 'spotlight-canvas' });
-    if (view === 'sbs' && s.baseImagePath && s.diffImagePath && s.imagePath) {
-      const addFrame = (label, src) => {
-        canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
-          el('span', { className: 'spotlight-frame-label', text: label }),
-          el('img', { src, alt: label + ' ' + s.title, onclick: (e) => openZoom(src, s.title + ' (' + label + ')', e.currentTarget) }),
+    if (s.diffStatus === 'failed' && !activeCap.head) {
+      const failBox = el('div', { className: 'capture-failed-box', role: 'alert' }, [
+        el('strong', { text: '✕ After capture failed' }),
+        el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
+      ]);
+      if (activeCap.base) {
+        const baseFrame = buildImageFrame({
+          scenario: s,
+          capture: activeCap,
+          slot: 'base',
+          label: beforeFrameTitle(),
+          onOpen: (tr) => openFocusZoom('base', tr),
+          includeOverlay: false,
+        });
+        canvas.appendChild(el('div', { className: 'sbs-pair' }, [
+          baseFrame,
+          el('div', { className: 'sbs-frame' }, [
+            el('span', { className: 'sbs-frame-label', text: afterFrameTitle() }),
+            failBox,
+          ]),
         ]));
-      };
-      addFrame('Base', s.baseImagePath);
-      addFrame('Head', s.imagePath);
-      addFrame('Diff', s.diffImagePath);
-    } else if (activeSrc) {
-      canvas.appendChild(el('div', { className: 'spotlight-frame' }, [
-        el('img', {
-          src: activeSrc,
-          alt: s.title,
-          onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
-        }),
-      ]));
+      } else {
+        canvas.appendChild(failBox);
+      }
+    } else if (activeCompare === 'sbs' && activeCap.base && activeCap.head) {
+      if (isNarrow) {
+        const flipSlot = narrowFlipByScenario[s.id] === 'base' ? 'base' : 'head';
+        const flipGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Compare Before or After' }, [
+          el('button', {
+            type: 'button',
+            className: flipSlot === 'base' ? 'active' : '',
+            'aria-pressed': String(flipSlot === 'base'),
+            'data-focus-key': 'focus-narrow-base',
+            text: 'Before',
+            onclick: () => { narrowFlipByScenario[s.id] = 'base'; renderWorkspace(); },
+          }),
+          el('button', {
+            type: 'button',
+            className: flipSlot === 'head' ? 'active' : '',
+            'aria-pressed': String(flipSlot === 'head'),
+            'data-focus-key': 'focus-narrow-head',
+            text: 'After',
+            onclick: () => { narrowFlipByScenario[s.id] = 'head'; renderWorkspace(); },
+          }),
+        ]);
+        canvas.appendChild(flipGroup);
+        const flipFrame = buildImageFrame({
+          scenario: s,
+          capture: activeCap,
+          slot: flipSlot,
+          label: flipSlot === 'base' ? beforeFrameTitle() : afterFrameTitle(),
+          onOpen: (tr) => openFocusZoom(flipSlot, tr),
+          includeOverlay: true,
+        });
+        if (flipFrame) canvas.appendChild(flipFrame);
+      } else {
+        const frames = [
+          buildImageFrame({
+            scenario: s,
+            capture: activeCap,
+            slot: 'base',
+            label: beforeFrameTitle(),
+            onOpen: (tr) => openFocusZoom('base', tr),
+            includeOverlay: true,
+          }),
+          buildImageFrame({
+            scenario: s,
+            capture: activeCap,
+            slot: 'head',
+            label: afterFrameTitle(),
+            onOpen: (tr) => openFocusZoom('head', tr),
+            includeOverlay: true,
+          }),
+        ].filter(Boolean);
+        if (showThirdDiffCol && activeCap.diff) {
+          const diffFrame = buildImageFrame({
+            scenario: s,
+            capture: activeCap,
+            slot: 'diff',
+            label: 'Diff',
+            onOpen: (tr) => openFocusZoom('diff', tr),
+            includeOverlay: false,
+          });
+          if (diffFrame) frames.push(diffFrame);
+        }
+        canvas.appendChild(el('div', {
+          className: 'sbs-pair' + (frames.length === 3 ? ' cols-3' : ''),
+        }, frames));
+      }
+    } else if (activeCap.head || activeCap.base || activeCap.diff) {
+      const slot = primaryZoomSlot;
+      const lbl = slot === 'base' ? beforeFrameTitle() : slot === 'diff' ? 'Diff' : afterFrameTitle();
+      const frame = buildImageFrame({
+        scenario: s,
+        capture: activeCap,
+        slot,
+        label: lbl,
+        onOpen: (tr) => openFocusZoom(slot, tr),
+        includeOverlay: slot !== 'diff',
+      });
+      if (frame) {
+        canvas.appendChild(frame);
+      } else {
+        canvas.appendChild(el('div', { className: 'capture-failed-box', role: 'alert' }, [
+          el('strong', { text: '✕ Screenshot unavailable' }),
+          el('pre', { text: s.errorSummary || 'No screenshot was produced for this capture.' }),
+        ]));
+      }
     } else {
       canvas.appendChild(el('div', { className: 'capture-failed-box', role: 'alert' }, [
-        el('strong', { text: '✕ HEAD capture failed' }),
+        el('strong', { text: '✕ After capture failed' }),
         el('pre', { text: s.errorSummary || 'No screenshot was produced for this scenario.' }),
       ]));
     }
 
     const spotlight = el('div', { className: 'spotlight-card' }, [
-      el('div', { className: 'spotlight-toolbar' }, [
-        toolbarBtns,
-        activeSrc
-          ? el('button', {
-              type: 'button',
-              className: 'btn',
-              text: 'Zoom',
-              onclick: (e) => openZoom(activeSrc, s.title + ' (' + s.id + ')', e.currentTarget),
-            })
-          : null,
-      ]),
+      el('div', { className: 'spotlight-toolbar' }, [toolbarLeft, toolbarRight]),
+      ...buildRegionBar(s, activeCap, true),
       canvas,
     ]);
 
@@ -2059,8 +4265,7 @@ function buildHtml(manifest) {
         if (!target) continue;
         grp.appendChild(el('button', {
           type: 'button',
-          className: 'btn',
-          style: 'min-height:28px;padding:2px 8px;font-size:12px;',
+          className: 'btn journey-btn',
           text: target.shortLabel || target.title,
           onclick: () => { focusedId = target.id; renderWorkspace(); },
         }));
@@ -2074,8 +4279,7 @@ function buildHtml(manifest) {
         if (!target) continue;
         grp.appendChild(el('button', {
           type: 'button',
-          className: 'btn',
-          style: 'min-height:28px;padding:2px 8px;font-size:12px;',
+          className: 'btn journey-btn',
           text: (out.label ? out.label + ' → ' : '') + (target.shortLabel || target.title),
           onclick: () => { focusedId = target.id; renderWorkspace(); },
         }));
@@ -2113,6 +4317,7 @@ function buildHtml(manifest) {
         el('button', {
           type: 'button',
           className: 'btn',
+          'data-focus-key': 'focus-prev',
           disabled: idx === 0,
           text: '← Prev',
           onclick: () => { if (idx > 0) { focusedId = visible[idx - 1].id; renderWorkspace(); } },
@@ -2120,6 +4325,7 @@ function buildHtml(manifest) {
         el('button', {
           type: 'button',
           className: 'btn primary',
+          'data-focus-key': 'focus-next',
           disabled: !nextUnreviewed && idx >= visible.length - 1,
           text: nextUnreviewed ? 'Next unreviewed →' : 'Next →',
           onclick: () => {
@@ -2129,11 +4335,12 @@ function buildHtml(manifest) {
           },
         }),
       ]),
-      el('div', { className: 'kbd-hint', text: 'Shortcuts: O = OK · F = Flag · C = Copy · ← / → = Prev / Next' }),
+      el('div', { className: 'kbd-hint', text: 'Shortcuts: O = OK · F = Flag · C = Copy · B/A/Space = Blink Before/After · D = Pixel Diff · S = Side-by-Side · Z = Zoom · H = Highlights · V = Peek · ← / → = Prev / Next' }),
       details,
     ]);
 
-    return el('div', { className: 'focus-shell' }, [spotlight, inspector]);
+    const isThreeCol = activeCompare === 'sbs' && showThirdDiffCol && Boolean(activeCap.diff);
+    return el('div', { className: 'focus-shell' + (isThreeCol ? ' three-col' : '') }, [spotlight, inspector]);
   };
 
   let covFilter = 'all';
@@ -2381,11 +4588,30 @@ function buildHtml(manifest) {
 
   const renderWorkspace = () => {
     const ws = document.getElementById('workspace');
+    // Capture focus key BEFORE ws.replaceChildren() detaches the focused workspace control
+    const activeFocusKey =
+      ws.contains(document.activeElement) && document.activeElement && document.activeElement.getAttribute
+        ? document.activeElement.getAttribute('data-focus-key')
+        : null;
     ws.replaceChildren();
 
     if (activeScope === 'smart:coverage') {
       renderCoverageWorkspace(ws);
       return;
+    }
+
+    if (MANIFEST.summary && MANIFEST.summary.baseCrashed) {
+      ws.appendChild(el('div', {
+        className: 'ws-banner error',
+        role: 'alert',
+        text: '✕ Before pass crashed before completing — baseline comparison is incomplete. Inspect the After captures directly or check the workflow log.',
+      }));
+    } else if (MANIFEST.identicalBundle) {
+      ws.appendChild(el('div', {
+        className: 'ws-banner',
+        role: 'status',
+        text: '✓ Before and After produced an identical app bundle (0 pixel diffs — single verification pass). Side-by-Side comparison is hidden because both sides are identical.',
+      }));
     }
 
     const isFlowScope = activeScope.startsWith('flow:');
@@ -2400,7 +4626,7 @@ function buildHtml(manifest) {
         ? 'Flagged for Follow-Up'
         : activeScope === 'smart:new'
           ? 'Newly Added Screens'
-          : 'Changed Screens & Warnings';
+          : 'Changed / Warnings';
     const headerSummary = isFlowScope
       ? (fMeta ? fMeta.summary : '')
       : activeScope === 'smart:flagged'
@@ -2428,6 +4654,7 @@ function buildHtml(manifest) {
           type: 'button',
           className: localFilter === key ? 'active' : '',
           'aria-pressed': String(localFilter === key),
+          'data-focus-key': 'filter-' + key,
           text: label,
           onclick: () => { localFilter = key; renderWorkspace(); },
         }),
@@ -2439,23 +4666,49 @@ function buildHtml(manifest) {
       type: 'button',
       className: viewMode === 'grid' ? 'active' : '',
       'aria-pressed': String(viewMode === 'grid'),
+      'data-focus-key': 'view-mode-grid',
       text: 'Grid',
-      onclick: () => { viewMode = 'grid'; renderWorkspace(); },
+      onclick: () => { saveViewMode('grid'); renderWorkspace(); },
     }));
+    if (CAN_COMPARE) {
+      modeGroup.appendChild(el('button', {
+        type: 'button',
+        className: viewMode === 'sbs' ? 'active' : '',
+        'aria-pressed': String(viewMode === 'sbs'),
+        'data-focus-key': 'view-mode-sbs',
+        text: 'Compare',
+        onclick: () => { saveViewMode('sbs'); renderWorkspace(); },
+      }));
+    }
     modeGroup.appendChild(el('button', {
       type: 'button',
       className: viewMode === 'focus' ? 'active' : '',
       'aria-pressed': String(viewMode === 'focus'),
+      'data-focus-key': 'view-mode-focus',
       text: 'Focus',
-      onclick: () => { viewMode = 'focus'; renderWorkspace(); },
+      onclick: () => { saveViewMode('focus'); renderWorkspace(); },
     }));
+
+    const isWideSbs =
+      viewMode === 'sbs' ||
+      (viewMode === 'focus' && focusCompareMode === 'sbs' && CAN_COMPARE) ||
+      Object.values(expandedSbsCards).some(Boolean);
+    ws.classList.toggle('wide-sbs', isWideSbs);
+
+    const hasAnyOverlay = visible.some((s) =>
+      getScenarioCaptures(s).some((c) => Array.isArray(c.diffRegions) && c.diffRegions.length > 0),
+    );
+    const wsControlChildren = [filterGroup, modeGroup];
+    if (CAN_COMPARE && hasAnyOverlay) {
+      wsControlChildren.push(...buildOverlayToggleButtons());
+    }
 
     ws.appendChild(el('div', { className: 'flow-header' }, [
       el('div', {}, [
         el('h2', { text: headerTitle }),
         headerSummary ? el('p', { className: 'flow-summary', text: headerSummary }) : null,
       ]),
-      el('div', { className: 'flow-controls' }, [filterGroup, modeGroup]),
+      el('div', { className: 'flow-controls' }, wsControlChildren),
     ]));
 
     // Auto-generated inline SVG Flow Map (always shown at top of each Flow)
@@ -2470,6 +4723,7 @@ function buildHtml(manifest) {
           type: 'button',
           className: 'btn ghost',
           'aria-expanded': String(!mapCollapsed),
+          'data-focus-key': 'map-toggle',
           text: mapCollapsed ? 'Expand map' : 'Collapse',
           onclick: () => {
             mapCollapsed = !mapCollapsed;
@@ -2487,29 +4741,93 @@ function buildHtml(manifest) {
     }
 
     if (visible.length === 0) {
-      ws.appendChild(el('div', {
-        className: 'empty',
-        text: activeScope === 'smart:flagged'
-          ? 'Nothing flagged yet. Pick a flow on the left and mark any issue you spot.'
+      const hasActiveFilter = scopeScenarios.length > 0 && (searchQuery.trim().length > 0 || localFilter !== 'all');
+      const emptyMsg = hasActiveFilter
+        ? 'No screens match this filter or search.'
+        : activeScope === 'smart:flagged'
+          ? 'Nothing flagged yet. Open any flow to review and flag screens.'
           : activeScope === 'smart:new'
             ? 'No newly added scenarios compared to ' + (MANIFEST.newBaseRef || 'main') + '.'
             : activeScope === 'smart:issues'
               ? 'All automated checks passed — zero pixel diffs, zero overflow, zero a11y issues.'
-              : 'No screens match this filter or search.',
-      }));
+              : 'No screens match this filter or search.';
+      const emptyChildren = [el('p', { style: 'margin:0;', text: emptyMsg })];
+      if (hasActiveFilter) {
+        emptyChildren.push(el('button', {
+          type: 'button',
+          className: 'btn',
+          style: 'margin-top:12px;',
+          text: 'Clear filters',
+          onclick: () => {
+            searchQuery = '';
+            localFilter = 'all';
+            const searchEl = document.getElementById('search-input');
+            if (searchEl) searchEl.value = '';
+            renderWorkspace();
+          },
+        }));
+      }
+      ws.appendChild(el('div', { className: 'empty' }, emptyChildren));
+      if (activeFocusKey) {
+        const restored = ws.querySelector('[data-focus-key="' + escSel(activeFocusKey) + '"]');
+        if (restored && typeof restored.focus === 'function') restored.focus();
+      }
       return;
     }
 
     if (viewMode === 'focus') {
       ws.appendChild(buildFocusView(visible));
     } else {
-      const grid = el('div', { className: 'grid' });
+      const grid = el('div', { className: 'grid' + (viewMode === 'sbs' && CAN_COMPARE ? ' mode-sbs' : '') });
       visible.forEach((s, i) => grid.appendChild(buildGridCard(s, i + 1)));
       ws.appendChild(grid);
     }
+
+    if (activeFocusKey) {
+      const restored = ws.querySelector('[data-focus-key="' + escSel(activeFocusKey) + '"]');
+      if (restored && !restored.disabled && typeof restored.focus === 'function') {
+        restored.focus();
+      } else if (activeFocusKey === 'focus-prev') {
+        const nextBtn = ws.querySelector('[data-focus-key="focus-next"]');
+        if (nextBtn && !nextBtn.disabled && typeof nextBtn.focus === 'function') nextBtn.focus();
+      } else if (activeFocusKey === 'focus-next') {
+        const prevBtn = ws.querySelector('[data-focus-key="focus-prev"]');
+        if (prevBtn && !prevBtn.disabled && typeof prevBtn.focus === 'function') prevBtn.focus();
+      }
+    }
   };
 
+  // Sync dynamic --topbar-h so sticky card headers never slide under a wrapped 2-row topbar
+  const syncTopbarHeight = () => {
+    const header = document.querySelector('.topbar');
+    if (header && header.offsetHeight > 0) {
+      document.documentElement.style.setProperty('--topbar-h', header.offsetHeight + 'px');
+    }
+  };
+  let lastFocusNarrow = null;
+  const checkFocusNarrowResize = () => {
+    syncTopbarHeight();
+    if (viewMode !== 'focus') return;
+    const ws = document.getElementById('workspace');
+    const nowNarrow = ws && ws.clientWidth > 0 ? ws.clientWidth <= 680 : window.innerWidth < 700;
+    if (lastFocusNarrow !== null && nowNarrow !== lastFocusNarrow) {
+      lastFocusNarrow = nowNarrow;
+      renderWorkspace();
+    } else {
+      lastFocusNarrow = nowNarrow;
+    }
+  };
+  if (typeof ResizeObserver === 'function') {
+    const wsEl = document.getElementById('workspace');
+    if (wsEl) new ResizeObserver(checkFocusNarrowResize).observe(wsEl);
+    const headerEl = document.querySelector('.topbar');
+    if (headerEl) new ResizeObserver(syncTopbarHeight).observe(headerEl);
+  }
+  window.addEventListener('resize', checkFocusNarrowResize);
+  syncTopbarHeight();
+
   const renderAll = () => {
+    syncOverlayBodyClass();
     updateMetaAndRail();
     renderWorkspace();
   };
@@ -2622,6 +4940,18 @@ function main() {
         identicalBundle: Boolean(opts.identicalBundle),
       });
       const diffPixels = diffStatus === 'changed' ? pw?.diffPixels || 0 : 0;
+      const captures = buildScenarioCaptures({
+        diffStatus,
+        imagePath: cleanMeta.imagePath,
+        baseImagePath,
+        diffImagePath,
+        tallImagePath: cleanMeta.tallImagePath,
+        tallBaseImagePath,
+        tallDiffImagePath,
+        tallModal: Boolean(cleanMeta.tallModal),
+        primaryDiffPixels: diffPixels,
+        galleryDir: GALLERY_DIR,
+      });
 
       return {
         ...cleanMeta,
@@ -2632,6 +4962,7 @@ function main() {
         diffImagePath,
         tallBaseImagePath,
         tallDiffImagePath,
+        captures,
         errorSummary: pw?.errorSummary || '',
       };
     });
@@ -2675,6 +5006,21 @@ function main() {
 
   const coverage = loadVisualCoverage(opts.headSha);
 
+  const fallbackBaseLabel = opts.baseRef
+    ? sanitizeLabel(
+        opts.baseRef
+          .replace(/^origin\//, '')
+          .replace(/\s*\(([0-9a-fA-F]{7,40})\)$/, ' · $1'),
+      )
+    : '';
+  const fallbackHeadLabel = opts.headSha
+    ? sanitizeLabel(
+        opts.headSha.endsWith('-dirty')
+          ? `${opts.headSha.slice(0, -'-dirty'.length)} + uncommitted changes`
+          : opts.headSha,
+      )
+    : '';
+
   const manifest = {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
@@ -2682,8 +5028,10 @@ function main() {
     filtered: isFiltered,
     identicalBundle: Boolean(opts.identicalBundle),
     baseRef: opts.baseRef,
+    baseDisplayLabel: opts.baseLabel || fallbackBaseLabel,
     newBaseRef: baseScenarioInfo.baseRef,
     headSha: opts.headSha,
+    headDisplayLabel: opts.headLabel || fallbackHeadLabel,
     baseBuildId: opts.baseBuildId,
     headBuildId: opts.headBuildId,
     viewport: '393x852',
