@@ -1032,15 +1032,155 @@ describe('Phase 3 — ExpensesView, BalancesView (PR #2 + Settle Up), ActivityLo
     renderApp(regRepo, 'sk');
 
     await screen.findByTestId('expense-item-exp_martin_conflict');
+    // Compact conflict badge drops prohibited aria-label on <span> and exposes neutral Option B copy via title + sr-only
+    const conflictBadge = screen.getByTestId('expense-conflict-badge-exp_martin_conflict');
+    expect(conflictBadge).not.toHaveAttribute('aria-label');
+    expect(conflictBadge).toHaveAttribute(
+      'title',
+      'Výdavok bol upravený na viacerých miestach naraz',
+    );
+    expect(conflictBadge).toHaveTextContent(
+      '≠Konflikt: Výdavok bol upravený na viacerých miestach naraz',
+    );
+
+    // Conflicted row auto-expands on load and genuinely collapses/re-expands when toggled
+    const toggleBtn = screen.getByTestId('toggle-expense-row-exp_martin_conflict');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('expense-details-exp_martin_conflict')).toBeInTheDocument();
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('expense-details-exp_martin_conflict')).not.toBeInTheDocument();
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('expense-details-exp_martin_conflict')).toBeInTheDocument();
+
     // Edit & Delete are disabled on the conflicted expense (no raw English resolveOutboxConflict errors!)
     expect(screen.getByTestId('edit-expense-exp_martin_conflict')).toBeDisabled();
     expect(screen.getByTestId('delete-expense-exp_martin_conflict')).toBeDisabled();
 
-    // Localized "Vyriešiť konflikt" button opens ConflictReviewModal directly
+    // Localized "Vyriešiť konflikt" button carries sr-only expense context and opens ConflictReviewModal directly
     const resolveBtn = screen.getByTestId('resolve-conflict-expense-exp_martin_conflict');
     expect(resolveBtn).toHaveTextContent('Vyriešiť konflikt');
+    expect(resolveBtn).toHaveTextContent('(Večera Server v2)');
     fireEvent.click(resolveBtn);
     expect(await screen.findByTestId('conflict-review-modal')).toBeInTheDocument();
+  });
+
+  it('8b. re-auto-expands a previously collapsed normal row when a deep link or live conflict subsequently targets it', async () => {
+    const repo = createLocalRepository({ uidOverride: 'uid_reexpand_test' });
+    const created = await repo.createTrip({
+      name: 'Re-expand Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Adam',
+      initialMemberNames: ['Martin'],
+    });
+    const ws0 = await repo.getTripWorkspace(created.trip.id);
+    const adam = ws0.members.find((m) => m.nickname === 'Adam')!;
+    const martin = ws0.members.find((m) => m.nickname === 'Martin')!;
+
+    const serverExp: Expense = {
+      id: 'exp_reexpand_1',
+      tripId: created.trip.id,
+      type: 'expense',
+      description: 'Obed chata',
+      payerMemberId: adam.id,
+      originalAmountMinor: 4000,
+      originalCurrency: 'EUR',
+      fxRateToBase: 1,
+      fxRateSource: 'same-currency',
+      baseAmountMinor: 4000,
+      splitMode: 'equal',
+      splitInputs: { [adam.id]: 1, [martin.id]: 1 },
+      splitsBaseMinorUnits: { [adam.id]: 2000, [martin.id]: 2000 },
+      expenseDate: '2026-11-29',
+      revision: 1,
+      createdAtIso: '2026-11-29T10:00:00.000Z',
+      updatedAtIso: '2026-11-29T10:00:00.000Z',
+      createdByMemberId: adam.id,
+      createdByUid: 'uid_reexpand_test',
+      updatedByMemberId: adam.id,
+      updatedByUid: 'uid_reexpand_test',
+      isDeleted: false,
+    };
+    await repo.seedServerExpenseForSync(serverExp);
+
+    window.history.replaceState(null, '', `/#/t/${created.trip.id}`);
+    renderApp(repo, 'sk');
+
+    const toggleBtn = await screen.findByTestId('toggle-expense-row-exp_reexpand_1');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // 0) Manually expanded normal row stays expanded when deep link focuses it and is then dismissed
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    act(() => {
+      window.location.hash = `#/t/${created.trip.id}/e/exp_reexpand_1`;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('focused-expense-banner')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('dismiss-focused-expense-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('focused-expense-banner')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('toggle-expense-row-exp_reexpand_1')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    // Collapse the normal row while ExpensesView stays mounted
+    fireEvent.click(screen.getByTestId('toggle-expense-row-exp_reexpand_1'));
+    expect(screen.getByTestId('toggle-expense-row-exp_reexpand_1')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    // 1) Deep link targets the previously collapsed row -> must auto-expand!
+    act(() => {
+      window.location.hash = `#/t/${created.trip.id}/e/exp_reexpand_1`;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('toggle-expense-row-exp_reexpand_1')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+    });
+
+    // User manually collapses it again while focused, then a live conflict arrives -> must auto-expand!
+    fireEvent.click(screen.getByTestId('toggle-expense-row-exp_reexpand_1'));
+    expect(screen.getByTestId('toggle-expense-row-exp_reexpand_1')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    const serverRev2: Expense = { ...serverExp, revision: 2, description: 'Obed chata v2' };
+    await repo.seedServerExpenseForSync(serverRev2);
+    await enqueueOutboxMutation({
+      opId: 'op_reexpand_conflict',
+      tripId: created.trip.id,
+      expenseId: 'exp_reexpand_1',
+      opType: 'update',
+      baseRevision: 1,
+      baseSnapshot: serverExp,
+      proposedExpense: { ...serverExp, description: 'Obed offline edit' },
+    });
+    const bridge = (
+      window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: { syncNow: () => Promise<void> } }
+    ).__RM_LOCAL_SYNC_BRIDGE__;
+    expect(bridge).toBeDefined();
+    await act(async () => {
+      await bridge!.syncNow();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('expense-conflict-badge-exp_reexpand_1')).toBeInTheDocument();
+      expect(screen.getByTestId('toggle-expense-row-exp_reexpand_1')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+    });
   });
 
   it('9. formats 0 HUF settled state without decimals, adapts KPI titles when filtering by another member, and scrubs accidental PII in activity.summaryText', async () => {

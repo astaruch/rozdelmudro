@@ -9,6 +9,7 @@ import {
   hasScreenshotsImpactNoneDirective,
   isDependencyOnlyPackageJsonDiff,
   isUsesOnlyWorkflowDiff,
+  selectComparisonRange,
 } from '../../scripts/check-docs-sync.mjs';
 import {
   ALLOWED_FEATURE_FLAG_KEYS,
@@ -1104,6 +1105,42 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
         exemptBackendFiles: ['firestore.rules'],
       }).length,
     ).toBeGreaterThan(0);
+
+    // Dirty working tree sitting on origin/main must NOT fall back to HEAD^1..HEAD (avoids inheriting prior merge trailers)
+    expect(
+      selectComparisonRange({
+        explicitRange: null,
+        branchRange: null,
+        hasWorkingTreeChanges: true,
+        headFallbackRange: 'HEAD^1..HEAD',
+      }),
+    ).toBeNull();
+    // Clean checkout on main (e.g. post-merge push CI) keeps HEAD^1..HEAD fallback
+    expect(
+      selectComparisonRange({
+        explicitRange: null,
+        branchRange: null,
+        hasWorkingTreeChanges: false,
+        headFallbackRange: 'HEAD^1..HEAD',
+      }),
+    ).toBe('HEAD^1..HEAD');
+    // Feature branch range and explicit base ref always take precedence over working-tree state
+    expect(
+      selectComparisonRange({
+        explicitRange: null,
+        branchRange: 'abc1234..HEAD',
+        hasWorkingTreeChanges: true,
+        headFallbackRange: 'HEAD^1..HEAD',
+      }),
+    ).toBe('abc1234..HEAD');
+    expect(
+      selectComparisonRange({
+        explicitRange: 'def5678..HEAD',
+        branchRange: 'abc1234..HEAD',
+        hasWorkingTreeChanges: true,
+        headFallbackRange: 'HEAD^1..HEAD',
+      }),
+    ).toBe('def5678..HEAD');
   });
 
   it('enforces token-only styling, contrast-safe utilities, and >=44px touch targets across src/components/', () => {

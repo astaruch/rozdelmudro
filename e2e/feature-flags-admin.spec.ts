@@ -290,4 +290,119 @@ test.describe('Feature Flags, Shareable Variant Links & Top-Bar Admin Console (S
     await expect(snowSwitch).toBeDisabled();
     await expect(snowSwitch).toHaveAttribute('aria-checked', 'false');
   });
+
+  test('AdminConsoleView SegmentedControl prevents mid-word breaks under DejaVu Sans at 344px & 393px across SK/CS/EN', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem(
+        'rm_local_approval_gate_v1',
+        JSON.stringify({ enabled: true, platformAdminUids: ['uid_e2e_ff_admin_seg'] }),
+      );
+      window.localStorage.setItem('rm_device_uid', 'uid_e2e_ff_admin_seg');
+      const injectFont = () => {
+        if (document.getElementById('e2e-dejavu-font')) return;
+        const style = document.createElement('style');
+        style.id = 'e2e-dejavu-font';
+        style.textContent = '* { font-family: "DejaVu Sans", sans-serif !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      };
+      if (document.head) injectFont();
+      else document.addEventListener('DOMContentLoaded', injectFont, { once: true });
+    });
+
+    await page.setViewportSize({ width: 344, height: 882 });
+
+    for (const locale of ['sk', 'cs', 'en'] as const) {
+      await page.goto('./');
+      await page.evaluate((loc) => {
+        window.localStorage.setItem('rm_locale', loc);
+      }, locale);
+      await page.reload();
+      await expect(page.getByTestId('header-admin-btn')).toBeVisible();
+      await page.getByTestId('header-admin-btn').click();
+      await expect(page.getByTestId('admin-console-view')).toBeVisible();
+
+      for (const width of [344, 393]) {
+        await page.setViewportSize({ width, height: 882 });
+        const audit = await page.evaluate(() => {
+          document.documentElement.style.fontSize = '';
+          const tablist = document.querySelector('[data-testid="admin-console-view"] [role="tablist"]');
+          if (!tablist) throw new Error('Missing AdminConsoleView tablist');
+          const buttons = Array.from(tablist.querySelectorAll('button'));
+          const brokenWords: string[] = [];
+          const undersized: string[] = [];
+          let checkedWords = 0;
+          for (const btn of buttons) {
+            const rect = btn.getBoundingClientRect();
+            if (rect.width < 43.5 || rect.height < 43.5) {
+              undersized.push(`${Math.round(rect.width)}x${Math.round(rect.height)}`);
+            }
+            const span = btn.querySelector('span.break-words');
+            const textNode = span?.firstChild;
+            if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
+              throw new Error('Missing label text node inside AdminConsoleView tab');
+            }
+            const text = textNode.textContent || '';
+            const range = document.createRange();
+            let cursor = 0;
+            for (const word of text.split(/\s+/)) {
+              const start = text.indexOf(word, cursor);
+              if (start === -1) continue;
+              const end = start + word.length;
+              cursor = end;
+              if (word.length <= 1) continue;
+              checkedWords += 1;
+              range.setStart(textNode, start);
+              range.setEnd(textNode, end);
+              const rects = Array.from(range.getClientRects()).filter(
+                (r) => r.width > 0.5 && r.height > 0.5,
+              );
+              if (rects.length > 1) {
+                const tops = rects.map((r) => r.top);
+                if (Math.max(...tops) - Math.min(...tops) > 4) {
+                  brokenWords.push(word);
+                }
+              }
+            }
+          }
+          const groupOverflow = tablist.scrollWidth - tablist.clientWidth;
+          const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
+
+          // Verify 150% and 200% text resize wrap cleanly without overflow
+          document.documentElement.style.fontSize = '24px';
+          const enlarged150GroupOverflow = tablist.scrollWidth - tablist.clientWidth;
+          const enlarged150DocOverflow = document.documentElement.scrollWidth - window.innerWidth;
+          document.documentElement.style.fontSize = '32px';
+          const enlarged200GroupOverflow = tablist.scrollWidth - tablist.clientWidth;
+          const enlarged200DocOverflow = document.documentElement.scrollWidth - window.innerWidth;
+          document.documentElement.style.fontSize = '';
+
+          return {
+            docOverflow,
+            groupOverflow,
+            enlarged150GroupOverflow,
+            enlarged150DocOverflow,
+            enlarged200GroupOverflow,
+            enlarged200DocOverflow,
+            buttonCount: buttons.length,
+            checkedWords,
+            brokenWords,
+            undersized,
+          };
+        });
+
+        expect(audit.buttonCount, `Admin tab count (${locale} ${width}px)`).toBe(3);
+        expect(audit.checkedWords, `words inspected (${locale} ${width}px)`).toBeGreaterThanOrEqual(3);
+        expect(audit.docOverflow, `scrollWidth overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.groupOverflow, `tablist internal overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.enlarged150DocOverflow, `150% text page overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.enlarged150GroupOverflow, `150% text tablist overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.enlarged200DocOverflow, `200% text page overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.enlarged200GroupOverflow, `200% text tablist overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.undersized, `buttons < 44px (${locale} ${width}px)`).toEqual([]);
+        expect(audit.brokenWords, `mid-word split (${locale} ${width}px)`).toEqual([]);
+      }
+    }
+  });
 });

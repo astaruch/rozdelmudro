@@ -189,4 +189,179 @@ test.describe('Phase 2 — Invite Link Secret Stripping, Settings Subgroups/PIN/
       'Skipass Offline Edit',
     );
   });
+
+  test('ExpensesView conflict row avoids badge overlap under DejaVu Sans at 344px & 393px across SK/CS/EN and toggles chevron cleanly', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const injectFont = () => {
+        if (document.getElementById('e2e-dejavu-font')) return;
+        const style = document.createElement('style');
+        style.id = 'e2e-dejavu-font';
+        style.textContent = '* { font-family: "DejaVu Sans", sans-serif !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      };
+      if (document.head) injectFont();
+      else document.addEventListener('DOMContentLoaded', injectFont, { once: true });
+    });
+
+    await page.setViewportSize({ width: 344, height: 882 });
+    await page.goto('./');
+    await page.getByTestId('toggle-create-trip').click();
+    await page.locator('#trip-name-input').fill('Conflict Layout Trip');
+    await page.locator('#trip-creator-input').fill('Adam');
+    await page.locator('#trip-members-input').fill('Martin, Jana');
+    await page.getByTestId('submit-create-trip').click();
+    await expect(page.getByRole('heading', { name: 'Conflict Layout Trip' })).toBeVisible();
+
+    const tripId = /#\/t\/([^/?]+)/.exec(page.url())?.[1] ?? '';
+    expect(tripId).toBeTruthy();
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const bridge = (
+            window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: E2eLocalSyncBridge }
+          ).__RM_LOCAL_SYNC_BRIDGE__;
+          return bridge?.getActiveMemberId() ?? null;
+        }),
+      )
+      .toBeTruthy();
+
+    await page.evaluate(async (tId) => {
+      const bridge = (
+        window as Window & { __RM_LOCAL_SYNC_BRIDGE__?: E2eLocalSyncBridge }
+      ).__RM_LOCAL_SYNC_BRIDGE__;
+      if (!bridge) throw new Error('Missing local sync bridge');
+      const memberId = bridge.getActiveMemberId();
+      if (!memberId) throw new Error('Missing active trip member');
+      const baseExpense = {
+        id: 'exp_e2e_overlap',
+        tripId: tId,
+        type: 'expense' as const,
+        description: 'Večera pri lanovke',
+        payerMemberId: memberId,
+        originalAmountMinor: 9000,
+        originalCurrency: 'EUR' as const,
+        fxRateToBase: 1,
+        fxRateSource: 'same-currency' as const,
+        baseAmountMinor: 9000,
+        splitMode: 'equal' as const,
+        splitInputs: { [memberId]: 1 },
+        splitsBaseMinorUnits: { [memberId]: 9000 },
+        expenseDate: '2026-11-29',
+        revision: 2,
+        createdAtIso: '2026-11-29T10:00:00.000Z',
+        updatedAtIso: '2026-11-29T10:05:00.000Z',
+        createdByMemberId: memberId,
+        createdByUid: 'uid_demo',
+        updatedByMemberId: memberId,
+        updatedByUid: 'uid_demo',
+        isDeleted: false,
+      };
+      await bridge.seedServerExpenseForSync(baseExpense);
+      await bridge.enqueueOutboxMutation({
+        opId: 'op_e2e_overlap',
+        tripId: tId,
+        expenseId: 'exp_e2e_overlap',
+        opType: 'update',
+        baseRevision: 1,
+        baseSnapshot: { ...baseExpense, revision: 1 },
+        proposedExpense: {
+          ...baseExpense,
+          description: 'Večera pri lanovke v2',
+          baseAmountMinor: 8400,
+          originalAmountMinor: 8400,
+          splitsBaseMinorUnits: { [memberId]: 8400 },
+        },
+      });
+      await bridge.syncNow();
+    }, tripId);
+
+    const expectedByLocale = {
+      sk: {
+        compact: 'Konflikt',
+        neutral: 'Výdavok bol upravený na viacerých miestach naraz',
+      },
+      cs: {
+        compact: 'Konflikt',
+        neutral: 'Výdaj byl upraven na více místech naráz',
+      },
+      en: {
+        compact: 'Conflict',
+        neutral: 'Expense edited in two places at once',
+      },
+    } as const;
+
+    for (const locale of ['sk', 'cs', 'en'] as const) {
+      await page.evaluate((loc) => {
+        window.localStorage.setItem('rm_locale', loc);
+      }, locale);
+      await page.reload();
+
+      const badge = page.getByTestId('expense-conflict-badge-exp_e2e_overlap');
+      const toggleBtn = page.getByTestId('toggle-expense-row-exp_e2e_overlap');
+      const details = page.getByTestId('expense-details-exp_e2e_overlap');
+
+      await expect(badge).toBeVisible();
+      expect(await badge.getAttribute('aria-label')).toBeNull();
+      await expect(badge).toHaveAttribute('title', expectedByLocale[locale].neutral);
+      await expect(badge).toContainText(expectedByLocale[locale].compact);
+
+      const measureConflictRowGeometry = () =>
+        page.evaluate(() => {
+          const btn = document.querySelector('[data-testid="toggle-expense-row-exp_e2e_overlap"]');
+          const badgeEl = document.querySelector(
+            '[data-testid="expense-conflict-badge-exp_e2e_overlap"]',
+          );
+          if (!btn || !badgeEl) throw new Error('Missing conflict row or badge');
+          const amountCol = btn.lastElementChild;
+          if (!amountCol) throw new Error('Missing amount column');
+          const bRect = badgeEl.getBoundingClientRect();
+          const aRect = amountCol.getBoundingClientRect();
+          return {
+            badgeRight: bRect.right,
+            amountLeft: aRect.left,
+            docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          };
+        });
+
+      // Conflicted row auto-expands on load and toggles aria-expanded cleanly (true -> false -> true),
+      // with zero badge-vs-amount overlap in BOTH collapsed and expanded states across 344px & 393px
+      await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      await expect(details).toBeVisible();
+      for (const width of [344, 393]) {
+        await page.setViewportSize({ width, height: 882 });
+        const expandedGeo = await measureConflictRowGeometry();
+        expect(
+          expandedGeo.badgeRight,
+          `expanded conflict badge overlaps amount (${locale} ${width}px)`,
+        ).toBeLessThanOrEqual(expandedGeo.amountLeft);
+        expect(
+          expandedGeo.docOverflow,
+          `expanded scrollWidth overflow (${locale} ${width}px)`,
+        ).toBeLessThanOrEqual(0);
+      }
+
+      await toggleBtn.click();
+      await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(details).toHaveCount(0);
+      for (const width of [344, 393]) {
+        await page.setViewportSize({ width, height: 882 });
+        const collapsedGeo = await measureConflictRowGeometry();
+        expect(
+          collapsedGeo.badgeRight,
+          `collapsed conflict badge overlaps amount (${locale} ${width}px)`,
+        ).toBeLessThanOrEqual(collapsedGeo.amountLeft);
+        expect(
+          collapsedGeo.docOverflow,
+          `collapsed scrollWidth overflow (${locale} ${width}px)`,
+        ).toBeLessThanOrEqual(0);
+      }
+
+      await toggleBtn.click();
+      await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      await expect(details).toBeVisible();
+    }
+  });
 });

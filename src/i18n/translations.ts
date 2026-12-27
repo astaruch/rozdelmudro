@@ -191,6 +191,7 @@ export interface Dictionary {
   expensesSoloLabel: string;
   expensesSettlementPrefix: string;
   expensesOfflineCompactBadge: string;
+  expensesConflictCompactBadge: string;
   expensesOfflineSavedBadge: string;
   expensesEditBtn: string;
   expensesShareLinkBtn: string;
@@ -289,7 +290,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
           : `${count} zmien čaká na odoslanie`,
     statusSyncNowBtn: 'Synchronizovať',
     statusSyncingLabel: 'Synchronizujem…',
-    statusConflictPrefix: 'Výdavok upravili naraz dvaja členovia',
+    statusConflictPrefix: 'Výdavok bol upravený na viacerých miestach naraz',
     statusConflictAction: 'Vyriešiť konflikt',
     syncAccountAction: 'Zálohovať a synchronizovať cez e-mail',
     homeActiveTrips: 'Aktívne skupiny a výlety',
@@ -464,6 +465,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     expensesSoloLabel: 'Len ja',
     expensesSettlementPrefix: 'Vyrovnanie',
     expensesOfflineCompactBadge: 'Offline',
+    expensesConflictCompactBadge: 'Konflikt',
     expensesOfflineSavedBadge: 'Uložené v zariadení — odošle sa po pripojení',
     expensesEditBtn: 'Upraviť',
     expensesShareLinkBtn: 'Zdieľať odkaz',
@@ -561,7 +563,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
           : `${count} změn čeká na odeslání`,
     statusSyncNowBtn: 'Synchronizovat',
     statusSyncingLabel: 'Synchronizuji…',
-    statusConflictPrefix: 'Výdaj upravili naráz dva členové',
+    statusConflictPrefix: 'Výdaj byl upraven na více místech naráz',
     statusConflictAction: 'Vyřešit konflikt',
     syncAccountAction: 'Zálohovat a synchronizovat přes e-mail',
     homeActiveTrips: 'Aktivní skupiny a výlety',
@@ -736,6 +738,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     expensesSoloLabel: 'Jen já',
     expensesSettlementPrefix: 'Vyrovnání',
     expensesOfflineCompactBadge: 'Offline',
+    expensesConflictCompactBadge: 'Konflikt',
     expensesOfflineSavedBadge: 'Uloženo v zařízení — odešle se po připojení',
     expensesEditBtn: 'Upravit',
     expensesShareLinkBtn: 'Sdílet odkaz',
@@ -830,7 +833,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
       count === 1 ? '1 change waiting to sync' : `${count} changes waiting to sync`,
     statusSyncNowBtn: 'Sync now',
     statusSyncingLabel: 'Syncing…',
-    statusConflictPrefix: 'Expense edited on two devices',
+    statusConflictPrefix: 'Expense edited in two places at once',
     statusConflictAction: 'Review Conflict',
     syncAccountAction: 'Back up & sync with email',
     homeActiveTrips: 'Active Groups & Trips',
@@ -1000,6 +1003,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     expensesSoloLabel: 'Just me',
     expensesSettlementPrefix: 'Settlement',
     expensesOfflineCompactBadge: 'Offline',
+    expensesConflictCompactBadge: 'Conflict',
     expensesOfflineSavedBadge: 'Saved on device — syncs when online',
     expensesEditBtn: 'Edit',
     expensesShareLinkBtn: 'Share Link',

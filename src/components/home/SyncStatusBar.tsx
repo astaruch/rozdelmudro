@@ -120,7 +120,9 @@ export function SyncStatusBar({
         >
           {conflictsCount > 0 ? (
             <>
-              <Badge variant="conflict">≠</Badge>
+              <Badge variant="conflict" aria-hidden="true" className="shrink-0">
+                ≠
+              </Badge>
               <span>
                 {t.statusConflictPrefix} ({conflictsCount})
               </span>

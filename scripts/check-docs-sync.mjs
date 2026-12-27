@@ -279,36 +279,65 @@ function splitLines(raw) {
     .filter(Boolean);
 }
 
-function resolveComparisonRange(rootDir) {
+export function selectComparisonRange({
+  explicitRange = null,
+  branchRange = null,
+  hasWorkingTreeChanges = false,
+  headFallbackRange = null,
+} = {}) {
+  if (explicitRange) return explicitRange;
+  if (branchRange) return branchRange;
+  // When HEAD is identical to main/origin/main and the working tree is dirty, inspect ONLY
+  // the uncommitted working-tree changes so trailers from the previous merged PR are never inherited.
+  if (hasWorkingTreeChanges) return null;
+  return headFallbackRange;
+}
+
+function resolveComparisonRange(rootDir, { hasWorkingTreeChanges = false } = {}) {
   const explicitBase = process.env.DOCS_SYNC_BASE_REF?.trim();
+  let explicitRange = null;
   if (explicitBase && tryGit(rootDir, ['rev-parse', '--verify', explicitBase])) {
     const mergeBase = tryGit(rootDir, ['merge-base', explicitBase, 'HEAD']) || explicitBase;
-    return `${mergeBase}..HEAD`;
+    explicitRange = `${mergeBase}..HEAD`;
   }
 
   const headSha = tryGit(rootDir, ['rev-parse', '--verify', 'HEAD']);
-  if (!headSha) return null;
+  if (!headSha) return explicitRange;
 
+  let branchRange = null;
   for (const candidate of ['origin/main', 'main']) {
     const candidateSha = tryGit(rootDir, ['rev-parse', '--verify', candidate]);
-    if (candidateSha && candidateSha !== headSha) {
-      const mergeBase = tryGit(rootDir, ['merge-base', candidate, 'HEAD']);
-      if (mergeBase && mergeBase !== headSha) {
-        return `${mergeBase}..HEAD`;
-      }
+    if (!candidateSha) continue;
+    if (candidateSha === headSha) {
+      // HEAD is already at the primary base ref; never fall through to a stale sibling ref.
+      break;
+    }
+    const mergeBase = tryGit(rootDir, ['merge-base', candidate, 'HEAD']);
+    if (mergeBase === headSha) {
+      // Candidate already contains HEAD (e.g. origin/main moved ahead of an uncommitted branch).
+      break;
+    }
+    if (mergeBase) {
+      branchRange = `${mergeBase}..HEAD`;
+      break;
     }
   }
 
   // On main itself (e.g., push to main after merge): inspect the latest merge/commit
+  let headFallbackRange = null;
   const secondParent = tryGit(rootDir, ['rev-parse', '--verify', 'HEAD^2']);
   if (secondParent) {
-    return 'HEAD^1..HEAD';
+    headFallbackRange = 'HEAD^1..HEAD';
+  } else if (tryGit(rootDir, ['rev-parse', '--verify', 'HEAD~1'])) {
+    headFallbackRange = 'HEAD~1..HEAD';
   }
-  const firstParent = tryGit(rootDir, ['rev-parse', '--verify', 'HEAD~1']);
-  if (firstParent) {
-    return 'HEAD~1..HEAD';
-  }
-  return null;
+
+  return selectComparisonRange({
+    explicitRange,
+    branchRange,
+    hasWorkingTreeChanges,
+    headFallbackRange,
+  });
 }
 
 function runCli() {
@@ -319,10 +348,33 @@ function runCli() {
     );
     process.exit(1);
   }
-  const range = resolveComparisonRange(rootDir);
 
-  const changedFiles = new Set();
-  const addedOrDeletedFiles = new Set();
+  // Collect staged, unstaged, and untracked working-tree changes before resolving HEAD fallback
+  const workingTreeFiles = new Set();
+  const workingTreeAddedOrDeleted = new Set();
+  for (const f of splitLines(tryGit(rootDir, ['diff', '--name-only', 'HEAD']))) {
+    workingTreeFiles.add(f);
+  }
+  for (const f of splitLines(tryGit(rootDir, ['diff', '--name-only', '--cached']))) {
+    workingTreeFiles.add(f);
+  }
+  for (const f of splitLines(
+    tryGit(rootDir, ['diff', '--name-only', '--diff-filter=AD', 'HEAD']),
+  )) {
+    workingTreeAddedOrDeleted.add(f);
+  }
+  for (const f of splitLines(
+    tryGit(rootDir, ['ls-files', '--others', '--exclude-standard']),
+  )) {
+    workingTreeFiles.add(f);
+    workingTreeAddedOrDeleted.add(f);
+  }
+
+  const hasWorkingTreeChanges = workingTreeFiles.size > 0;
+  const range = resolveComparisonRange(rootDir, { hasWorkingTreeChanges });
+
+  const changedFiles = new Set(workingTreeFiles);
+  const addedOrDeletedFiles = new Set(workingTreeAddedOrDeleted);
 
   if (range) {
     for (const f of splitLines(tryGit(rootDir, ['diff', '--name-only', range]))) {
@@ -335,28 +387,11 @@ function runCli() {
     }
   }
 
-  // Include staged, unstaged, and untracked working-tree changes for local feedback
-  for (const f of splitLines(tryGit(rootDir, ['diff', '--name-only', 'HEAD']))) {
-    changedFiles.add(f);
-  }
-  for (const f of splitLines(tryGit(rootDir, ['diff', '--name-only', '--cached']))) {
-    changedFiles.add(f);
-  }
-  for (const f of splitLines(
-    tryGit(rootDir, ['diff', '--name-only', '--diff-filter=AD', 'HEAD']),
-  )) {
-    addedOrDeletedFiles.add(f);
-  }
-  for (const f of splitLines(
-    tryGit(rootDir, ['ls-files', '--others', '--exclude-standard']),
-  )) {
-    changedFiles.add(f);
-    addedOrDeletedFiles.add(f);
-  }
-
   const commitMessages = range
     ? tryGit(rootDir, ['log', '--format=%B', range]) || ''
-    : tryGit(rootDir, ['log', '-1', '--format=%B']) || '';
+    : hasWorkingTreeChanges
+      ? ''
+      : tryGit(rootDir, ['log', '-1', '--format=%B']) || '';
 
   const baseRef = range ? range.split('..')[0] : 'HEAD';
   const exemptBackendFiles = [];
