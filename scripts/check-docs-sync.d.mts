@@ -11,6 +11,13 @@ export function isDependencyOnlyPackageJsonDiff(
 
 export function isUsesOnlyWorkflowDiff(diffText?: string): boolean;
 
+export function selectComparisonRange(input?: {
+  explicitRange?: string | null;
+  branchRange?: string | null;
+  hasWorkingTreeChanges?: boolean;
+  headFallbackRange?: string | null;
+}): string | null;
+
 export function evaluateDocsSyncChanges(input?: {
   changedFiles?: string[];
   addedOrDeletedFiles?: string[];
