@@ -46,16 +46,21 @@ export default function globalSetup(): void {
     visualMode === 'coverage' || process.env.VISUAL_COLLECT_COVERAGE === '1';
 
   if (collectCoverage) {
-    writeCoverageRunMeta(
-      VISUAL_SCENARIOS.length,
-      activeScenarios.map((s) => ({
-        id: s.id,
-        flow: s.flow,
-        flowTitle: s.flowTitle,
-        title: s.title,
-        componentFile: s.componentFile,
-      })),
-    );
+    try {
+      writeCoverageRunMeta(
+        VISUAL_SCENARIOS.length,
+        activeScenarios.map((s) => ({
+          id: s.id,
+          flow: s.flow,
+          flowTitle: s.flowTitle,
+          title: s.title,
+          componentFile: s.componentFile,
+        })),
+      );
+    } catch (err) {
+      if (visualMode === 'coverage') throw err;
+      console.warn('[visual-coverage] non-fatal _meta.json write error:', err);
+    }
   }
 
   if (visualMode === 'coverage' || visualMode === 'baseline') {

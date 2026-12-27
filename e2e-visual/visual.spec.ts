@@ -46,13 +46,20 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       let rawCovEntries: Awaited<ReturnType<typeof page.coverage.stopJSCoverage>> | null = null;
       let covStarted = false;
       let covFailed = false;
+      const nonFatalCoverage = visualMode !== 'coverage';
 
       if (collectCoverage) {
-        await page.coverage.startJSCoverage({
-          resetOnNavigation: false,
-          reportAnonymousScripts: false,
-        });
-        covStarted = true;
+        try {
+          await page.coverage.startJSCoverage({
+            resetOnNavigation: false,
+            reportAnonymousScripts: false,
+          });
+          covStarted = true;
+        } catch (err) {
+          covFailed = true;
+          if (!nonFatalCoverage) throw err;
+          console.warn(`[visual-coverage] non-fatal startJSCoverage error (${scenario.id}):`, err);
+        }
       }
 
       // Symmetric capture window: collect React Fiber DOM + stop V8 JS coverage inside
@@ -60,10 +67,18 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       // gallery, coverage) so AxeBuilder retries and timed UI states cannot skew coverage.
       const finalizeCoverageSnapshot = async () => {
         if (!collectCoverage || !covStarted || rawCovEntries !== null) return;
-        visibleComponentNames = await collectVisibleReactComponents(page);
-        rawCovEntries = await page.coverage.stopJSCoverage();
+        try {
+          visibleComponentNames = await collectVisibleReactComponents(page);
+          rawCovEntries = await page.coverage.stopJSCoverage();
+        } catch (err) {
+          covFailed = true;
+          rawCovEntries = [];
+          if (!nonFatalCoverage) throw err;
+          console.warn(`[visual-coverage] non-fatal snapshot error (${scenario.id}):`, err);
+        }
       };
 
+      let writeErrAfterFinally: unknown = null;
       try {
         if (visualMode === 'coverage') {
           await installDeterministicEnvironment(page);
@@ -213,11 +228,26 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
         covFailed = true;
         throw err;
       } finally {
-        if (collectCoverage && covStarted) {
+        if (collectCoverage && (covStarted || covFailed)) {
           const entries =
-            rawCovEntries ?? (await page.coverage.stopJSCoverage().catch(() => []));
-          writeScenarioCoverageRaw(covMeta, visibleComponentNames, entries, baseUrl, covFailed);
+            rawCovEntries ??
+            (covStarted ? await page.coverage.stopJSCoverage().catch(() => []) : []);
+          try {
+            writeScenarioCoverageRaw(covMeta, visibleComponentNames, entries, baseUrl, covFailed);
+          } catch (writeErr) {
+            if (!nonFatalCoverage && !covFailed) {
+              writeErrAfterFinally = writeErr;
+            } else {
+              console.warn(
+                `[visual-coverage] non-fatal raw write error (${scenario.id}):`,
+                writeErr,
+              );
+            }
+          }
         }
+      }
+      if (writeErrAfterFinally) {
+        throw writeErrAfterFinally;
       }
     });
   }

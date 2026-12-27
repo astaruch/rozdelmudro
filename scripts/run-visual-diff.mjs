@@ -1030,8 +1030,18 @@ async function main() {
           let baseUnavailableReason = '';
           if (!isFiltered && headSummary) {
             const baseScenarioIds = loadBaseScenarioIds(baseTmpDir);
+            const headScenarioIdSet = new Set(loadBaseScenarioIds(ROOT_DIR));
+            const commonBaseIds = baseScenarioIds.filter((id) => headScenarioIdSet.has(id));
+            const removedBaseIds = baseScenarioIds.filter((id) => !headScenarioIdSet.has(id));
+            if (removedBaseIds.length > 0) {
+              console.log(
+                `[visual] Base scenario intersection: ${commonBaseIds.length}/${baseScenarioIds.length} shared (${removedBaseIds.length} removed/renamed on HEAD: ${removedBaseIds.join(', ')})`,
+              );
+            }
             if (baseScenarioIds.length === 0) {
               baseUnavailableReason = 'no visual scenarios found on before ref';
+            } else if (commonBaseIds.length === 0) {
+              baseUnavailableReason = 'no overlapping visual scenarios between before and after';
             } else {
               const baseRawDir = identicalBundle ? COVERAGE_DIFF_HEAD_RAW : COVERAGE_DIFF_BASE_RAW;
               const baseDistDir = identicalBundle ? DIST_HEAD : DIST_BASE;
@@ -1042,8 +1052,8 @@ async function main() {
                 `--dist-dir=${baseDistDir}`,
                 `--raw-dir=${baseRawDir}`,
                 `--out-dir=${COVERAGE_DIFF_BASE_OUT}`,
-                `--filter-scenario-ids=${baseScenarioIds.join(',')}`,
-                `--expected-total-scenarios=${baseScenarioIds.length}`,
+                `--filter-scenario-ids=${commonBaseIds.join(',')}`,
+                `--expected-total-scenarios=${commonBaseIds.length}`,
                 '--ignore-playwright-exit',
                 '--allow-self-check-fail',
                 '--no-html',

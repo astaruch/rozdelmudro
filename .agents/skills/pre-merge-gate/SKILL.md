@@ -92,6 +92,7 @@ VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 #    6b. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
 #      mode === "diff" && filtered === false && working tree clean
 #      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)
+#      && coverageDelta?.status === "ok"
 #      && the 7-char SHA in parentheses in baseRef (e.g., "origin/main (a862583)")
 #         matches `git merge-base HEAD origin/main | cut -c1-7` (with `origin/main` or `main` ref, never `HEAD^1`).
 #    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
