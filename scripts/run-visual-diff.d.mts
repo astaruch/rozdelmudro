@@ -32,6 +32,20 @@ export interface PreflightRegistry {
   validFlowLabels: string[];
 }
 
+export interface DisplayLabelsResult {
+  baseDisplayLabel: string;
+  headDisplayLabel: string;
+}
+
+export function sanitizeDisplayLabel(raw: string): string;
+export function formatDisplayLabels(input?: {
+  mode?: string;
+  baseRef?: string;
+  headSha?: string;
+  branchName?: string;
+  baseLabelArg?: string;
+  headLabelArg?: string;
+}): DisplayLabelsResult;
 export function computeVisualExitCode(input: ComputeVisualExitCodeInput): number;
 export function shouldInstallBaseDependencies(baseDir: string, headDir: string): boolean;
 export function acquireRunLock(rootDir: string, lockDir?: string): () => void;

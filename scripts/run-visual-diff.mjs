@@ -86,18 +86,103 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
 };
 
+export function sanitizeDisplayLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  return Array.from(raw, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || code === 127 ? ' ' : ch;
+  })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+}
+
+export function formatDisplayLabels({
+  mode = 'diff',
+  baseRef = '',
+  headSha = '',
+  branchName = '',
+  baseLabelArg = '',
+  headLabelArg = '',
+} = {}) {
+  const shaInBase = String(baseRef || '').match(/\(([0-9a-fA-F]{7,40})\)$/)?.[1] || '';
+  const refPart = String(baseRef || '')
+    .replace(/\s*\([^)]*\)\s*$/, '')
+    .replace(/^origin\//, '')
+    .trim();
+
+  const cleanBaseArg = sanitizeDisplayLabel(baseLabelArg);
+  let baseDisplayLabel = '';
+  if (cleanBaseArg) {
+    baseDisplayLabel =
+      shaInBase && !cleanBaseArg.includes(shaInBase)
+        ? `${cleanBaseArg} · ${shaInBase}`
+        : cleanBaseArg;
+  } else if (mode === 'self-test') {
+    const cleanHead = String(headSha || '').replace(/-dirty$/, '');
+    baseDisplayLabel = cleanHead ? `self-test · ${cleanHead}` : 'self-test';
+  } else if (refPart || shaInBase) {
+    baseDisplayLabel =
+      refPart && shaInBase && refPart !== shaInBase && !refPart.startsWith(shaInBase)
+        ? `${refPart} · ${shaInBase}`
+        : refPart || shaInBase;
+  }
+
+  const cleanHeadArg = sanitizeDisplayLabel(headLabelArg);
+  let headDisplayLabel;
+  if (cleanHeadArg) {
+    headDisplayLabel = cleanHeadArg;
+  } else {
+    const rawHead = String(headSha || '');
+    const isDirty = rawHead.endsWith('-dirty');
+    const cleanSha = isDirty ? rawHead.slice(0, -'-dirty'.length) : rawHead;
+    const rawBranch =
+      branchName && branchName !== 'HEAD' ? sanitizeDisplayLabel(branchName) : '';
+    const shortBranch = rawBranch.length > 32 ? `${rawBranch.slice(0, 31)}…` : rawBranch;
+    const prefix = shortBranch && cleanSha ? `${shortBranch} · ${cleanSha}` : shortBranch || cleanSha;
+    headDisplayLabel = prefix
+      ? `${prefix}${isDirty ? ' + uncommitted changes' : ''}`
+      : isDirty
+        ? 'uncommitted changes'
+        : 'current';
+  }
+
+  return {
+    baseDisplayLabel: sanitizeDisplayLabel(baseDisplayLabel),
+    headDisplayLabel: sanitizeDisplayLabel(headDisplayLabel),
+  };
+}
+
 function parseArgs(argv) {
-  const opts = { mode: 'gallery', base: '', scenarios: undefined, flows: undefined };
+  const opts = {
+    mode: 'gallery',
+    base: '',
+    baseLabel: '',
+    headLabel: '',
+    scenarios: undefined,
+    flows: undefined,
+  };
   let hasBase = false;
+  let hasBaseLabel = false;
+  let hasHeadLabel = false;
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
     else if (arg.startsWith('--base=')) {
       hasBase = true;
       opts.base = arg.slice('--base='.length);
+    } else if (arg.startsWith('--base-label=')) {
+      hasBaseLabel = true;
+      opts.baseLabel = sanitizeDisplayLabel(arg.slice('--base-label='.length));
+    } else if (arg.startsWith('--head-label=')) {
+      hasHeadLabel = true;
+      opts.headLabel = sanitizeDisplayLabel(arg.slice('--head-label='.length));
     } else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else {
-      throw new Error(`Unknown argument: ${arg}. Allowed: --mode=, --base=, --scenarios=, --flows=`);
+      throw new Error(
+        `Unknown argument: ${arg}. Allowed: --mode=, --base=, --base-label=, --head-label=, --scenarios=, --flows=`,
+      );
     }
   }
   if (!['gallery', 'self-test', 'diff', 'coverage'].includes(opts.mode)) {
@@ -105,6 +190,12 @@ function parseArgs(argv) {
   }
   if (hasBase && !opts.base.trim()) {
     throw new Error('Invalid empty --base value.');
+  }
+  if (hasBaseLabel && !opts.baseLabel) {
+    throw new Error('Invalid empty --base-label value.');
+  }
+  if (hasHeadLabel && !opts.headLabel) {
+    throw new Error('Invalid empty --head-label value.');
   }
   return opts;
 }
@@ -844,11 +935,22 @@ async function main() {
       console.log(`[visual] Coverage summary: file://${resolve(COVERAGE_VISUAL_DIR, 'summary.json')}`);
       finalExit = exitCode;
     } else {
+      const currentBranch = captureStdout('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
+      const { baseDisplayLabel, headDisplayLabel } = formatDisplayLabels({
+        mode: opts.mode,
+        baseRef,
+        headSha,
+        branchName: currentBranch,
+        baseLabelArg: opts.baseLabel,
+        headLabelArg: opts.headLabel,
+      });
       const genArgs = [
         resolve(ROOT_DIR, 'scripts/generate-visual-gallery.mjs'),
         `--mode=${opts.mode}`,
         `--base-ref=${baseRef}`,
         `--head-sha=${headSha}`,
+        `--base-label=${baseDisplayLabel}`,
+        `--head-label=${headDisplayLabel}`,
         `--base-build-id=${baseBuildId}`,
         `--head-build-id=${headBuildId}`,
         `--scenarios=${opts.scenarios ?? ''}`,
