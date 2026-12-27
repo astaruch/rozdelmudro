@@ -42,7 +42,10 @@ export default function globalSetup(): void {
     console.warn(`[visual] WARNING: dangling flowchart edges: ${danglingEdges.join(', ')}`);
   }
 
-  if (visualMode === 'coverage') {
+  const collectCoverage =
+    visualMode === 'coverage' || process.env.VISUAL_COLLECT_COVERAGE === '1';
+
+  if (collectCoverage) {
     writeCoverageRunMeta(
       VISUAL_SCENARIOS.length,
       activeScenarios.map((s) => ({
@@ -53,11 +56,10 @@ export default function globalSetup(): void {
         componentFile: s.componentFile,
       })),
     );
-    return;
   }
 
-  if (visualMode === 'baseline') {
-    // Lean baseline pass: skip gallery metadata writes.
+  if (visualMode === 'coverage' || visualMode === 'baseline') {
+    // Coverage-only and lean baseline passes skip gallery metadata writes.
     return;
   }
 
