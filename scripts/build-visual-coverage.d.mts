@@ -135,6 +135,16 @@ export function chunkHasInScopeSource(
   rootDir: string,
 ): boolean;
 
+export function normalizeMappedFilePath(rawPath: string, rootDir: string): string | null;
+
+export function convertChunkCoverage(input: {
+  code: string;
+  sourceMap?: unknown;
+  ast: unknown;
+  jsPath: string;
+  functions: readonly V8FunctionCoverage[];
+}): Promise<Record<string, Record<string, unknown>>>;
+
 export interface V8FunctionCoverage {
   functionName: string;
   ranges: Array<{ startOffset: number; endOffset: number; count: number }>;

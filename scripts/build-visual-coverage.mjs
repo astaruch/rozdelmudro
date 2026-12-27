@@ -254,7 +254,7 @@ export function buildAreaSummary(fileEntries) {
   }));
 }
 
-function normalizeMappedFilePath(rawPath, rootDir) {
+export function normalizeMappedFilePath(rawPath, rootDir) {
   let clean = rawPath;
   if (clean.startsWith('file://')) {
     clean = fileURLToPath(clean);
@@ -264,6 +264,9 @@ function normalizeMappedFilePath(rawPath, rootDir) {
     clean = clean.slice(0, qIdx);
   }
   const cleanPosix = toPosix(clean);
+  if (cleanPosix.startsWith('node_modules/') || cleanPosix.includes('/node_modules/')) {
+    return null;
+  }
   const rel = toPosix(relative(rootDir, cleanPosix));
   if (!rel.startsWith('..') && !rel.startsWith('/')) {
     return rel;
@@ -271,6 +274,24 @@ function normalizeMappedFilePath(rawPath, rootDir) {
   const idx = cleanPosix.lastIndexOf('/src/');
   if (idx >= 0) return cleanPosix.slice(idx + 1);
   return null;
+}
+
+/**
+ * Converts a single chunk's V8 `FunctionCoverage[]` into Istanbul coverage data.
+ * Clones `ast` via `structuredClone` on every call because `ast-v8-to-istanbul` tracks
+ * visited `LogicalExpression` nodes in a module-global `WeakSet` — reusing the same AST
+ * reference skips every `&&`/`||`/`??` branch on calls 2..N.
+ */
+export async function convertChunkCoverage({ code, sourceMap, ast, jsPath, functions }) {
+  return astV8ToIstanbul({
+    code,
+    sourceMap,
+    coverage: {
+      url: pathToFileURL(jsPath).href,
+      functions,
+    },
+    ast: structuredClone(ast),
+  });
 }
 
 function slimMetricPair(m) {
@@ -724,14 +745,12 @@ async function main() {
         sanitizeV8ScriptFunctions(script.functions, chunk.code.length);
       sanitizedNonBlockEntries += sanitizedNonBlockCount;
 
-      const converted = await astV8ToIstanbul({
+      const converted = await convertChunkCoverage({
         code: chunk.code,
         sourceMap: chunk.sourceMap,
-        coverage: {
-          url: pathToFileURL(chunk.jsPath).href,
-          functions: blockFunctions,
-        },
         ast: chunk.ast,
+        jsPath: chunk.jsPath,
+        functions: blockFunctions,
       });
 
       for (const [rawFile, fileCov] of Object.entries(converted)) {
@@ -747,14 +766,12 @@ async function main() {
       }
 
       if (nonBlockFunctionOnly) {
-        const fnOnlyConverted = await astV8ToIstanbul({
+        const fnOnlyConverted = await convertChunkCoverage({
           code: chunk.code,
           sourceMap: chunk.sourceMap,
-          coverage: {
-            url: pathToFileURL(chunk.jsPath).href,
-            functions: nonBlockFunctionOnly,
-          },
           ast: chunk.ast,
+          jsPath: chunk.jsPath,
+          functions: nonBlockFunctionOnly,
         });
         for (const [rawFile, fileCov] of Object.entries(fnOnlyConverted)) {
           const rel = normalizeMappedFilePath(rawFile, rootDir);
@@ -870,7 +887,7 @@ async function main() {
     expectedTotal > 0 &&
     scenarioRecords.length === expectedTotal &&
     hasMappedCoverage &&
-    (opts.allowSelfCheckFail || selfCheckPassed);
+    selfCheckPassed;
 
   const summary = {
     schemaVersion: 1,
@@ -881,6 +898,7 @@ async function main() {
     capturedCount: scenarioRecords.length,
     totalScenarios: expectedTotal,
     failedCount,
+    sanitizedNonBlockEntries,
     selfCheckPassed,
     selfCheckFailures,
     headline,

@@ -1,3 +1,5 @@
+import { createCoverageMap } from '@vitest/istanbul-lib-coverage';
+import { parseAstAsync } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
   buildAreaSummary,
@@ -5,9 +7,11 @@ import {
   chunkHasInScopeSource,
   classifyComponentStatus,
   computeCoverageDelta,
+  convertChunkCoverage,
   getComponentKind,
   getFileKind,
   mapVisibleNamesToFiles,
+  normalizeMappedFilePath,
   sanitizeV8ScriptFunctions,
   stripStatementsAndBranches,
 } from '../../scripts/build-visual-coverage.mjs';
@@ -407,5 +411,98 @@ describe('build-visual-coverage helpers', () => {
     const ids = loadDiffBaseScenarioIds(process.cwd());
     expect(ids.length).toBeGreaterThanOrEqual(90);
     expect(ids).toContain('E03');
+  });
+
+  it('preserves logical-expression && branch counts across repeated conversions of the same cached AST', async () => {
+    const code = 'export function check(a, b) { return a && b; }\n';
+    const ast = await parseAstAsync(code);
+    const jsPath = '/repo/dist/assets/chunk.js';
+    const bStart = code.indexOf('b;');
+    const bEnd = bStart + 1;
+
+    // Pass 1: a is falsy so RHS `b` is NOT executed (count: 0)
+    const pass1 = await convertChunkCoverage({
+      code,
+      ast,
+      jsPath,
+      functions: [
+        {
+          functionName: 'check',
+          isBlockCoverage: true,
+          ranges: [
+            { startOffset: 0, endOffset: code.length, count: 1 },
+            { startOffset: bStart, endOffset: bEnd, count: 0 },
+          ],
+        },
+      ],
+    });
+
+    // Pass 2: SAME cached `ast` object, a is truthy so BOTH `a` and `b` execute (count: 1)
+    const pass2 = await convertChunkCoverage({
+      code,
+      ast,
+      jsPath,
+      functions: [
+        {
+          functionName: 'check',
+          isBlockCoverage: true,
+          ranges: [{ startOffset: 0, endOffset: code.length, count: 1 }],
+        },
+      ],
+    });
+
+    const merged = createCoverageMap({});
+    for (const cov of [pass1, pass2]) {
+      const fileCov = cov[jsPath] as Record<string, unknown>;
+      expect(fileCov).toBeDefined();
+      merged.merge({ [jsPath]: fileCov as never });
+    }
+    const summary = merged.fileCoverageFor(jsPath).toSummary();
+    expect(summary.branches.total).toBe(2);
+    expect(summary.branches.covered).toBe(2);
+    // Without structuredClone(ast), pass2 skipped the LogicalExpression via ast-v8-to-istanbul's WeakSet!
+    const rawBranches = merged.fileCoverageFor(jsPath).b['0'];
+    expect(rawBranches).toEqual([2, 1]);
+  });
+
+  it('rejects /node_modules/ paths before lastIndexOf(/src/) fallback and surfaces HEAD/Base partial delta states', () => {
+    expect(
+      normalizeMappedFilePath('/other-root/node_modules/pkg/src/components/Widget.tsx', '/tmp/base'),
+    ).toBeNull();
+    expect(
+      normalizeMappedFilePath('node_modules/pkg/src/sync/helper.ts', '/tmp/base'),
+    ).toBeNull();
+    expect(
+      normalizeMappedFilePath('/other-root/src/components/ExpensesView.tsx?v=1', '/tmp/base'),
+    ).toBe('src/components/ExpensesView.tsx');
+
+    // HEAD self-check failure must mark delta partial (never ok)
+    const headSelfCheckFail = computeCoverageDelta(
+      { headSha: 'a1', complete: true, capturedCount: 91, totalScenarios: 91, failedCount: 0, areas: [{}], files: [], headline: {} },
+      { headSha: 'b2', complete: false, selfCheckPassed: false, selfCheckFailures: [{ id: 'E03' }], capturedCount: 91, totalScenarios: 91, failedCount: 0, areas: [], files: [], headline: {} },
+    );
+    expect(headSelfCheckFail.status).toBe('partial');
+    expect(headSelfCheckFail.reason).toBe('after self-check failed (1)');
+
+    // Base failed scenario -> partial
+    const baseFailed = computeCoverageDelta(
+      { headSha: 'a1', complete: false, capturedCount: 91, totalScenarios: 91, failedCount: 2, areas: [{}], files: [], headline: {} },
+      { headSha: 'b2', complete: true, selfCheckPassed: true, capturedCount: 91, totalScenarios: 91, failedCount: 0, areas: [], files: [], headline: {} },
+    );
+    expect(baseFailed.status).toBe('partial');
+    expect(baseFailed.reason).toBe('before pass had 2 failed scenario(s)');
+
+    // Base incomplete capture -> partial
+    const baseIncomplete = computeCoverageDelta(
+      { headSha: 'a1', complete: false, capturedCount: 89, totalScenarios: 91, failedCount: 0, areas: [{}], files: [], headline: {} },
+      { headSha: 'b2', complete: true, selfCheckPassed: true, capturedCount: 91, totalScenarios: 91, failedCount: 0, areas: [], files: [], headline: {} },
+    );
+    expect(baseIncomplete.status).toBe('partial');
+    expect(baseIncomplete.reason).toBe('before capture incomplete (89/91)');
+
+    // Missing HEAD -> unavailable
+    const missingHead = computeCoverageDelta(null, null, { reason: 'builder crashed' });
+    expect(missingHead.status).toBe('unavailable');
+    expect(missingHead.reason).toBe('builder crashed');
   });
 });
