@@ -224,4 +224,134 @@ test.describe('Phase 3 — Expenses, Inline Math, Subgroups, Solo, FullHD/4K Tab
       'Diaľničná a benzín',
     );
   });
+
+  test('FxOverridePanel SegmentedControl prevents mid-word breaks under DejaVu Sans at 344px & 393px across SK/CS/EN', async ({
+    page,
+  }) => {
+    await page.route('**/api.frankfurter.**', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          amount: 1,
+          base: 'CZK',
+          date: '2026-11-29',
+          rates: { EUR: 0.0398 },
+        }),
+      }),
+    );
+
+    await page.addInitScript(() => {
+      const injectFont = () => {
+        if (document.getElementById('e2e-dejavu-font')) return;
+        const style = document.createElement('style');
+        style.id = 'e2e-dejavu-font';
+        style.textContent = '* { font-family: "DejaVu Sans", sans-serif !important; }';
+        (document.head || document.documentElement).appendChild(style);
+      };
+      if (document.head) injectFont();
+      else document.addEventListener('DOMContentLoaded', injectFont, { once: true });
+    });
+
+    await page.setViewportSize({ width: 344, height: 882 });
+    await page.goto('./');
+    await page.getByTestId('toggle-create-trip').click();
+    await page.locator('#trip-name-input').fill('FX Layout Trip');
+    await page.locator('#trip-creator-input').fill('Adam');
+    await page.locator('#trip-members-input').fill('Martin');
+    await page.getByTestId('submit-create-trip').click();
+    await expect(page.getByRole('heading', { name: 'FX Layout Trip' })).toBeVisible();
+
+    for (const locale of ['sk', 'cs', 'en'] as const) {
+      await page.evaluate((loc) => {
+        window.localStorage.setItem('rm_locale', loc);
+      }, locale);
+      await page.reload();
+      await page.getByTestId('mobile-fab-add-expense').click();
+      await expect(page.getByTestId('expense-form-view')).toBeVisible();
+      await page.getByTestId('expense-currency-select').selectOption('CZK');
+      await expect(page.getByTestId('fx-override-panel')).toBeVisible();
+
+      for (const width of [344, 393]) {
+        await page.setViewportSize({ width, height: 882 });
+        const audit = await page.evaluate(() => {
+          document.documentElement.style.fontSize = '';
+          const group = document.querySelector('[data-testid="fx-override-panel"] [role="radiogroup"]');
+          if (!group) throw new Error('Missing FxOverridePanel radiogroup');
+          const buttons = Array.from(group.querySelectorAll('button'));
+          const brokenWords: string[] = [];
+          const undersized: string[] = [];
+          let checkedWords = 0;
+          for (const btn of buttons) {
+            const rect = btn.getBoundingClientRect();
+            if (rect.width < 43.5 || rect.height < 43.5) {
+              undersized.push(`${Math.round(rect.width)}x${Math.round(rect.height)}`);
+            }
+            const span = btn.querySelector('span');
+            const textNode = span?.firstChild;
+            if (!textNode || textNode.nodeType !== Node.TEXT_NODE) {
+              throw new Error('Missing label text node inside SegmentedControl button');
+            }
+            const text = textNode.textContent || '';
+            const range = document.createRange();
+            let cursor = 0;
+            for (const word of text.split(/\s+/)) {
+              const start = text.indexOf(word, cursor);
+              if (start === -1) continue;
+              const end = start + word.length;
+              cursor = end;
+              if (word.length <= 1) continue;
+              checkedWords += 1;
+              range.setStart(textNode, start);
+              range.setEnd(textNode, end);
+              const rects = Array.from(range.getClientRects()).filter(
+                (r) => r.width > 0.5 && r.height > 0.5,
+              );
+              if (rects.length > 1) {
+                const tops = rects.map((r) => r.top);
+                if (Math.max(...tops) - Math.min(...tops) > 4) {
+                  brokenWords.push(word);
+                }
+              }
+            }
+          }
+          const groupOverflow = group.scrollWidth - group.clientWidth;
+          const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
+
+          // Also verify WCAG text resize (150% and 200% root font size) wraps cleanly without horizontal overflow
+          document.documentElement.style.fontSize = '24px';
+          const enlarged150GroupOverflow = group.scrollWidth - group.clientWidth;
+          const enlarged150DocOverflow = document.documentElement.scrollWidth - window.innerWidth;
+          document.documentElement.style.fontSize = '32px';
+          const enlarged200GroupOverflow = group.scrollWidth - group.clientWidth;
+          const enlarged200DocOverflow = document.documentElement.scrollWidth - window.innerWidth;
+          document.documentElement.style.fontSize = '';
+
+          return {
+            docOverflow,
+            groupOverflow,
+            enlarged150GroupOverflow,
+            enlarged150DocOverflow,
+            enlarged200GroupOverflow,
+            enlarged200DocOverflow,
+            buttonCount: buttons.length,
+            checkedWords,
+            brokenWords,
+            undersized,
+          };
+        });
+
+        expect(audit.buttonCount, `FX mode count (${locale} ${width}px)`).toBe(3);
+        expect(audit.checkedWords, `words inspected (${locale} ${width}px)`).toBeGreaterThanOrEqual(5);
+        expect(audit.docOverflow, `scrollWidth overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.groupOverflow, `control internal overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.enlarged150DocOverflow, `150% text page overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.enlarged150GroupOverflow, `150% text control overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.enlarged200DocOverflow, `200% text page overflow (${locale} ${width}px)`).toBeLessThanOrEqual(0);
+        expect(audit.enlarged200GroupOverflow, `200% text control overflow (${locale} ${width}px)`).toBeLessThanOrEqual(1);
+        expect(audit.undersized, `buttons < 44px (${locale} ${width}px)`).toEqual([]);
+        expect(audit.brokenWords, `mid-word split (${locale} ${width}px)`).toEqual([]);
+      }
+    }
+  });
 });

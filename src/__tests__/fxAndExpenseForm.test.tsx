@@ -1634,5 +1634,57 @@ describe('Phase 3 — Historical Frankfurter FX Client & Stacked ExpenseFormView
         'Parkovanie Štrbské Pleso',
       ]);
     });
+
+    it('renders FxOverridePanel SegmentedControl with wrapping min-content buttons and 44px touch target floor', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            amount: 1,
+            base: 'CZK',
+            date: '2026-11-29',
+            rates: { EUR: 0.0398 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      const repo = createLocalRepository({ uidOverride: 'uid_fx_seg_test' });
+      const created = await repo.createTrip({
+        name: 'FX Grid Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'Adam',
+        initialMemberNames: ['Martin'],
+      });
+
+      renderExpenseForm({
+        repo,
+        tripId: created.trip.id,
+        locale: 'sk',
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('expense-currency-select')).toBeInTheDocument();
+      });
+
+      fireEvent.change(screen.getByTestId('expense-currency-select'), {
+        target: { value: 'CZK' },
+      });
+
+      const panel = await screen.findByTestId('fx-override-panel');
+      const radiogroup = panel.querySelector('[role="radiogroup"]');
+      expect(radiogroup).not.toBeNull();
+      expect(radiogroup?.className).toContain('flex-wrap');
+
+      const radios = panel.querySelectorAll('[role="radio"]');
+      expect(radios).toHaveLength(3);
+      for (const radio of radios) {
+        expect(radio.className).toContain('basis-[min-content]');
+        expect(radio.className).toContain('grow');
+        expect(radio.className).toContain('shrink');
+        expect(radio.className).toContain('min-w-[44px]');
+        expect(radio.className).toContain('max-w-full');
+        expect(radio.className).toContain('min-h-[44px]');
+      }
+    });
   });
 });

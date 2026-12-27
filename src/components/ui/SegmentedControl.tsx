@@ -34,6 +34,9 @@ const GRID_CLASSES = {
   2: 'grid grid-cols-2 gap-1',
   3: 'grid grid-cols-3 gap-1',
   4: 'grid grid-cols-2 sm:grid-cols-4 gap-1',
+  // Wrapping flex row paired with `basis-[min-content] grow shrink min-w-[44px] max-w-full`:
+  // prevents mid-word breaks at 344px-393px (100% text), keeps a 44px touch-target floor,
+  // and wraps cleanly without horizontal overflow under WCAG text spacing / 125%-200% text resize.
   auto: 'flex flex-wrap gap-1',
 } as const;
 
@@ -129,7 +132,9 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             onKeyDown={(ev) => handleKeyDown(ev, idx)}
             {...ariaState}
-            className={`inline-flex min-h-[44px] min-w-[44px] flex-1 items-center justify-center gap-1.5 rounded-md border text-center leading-snug enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${SIZE_CLASSES[size]} ${
+            className={`inline-flex min-h-[44px] min-w-[44px] ${
+              columns === 'auto' ? 'basis-[min-content] grow shrink max-w-full' : 'flex-1'
+            } items-center justify-center gap-1.5 rounded-md border text-center leading-snug enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${SIZE_CLASSES[size]} ${
               isSelected
                 ? 'border-[var(--rm-primary)] bg-[var(--rm-surface)] font-semibold text-[var(--rm-text)] shadow-sm forced-colors:forced-color-adjust-none forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:focus-visible:outline-[CanvasText]'
                 : 'border-transparent bg-transparent font-medium text-[var(--rm-muted)] enabled:hover:text-[var(--rm-text)]'
