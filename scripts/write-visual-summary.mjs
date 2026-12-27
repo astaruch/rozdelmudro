@@ -25,7 +25,7 @@ export function safeTextLabel(raw, maxLen = 120) {
     return code < 32 || code === 127 ? ' ' : ch;
   })
     .join('')
-    .replace(/[`|<>]/g, '')
+    .replace(/[`|<>[!\]]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
@@ -65,11 +65,16 @@ function formatMetricSummaryCell(before, after, comparable) {
   return `${pct}${formatPpDelta(before, after)}`;
 }
 
-function formatCountDelta(before, after) {
+function formatCountDelta(before, after, beforeTot = null, afterTot = null) {
   if (before === null || before === undefined) return '';
   const d = safeFiniteNumber(after, 0) - safeFiniteNumber(before, 0);
-  if (d === 0) return '';
-  return d > 0 ? ` (▲ +${d})` : ` (▼ \u2212${Math.abs(d)})`;
+  if (d > 0) return ` (▲ +${d})`;
+  if (d < 0) return ` (▼ \u2212${Math.abs(d)})`;
+  if (beforeTot !== null && beforeTot !== undefined && afterTot !== null && afterTot !== undefined) {
+    const td = safeFiniteNumber(afterTot, 0) - safeFiniteNumber(beforeTot, 0);
+    if (td !== 0) return ` (${td > 0 ? '+' : '\u2212'}${Math.abs(td)} total)`;
+  }
+  return '';
 }
 
 function formatNeutralDelta(before, after) {
@@ -155,20 +160,21 @@ export function buildVisualSummaryMarkdown(manifest, opts = {}) {
   if (delta && typeof delta === 'object' && !Array.isArray(delta)) {
     lines.push('', '#### Visual & JS Coverage');
     const comparable = delta.status === 'ok';
+    const usableAfter = delta.status !== 'unavailable';
     if (!comparable) {
-      const reason = safeTextLabel(delta.reason || 'comparison unavailable', 140);
+      const reason = safeTextLabel(delta.reason, 140) || 'comparison unavailable';
       lines.push(`- **Coverage comparison unavailable:** ${reason}`);
     }
-    const hAfter = delta.headline?.after;
+    const hAfter = usableAfter ? delta.headline?.after : null;
     const hBefore = comparable ? delta.headline?.before : null;
     if (hAfter && typeof hAfter === 'object') {
-      const fv = `${safeFiniteNumber(hAfter.featureVisible)}/${safeFiniteNumber(hAfter.featureTotal)}${formatCountDelta(hBefore?.featureVisible, hAfter.featureVisible)}`;
-      const fp = `${safeFiniteNumber(hAfter.featurePrimary)}/${safeFiniteNumber(hAfter.featureTotal)}${formatCountDelta(hBefore?.featurePrimary, hAfter.featurePrimary)}`;
-      const ui = `${safeFiniteNumber(hAfter.uiVisible)}/${safeFiniteNumber(hAfter.uiTotal)}${formatCountDelta(hBefore?.uiVisible, hAfter.uiVisible)}`;
+      const fv = `${safeFiniteNumber(hAfter.featureVisible)}/${safeFiniteNumber(hAfter.featureTotal)}${formatCountDelta(hBefore?.featureVisible, hAfter.featureVisible, hBefore?.featureTotal, hAfter.featureTotal)}`;
+      const fp = `${safeFiniteNumber(hAfter.featurePrimary)}/${safeFiniteNumber(hAfter.featureTotal)}${formatCountDelta(hBefore?.featurePrimary, hAfter.featurePrimary, hBefore?.featureTotal, hAfter.featureTotal)}`;
+      const ui = `${safeFiniteNumber(hAfter.uiVisible)}/${safeFiniteNumber(hAfter.uiTotal)}${formatCountDelta(hBefore?.uiVisible, hAfter.uiVisible, hBefore?.uiTotal, hAfter.uiTotal)}`;
       lines.push(`- **Visible Features:** ${fv} · **Primary:** ${fp} · **UI Primitives:** ${ui}`);
     }
 
-    const areas = Array.isArray(delta.areas) ? delta.areas : [];
+    const areas = usableAfter && Array.isArray(delta.areas) ? delta.areas : [];
     if (areas.length > 0) {
       lines.push(
         '',

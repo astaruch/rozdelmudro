@@ -707,7 +707,7 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(childKeys(topLevel('on'))).toEqual(['pull_request']);
     expect(childKeys(topLevel('jobs'))).toEqual(['visual']);
     expect(topLevel('permissions').trim()).toBe('contents: read');
-    expect(code).not.toMatch(/:\s*write\b|\bwrite-all\b|\bsecrets\b|continue-on-error|^\s*ref\s*:/m);
+    expect(code).not.toMatch(/:\s*["']?write\b|\bwrite-all\b|\bsecrets\b|continue-on-error|^\s*ref\s*:|["']permissions["']\s*:/m);
     expect(code).toMatch(/^\s*persist-credentials: false$/m);
     expect(code).toMatch(/^\s*fetch-depth: 2$/m);
     expect(code).toMatch(/^\s*timeout-minutes: 20$/m);
@@ -748,9 +748,11 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(code).toContain(
       '(s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false"',
     );
-    expect(code).toContain("steps.visual_diff.outputs.has_coverage_change == 'true'");
+    expect(code).toMatch(
+      /^ {8}if: "!cancelled\(\) && steps\.visual_diff\.outputs\.exit_code != '' && \(steps\.visual_diff\.outputs\.exit_code != '0' \|\| steps\.visual_diff\.outputs\.has_findings == 'true' \|\| steps\.visual_diff\.outputs\.has_coverage_change == 'true'\)"$/m,
+    );
     expect(code).toMatch(/^ {8}if: '!cancelled\(\)'$/m);
-    expect(code).toMatch(/^ {8}if: "!cancelled\(\) && steps\.visual_diff\.outputs\.exit_code != ''/m);
+    expect(code).toMatch(/\buses["']?\s*:/g);
     expect(code.match(/\buses["']?\s*:/g)).toHaveLength(3);
 
     // 7. No quoted "uses": bypasses and every uses: pinned to a 40-char commit SHA.
@@ -1662,7 +1664,15 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
   it('sanitizes CI step summary output, renders Critique-calm coverage deltas, and validates stale delta SHAs', () => {
     expect(safeScenarioId('E03<script>|`\n')).toBe('E03script');
     expect(safeSourcePath('src/components/Foo.tsx|`<img onerror=1>')).toBe('src/components/Foo.tsximgonerror1');
-    expect(safeTextLabel('reason `with` | pipes <tag>\nnext')).toBe('reason with pipes tag next');
+    expect(safeTextLabel('reason `with` | pipes [link](https://x) ![img](y) <tag>\nnext')).toBe(
+      'reason with pipes link(https://x) img(y) tag next',
+    );
+    expect(buildVisualSummaryMarkdown(null, { diffExit: 1, prHeadSha: 'abcdef12' })).toContain(
+      'No manifest generated (exit code: `1`).',
+    );
+    expect(buildVisualSummaryMarkdown(undefined, { diffExit: 2, prHeadSha: 'bad' })).toContain(
+      'Manifest unreadable (exit code: `2`).',
+    );
 
     const manifest = {
       identicalBundle: false,
@@ -1741,7 +1751,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
     expect(partialMd).toContain('Coverage comparison unavailable:');
     expect(partialMd).toContain('filtered run (--scenarios=E03)');
 
-    // loadVisualCoverageDelta rejects stale cross-branch SHA mismatches
+    // loadVisualCoverageDelta rejects stale cross-branch or empty SHA mismatches and clears stale payloads
     const tmp = mkdtempSync(join(tmpdir(), 'rm-cov-delta-'));
     try {
       const p = join(tmp, 'delta.json');
@@ -1751,6 +1761,9 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
           status: 'ok',
           baseSha: '1111111',
           headSha: '2222222',
+          headline: { before: { featureVisible: 1 }, after: { featureVisible: 2 } },
+          areas: [{ area: 'Total (visual scope)', filesAfter: 69 }],
+          files: [{ file: 'src/App.tsx', changed: true }],
           summaryCounts: { changedFiles: 1, addedFiles: 0, removedFiles: 0, hasCoverageChange: true },
         }),
         'utf8',
@@ -1758,6 +1771,9 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       const stale = loadVisualCoverageDelta(p, { baseSha: '9999999', headSha: '2222222' });
       expect(stale?.status).toBe('unavailable');
       expect(stale?.reason).toContain('SHA mismatch');
+      expect(stale?.headline).toEqual({ before: null, after: null });
+      expect(stale?.areas).toEqual([]);
+      expect(stale?.files).toEqual([]);
       const fresh = loadVisualCoverageDelta(p, { baseSha: '1111111', headSha: '2222222' });
       expect(fresh?.status).toBe('ok');
     } finally {
@@ -1928,19 +1944,42 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       expect(wsText).toContain('✓ −60');
       expect(wsText).toContain('▲ +1');
 
-      // Default tab is Changed (1) showing ExpensesView.tsx with status transition; All (2) reveals SyncContext.tsx
+      // Default filter is Changed (1) (using role="group" + aria-pressed, space before count)
+      const tabsWrap = ws.querySelector('.cov-tabs')!;
+      expect(tabsWrap.getAttribute('role')).toBe('group');
       const activeTab = ws.querySelector<HTMLButtonElement>('.cov-tab.active')!;
-      expect(activeTab.textContent).toContain('Changed(1)');
+      expect(activeTab.getAttribute('aria-pressed')).toBe('true');
+      expect(activeTab.textContent).toBe('Changed (1)');
       expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('ExpensesView.tsx');
       expect(ws.querySelectorAll('.cov-table')[1]!.textContent).not.toContain('SyncContext.tsx');
+      // Search placeholder switches to file search inside Coverage, and unmatched search never falsely says "No coverage changes"
+      const searchEl = document.getElementById('search-input') as HTMLInputElement;
+      expect(searchEl.placeholder).toBe('Search files...');
+      searchEl.value = 'NonExistentFile';
+      searchEl.dispatchEvent(new Event('input'));
+      expect(ws.textContent).toContain('No files match "NonExistentFile"');
+      expect(ws.textContent).not.toContain('No coverage changes between Before and After.');
+      // Clicking Clear search restores Changed (1), and clicking chip E03 clears search before jumping to Focus
+      const clearSearchBtn = ws.querySelector<HTMLButtonElement>('td button')!;
+      expect(clearSearchBtn.textContent).toBe('Clear search');
+      clearSearchBtn.click();
+      searchEl.value = 'Expenses';
+      searchEl.dispatchEvent(new Event('input'));
+      ws.querySelector<HTMLButtonElement>('.cov-chip')!.click();
+      expect(searchEl.value).toBe('');
+      expect(document.querySelector('.inspector h3')?.textContent).toBe('Expenses Feed');
 
-      // Switch to All (2) and toggle Show raw counts
+      // Return to Coverage, switch to All (2) and toggle Show raw counts
+      covRailBtn.click();
       ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-all"]')!.click();
       expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('SyncContext.tsx');
       const rawCb = ws.querySelector<HTMLInputElement>('[data-focus-key="cov-raw-toggle"]')!;
       rawCb.checked = true;
       rawCb.dispatchEvent(new Event('change'));
       expect(ws.textContent).toContain('2,700/4,800 → 2,780/4,850');
+      // Table scrollers are keyboard-focusable regions
+      const tableWraps = [...ws.querySelectorAll('.cov-table-wrap')];
+      expect(tableWraps.every((w) => w.getAttribute('tabindex') === '0' && w.getAttribute('role') === 'region')).toBe(true);
     } finally {
       window.scrollTo = origScrollTo;
       document.body.innerHTML = '';

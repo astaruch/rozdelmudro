@@ -343,7 +343,8 @@ export function loadBaseScenarioIds(compareBase = '', rootDir = ROOT_DIR) {
   };
 }
 
-function loadVisualCoverage(headSha, explicitSummaryPath = '') {
+function loadVisualCoverage(headSha, explicitSummaryPath = '', disableDefaultFallback = false) {
+  if (!explicitSummaryPath && disableDefaultFallback) return null;
   const summaryPath = explicitSummaryPath
     ? resolve(ROOT_DIR, explicitSummaryPath)
     : COVERAGE_SUMMARY_PATH;
@@ -368,13 +369,21 @@ export function loadVisualCoverageDelta(explicitDeltaPath, { baseSha = '', headS
   try {
     const delta = JSON.parse(readFileSync(deltaPath, 'utf8'));
     if (!delta || typeof delta !== 'object' || Array.isArray(delta)) return null;
-    const baseMismatch = Boolean(baseSha && delta.baseSha && delta.baseSha !== baseSha);
-    const headMismatch = Boolean(headSha && delta.headSha && delta.headSha !== headSha);
+    const baseMismatch = Boolean(baseSha && delta.baseSha !== baseSha);
+    const headMismatch = Boolean(headSha && delta.headSha !== headSha);
     if (baseMismatch || headMismatch) {
       return {
-        ...delta,
+        schemaVersion: delta.schemaVersion ?? 1,
         status: 'unavailable',
         reason: 'coverage delta SHA mismatch (stale)',
+        identicalBundle: false,
+        baseSha: String(delta.baseSha || ''),
+        headSha: String(delta.headSha || ''),
+        baseScenarioCount: 0,
+        headScenarioCount: 0,
+        headline: { before: null, after: null },
+        areas: [],
+        files: [],
         summaryCounts: {
           changedFiles: 0,
           addedFiles: 0,
@@ -1497,38 +1506,42 @@ export function buildHtml(manifest) {
   }
 
   /* Coverage View (Critique-inspired calm minimalism — silence = unchanged) */
-  .cov-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .cov-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 14px; }
+  .cov-header-main { min-width: 0; flex: 1 1 260px; }
   .cov-header h2 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); }
-  .cov-context-line { font-size: 12px; color: var(--muted); }
-  .cov-alert { border: 1px solid var(--warn-border); border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; margin-bottom: 14px; }
+  .cov-context-line { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .cov-alert { border: 1px solid var(--warn-border); border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; overflow-wrap: anywhere; }
   .cov-alert.info { border-color: var(--info-border); border-left-color: var(--info); background: var(--info-soft); color: var(--info-text); }
-  .cov-summary-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 18px; overflow: hidden; }
+  .cov-summary-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   @media (max-width: 820px) { .cov-summary-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .cov-stat { padding: 11px 14px; border-right: 1px solid var(--row-border); border-bottom: 1px solid var(--row-border); margin-right: -1px; margin-bottom: -1px; min-width: 0; }
   .cov-stat-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); margin-bottom: 3px; }
   .cov-stat-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
   .cov-stat-val { font-size: 20px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
-  .cov-stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .cov-stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .cov-d-pos { color: var(--accent-text); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .cov-d-neg { color: var(--danger); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .cov-d-neutral { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .cov-d-nocmp { color: var(--warn); font-size: 11.5px; font-weight: 600; }
-  .cov-sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 16px 0 8px; }
+  .cov-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .cov-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
   .cov-sec-title { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
-  .cov-raw-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+  .cov-sec-legend { font-size: 11.5px; color: var(--muted); }
+  .cov-raw-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; flex-shrink: 0; }
   .cov-raw-toggle input { width: 15px; height: 15px; accent-color: var(--info); cursor: pointer; }
-  .cov-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+  .cov-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; border-bottom: 1px solid var(--border); }
   .cov-tab { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 7px 11px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; margin-bottom: -1px; border-radius: 4px 4px 0 0; }
   .cov-tab:hover { color: var(--text); background: var(--panel-tint); }
   .cov-tab.active { color: var(--info); border-bottom-color: var(--info); font-weight: 700; }
-  .cov-tab-count { font-size: 11.5px; opacity: 0.85; margin-left: 3px; font-variant-numeric: tabular-nums; }
-  .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; margin-bottom: 18px; }
+  .cov-tab-count { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+  .cov-table-wrap:focus-visible { outline: 2px solid var(--info-border); outline-offset: 2px; }
   .cov-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .cov-table th { text-align: left; padding: 8px 11px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: var(--subtle); border-bottom: 1px solid var(--border); white-space: nowrap; }
   .cov-table td { padding: 7px 11px; border-bottom: 1px solid var(--row-border); vertical-align: middle; }
   .cov-table tbody tr:hover td { background: var(--subtle); }
   .cov-table tr:last-child td { border-bottom: none; }
   .cov-table tr.cov-total-row td { background: var(--subtle); border-top: 1px solid var(--border); font-weight: 700; }
+  .cov-total-label { font-weight: 700; color: var(--text); white-space: nowrap; }
   .cov-table tr.cov-row-added td:first-child { box-shadow: inset 3px 0 0 var(--pos-bar); }
   .cov-table tr.cov-row-removed td:first-child { box-shadow: inset 3px 0 0 var(--neg-bar); }
   .cov-table tr.cov-row-removed .cov-file-name { text-decoration: line-through; color: var(--muted); }
@@ -1538,6 +1551,7 @@ export function buildHtml(manifest) {
   .cov-file-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
   .cov-file-add { font-size: 11px; font-weight: 700; color: var(--accent-text); }
   .cov-file-rem { font-size: 11px; font-weight: 700; color: var(--danger); }
+  .cov-file-note { font-size: 11px; font-weight: 600; color: var(--muted); }
   .cov-kind-text { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .cov-st-inline { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
   .cov-st-primary { color: var(--accent-text); font-weight: 600; }
@@ -1568,10 +1582,13 @@ export function buildHtml(manifest) {
     .id-chip,
     .cov-chip,
     .cov-tab,
+    .cov-raw-toggle,
     .menu-toggle-label,
     .search-input {
       min-height: 44px;
     }
+    .cov-raw-toggle { padding: 6px 0; }
+    .cov-chip { min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
     #btn-more { min-width: 44px; justify-content: center; }
   }
 
@@ -1600,6 +1617,7 @@ export function buildHtml(manifest) {
     .btn.flag-active,
     .btn.i18n-active,
     .rail-item.active,
+    .cov-tab.active,
     .region-chip.active,
     .tag-btn.selected {
       outline: 2px solid Highlight;
@@ -2923,8 +2941,21 @@ export function buildHtml(manifest) {
     addSmart('smart:flagged', '⚑ Flagged', flaggedCount, 'flag');
     addSmart('smart:new', '✦ New', newCount, 'info');
     addSmart('smart:issues', '≠ Changed / Warnings', issuesCount, 'warn');
+    const searchInputEl = document.getElementById('search-input');
+    if (searchInputEl) {
+      if (activeScope === 'smart:coverage') {
+        searchInputEl.placeholder = 'Search files...';
+        searchInputEl.setAttribute('aria-label', 'Search coverage files');
+      } else {
+        searchInputEl.placeholder = 'Search screen...';
+        searchInputEl.setAttribute('aria-label', 'Search screens');
+      }
+    }
+
+    const deltaHasUsableAfter =
+      MANIFEST.coverageDelta && MANIFEST.coverageDelta.status !== 'unavailable';
     const covHeadline =
-      (MANIFEST.coverageDelta && MANIFEST.coverageDelta.headline && MANIFEST.coverageDelta.headline.after) ||
+      (deltaHasUsableAfter && MANIFEST.coverageDelta.headline && MANIFEST.coverageDelta.headline.after) ||
       (MANIFEST.coverage && MANIFEST.coverage.headline) ||
       null;
     const covBeforeHeadline =
@@ -2938,6 +2969,10 @@ export function buildHtml(manifest) {
       covHeadline && covBeforeHeadline
         ? covHeadline.featureVisible - covBeforeHeadline.featureVisible
         : 0;
+    const covTotalDiff =
+      covHeadline && covBeforeHeadline
+        ? covHeadline.featureTotal - covBeforeHeadline.featureTotal
+        : 0;
     const covRailChildren = [el('span', { text: covBaseLabel })];
     let covMobileText = covBaseLabel;
     if (covFeatDiff > 0) {
@@ -2946,6 +2981,10 @@ export function buildHtml(manifest) {
     } else if (covFeatDiff < 0) {
       covRailChildren.push(el('span', { className: 'cov-rail-neg', text: '▼\u2212' + Math.abs(covFeatDiff) }));
       covMobileText = covBaseLabel + ' ▼ \u2212' + Math.abs(covFeatDiff);
+    } else if (covTotalDiff !== 0) {
+      const totStr = (covTotalDiff > 0 ? '+' : '\u2212') + Math.abs(covTotalDiff) + ' tot';
+      covRailChildren.push(el('span', { className: 'cov-d-neutral', text: totStr }));
+      covMobileText = covBaseLabel + ' (' + totStr + ')';
     }
     railSmart.appendChild(
       el('button', {
@@ -4492,15 +4531,22 @@ export function buildHtml(manifest) {
     const countsChanged = before.covered !== after.covered || before.total !== after.total;
     if (!countsChanged) return null;
     if (Math.abs(rawDiffPp) < 0.05) {
-      if (rawDiffPp > 0) return { cls: 'cov-d-pos', text: '▲ <0.1' + suffix };
-      if (rawDiffPp < 0) return { cls: 'cov-d-neg', text: '▼ <0.1' + suffix };
+      if (rawDiffPp > 0) {
+        return { cls: 'cov-d-pos', symbol: '▲', text: '<0.1' + suffix, sr: 'up less than 0.1 percentage points' };
+      }
+      if (rawDiffPp < 0) {
+        return { cls: 'cov-d-neg', symbol: '▼', text: '<0.1' + suffix, sr: 'down less than 0.1 percentage points' };
+      }
       return null;
     }
     const sign = rawDiffPp > 0 ? '+' : '\u2212';
     const arrow = rawDiffPp > 0 ? '▲' : '▼';
+    const mag = Math.abs(rawDiffPp).toFixed(1);
     return {
       cls: rawDiffPp > 0 ? 'cov-d-pos' : 'cov-d-neg',
-      text: arrow + ' ' + sign + Math.abs(rawDiffPp).toFixed(1) + suffix,
+      symbol: arrow,
+      text: sign + mag + suffix,
+      sr: (rawDiffPp > 0 ? 'up ' : 'down ') + mag + ' percentage points',
     };
   };
 
@@ -4510,8 +4556,8 @@ export function buildHtml(manifest) {
     const d = afterVal - beforeVal;
     if (d === 0) return null;
     return d < 0
-      ? { cls: 'cov-d-pos', text: '✓ \u2212' + Math.abs(d) }
-      : { cls: 'cov-d-neg', text: '! +' + d };
+      ? { cls: 'cov-d-pos', symbol: '✓', text: '\u2212' + Math.abs(d), sr: 'uncovered down ' + Math.abs(d) }
+      : { cls: 'cov-d-neg', symbol: '!', text: '+' + d, sr: 'uncovered up ' + d };
   };
 
   // Neutral file count delta: plain +N / −N (no green/red), null when 0.
@@ -4519,17 +4565,43 @@ export function buildHtml(manifest) {
     if (beforeVal === null || beforeVal === undefined) return null;
     const d = afterVal - beforeVal;
     if (d === 0) return null;
-    return { cls: 'cov-d-neutral', text: d > 0 ? '+' + d : '\u2212' + Math.abs(d) };
+    return {
+      cls: 'cov-d-neutral',
+      symbol: '',
+      text: d > 0 ? '+' + d : '\u2212' + Math.abs(d),
+      sr: (d > 0 ? 'plus ' : 'minus ') + Math.abs(d),
+    };
   };
 
-  // Higher-is-better integer count delta (KPIs): ▲ +N / ▼ −N / null when 0.
-  const calcCovCountDelta = (beforeVal, afterVal) => {
+  // Higher-is-better KPI count delta: ▲ +N / ▼ −N, or neutral +N total / −N total when denominator changed.
+  const calcCovHeadlineDelta = (beforeVal, afterVal, beforeTot, afterTot) => {
     if (beforeVal === null || beforeVal === undefined) return null;
     const d = afterVal - beforeVal;
-    if (d === 0) return null;
-    return d > 0
-      ? { cls: 'cov-d-pos', text: '▲ +' + d }
-      : { cls: 'cov-d-neg', text: '▼ \u2212' + Math.abs(d) };
+    if (d > 0) return { cls: 'cov-d-pos', symbol: '▲', text: '+' + d, sr: 'up ' + d };
+    if (d < 0) return { cls: 'cov-d-neg', symbol: '▼', text: '\u2212' + Math.abs(d), sr: 'down ' + Math.abs(d) };
+    if (beforeTot !== null && beforeTot !== undefined && beforeTot !== afterTot) {
+      const td = afterTot - beforeTot;
+      return {
+        cls: 'cov-d-neutral',
+        symbol: '',
+        text: (td > 0 ? '+' : '\u2212') + Math.abs(td) + ' total',
+        sr: (td > 0 ? 'total up ' : 'total down ') + Math.abs(td),
+      };
+    }
+    return null;
+  };
+
+  const renderDeltaSpan = (delta) => {
+    if (!delta) return null;
+    const children = [];
+    if (delta.symbol) {
+      children.push(el('span', { 'aria-hidden': 'true', text: delta.symbol + ' ' }));
+    }
+    children.push(el('span', { 'aria-hidden': delta.sr ? 'true' : false, text: delta.text }));
+    if (delta.sr) {
+      children.push(el('span', { className: 'sr-only', text: delta.sr }));
+    }
+    return el('span', { className: delta.cls }, children);
   };
 
   const covStatusMeta = (status) => {
@@ -4554,7 +4626,12 @@ export function buildHtml(manifest) {
     if (!after) {
       const tip = before ? 'Removed (was ' + fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) + ')' : 'Removed';
       return el('td', { className: 'cov-num', title: tip }, [
-        el('span', { className: 'cov-d-neg', text: '—' }),
+        el('div', { className: 'cov-val-line' }, [
+          el('span', { className: 'cov-d-neutral', text: '—' }),
+        ]),
+        covShowRawCounts && before
+          ? el('span', { className: 'cov-num-sub', text: 'was ' + fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) })
+          : null,
       ]);
     }
     const pct = after.total > 0 ? ((after.covered / after.total) * 100).toFixed(1) + '%' : '—';
@@ -4581,13 +4658,13 @@ export function buildHtml(manifest) {
     return el('td', { className: 'cov-num', title: tooltip }, [
       el('div', { className: 'cov-val-line' }, [
         el('span', { text: pct }),
-        delta ? el('span', { className: delta.cls, text: delta.text }) : null,
+        renderDeltaSpan(delta),
       ]),
       rawLine ? el('span', { className: 'cov-num-sub', text: rawLine }) : null,
     ]);
   };
 
-  const buildFileCell = (fullPath, isNewFile, isRemovedFile) => {
+  const buildFileCell = (fullPath, isNewFile, isRemovedFile, extraNote = '') => {
     const slash = fullPath.lastIndexOf('/');
     const fileName = slash >= 0 ? fullPath.slice(slash + 1) : fullPath;
     const rawDir = slash >= 0 ? fullPath.slice(0, slash) : '';
@@ -4597,6 +4674,7 @@ export function buildHtml(manifest) {
         el('span', { className: 'cov-file-name', text: fileName }),
         isNewFile ? el('span', { className: 'cov-file-add', text: '+ Added' }) : null,
         isRemovedFile ? el('span', { className: 'cov-file-rem', text: '\u2212 Removed' }) : null,
+        extraNote ? el('span', { className: 'cov-file-note', text: extraNote }) : null,
       ]),
       dirLabel ? el('div', { className: 'cov-file-dir', text: dirLabel }) : null,
     ]);
@@ -4605,6 +4683,9 @@ export function buildHtml(manifest) {
   const jumpToScenarioFocus = (scenarioRef) => {
     activeScope = 'flow:' + scenarioRef.flow;
     localFilter = 'all';
+    searchQuery = '';
+    const searchEl = document.getElementById('search-input');
+    if (searchEl) searchEl.value = '';
     viewMode = 'focus';
     focusedId = scenarioRef.id;
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -4612,34 +4693,38 @@ export function buildHtml(manifest) {
   };
 
   const renderCoverageWorkspace = (ws, activeFocusKey = null) => {
+    ws.classList.remove('wide-sbs');
     const cov = MANIFEST.coverage;
     const delta = MANIFEST.coverageDelta || null;
+    const deltaUsable = Boolean(delta && delta.status !== 'unavailable');
     const comparisonValid = Boolean(delta && delta.status === 'ok');
     const invalidReason =
       delta && delta.status !== 'ok'
         ? delta.reason || 'comparison unavailable'
         : null;
 
-    // Quiet header with inline comparison context (no flashy blue/green banner on normal runs)
+    // Quiet header with inline comparison context + page-wide Show raw counts toggle
     let contextLine = 'Visible at Capture (React Fiber DOM) is tracked separately from JS Executed (Playwright V8, incl. setup).';
     if (comparisonValid) {
       const baseLbl = MANIFEST.baseDisplayLabel || delta.baseSha || 'Before';
       const headLbl = MANIFEST.headDisplayLabel || delta.headSha || 'After';
+      const changeNote =
+        delta.summaryCounts && !delta.summaryCounts.hasCoverageChange
+          ? ' · No coverage change'
+          : '';
       if (delta.identicalBundle) {
         contextLine =
-          'Identical app bundle · Base filtered to ' +
-          delta.baseScenarioCount +
-          ' scenarios on ' +
+          'Identical app bundle · Comparing ' +
           baseLbl +
-          ' → ' +
+          ' (' +
+          delta.baseScenarioCount +
+          ' shared scenarios) → ' +
+          headLbl +
+          ' (' +
           delta.headScenarioCount +
-          ' on ' +
-          headLbl;
+          ' scenarios)' +
+          changeNote;
       } else {
-        const changeNote =
-          delta.summaryCounts && !delta.summaryCounts.hasCoverageChange
-            ? ' · No coverage change'
-            : '';
         contextLine =
           'Comparing ' +
           baseLbl +
@@ -4656,15 +4741,30 @@ export function buildHtml(manifest) {
       contextLine = 'Showing captured After metrics only (no Before delta)';
     }
 
+    const rawCb = el('input', {
+      type: 'checkbox',
+      'data-focus-key': 'cov-raw-toggle',
+      ...(covShowRawCounts ? { checked: 'checked' } : {}),
+      onchange: (e) => {
+        covShowRawCounts = Boolean(e.target.checked);
+        renderWorkspace();
+      },
+    });
+
     ws.appendChild(el('div', { className: 'cov-header' }, [
-      el('h2', { text: 'Visual & JS Coverage' }),
-      el('div', { className: 'cov-context-line', text: contextLine }),
+      el('div', { className: 'cov-header-main' }, [
+        el('h2', { text: 'Visual & JS Coverage' }),
+        el('div', { className: 'cov-context-line', text: contextLine }),
+      ]),
+      cov || deltaUsable
+        ? el('label', { className: 'cov-raw-toggle' }, [rawCb, 'Show raw counts'])
+        : null,
     ]));
 
     if (!cov && !delta) {
       ws.appendChild(el('div', {
         className: 'cov-alert info',
-        role: 'status',
+        role: 'note',
         text: 'No visual coverage report found yet. Run "npm run visual:diff -- --with-coverage" or "npm run visual:coverage" to populate this panel.',
       }));
       return;
@@ -4673,7 +4773,7 @@ export function buildHtml(manifest) {
     if (delta && delta.status !== 'ok') {
       ws.appendChild(el('div', {
         className: 'cov-alert',
-        role: 'alert',
+        role: 'note',
         text: '! Comparison unavailable: ' + invalidReason + '. Run full "npm run visual:diff -- --with-coverage" to compute Before vs After deltas.',
       }));
     } else if (!delta && cov && (cov.stale || !cov.complete || MANIFEST.filtered)) {
@@ -4684,20 +4784,20 @@ export function buildHtml(manifest) {
       if (cov.isDirty) reasons.push('working tree had uncommitted changes (' + MANIFEST.headSha + ')');
       ws.appendChild(el('div', {
         className: 'cov-alert',
-        role: 'alert',
+        role: 'note',
         text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
       }));
     }
 
-    if (!cov && (!delta || !delta.headline || !delta.headline.after)) {
+    const headlineAfter =
+      (deltaUsable && delta.headline && delta.headline.after) || (cov && cov.headline) || null;
+    if (!headlineAfter) {
       return;
     }
-
-    const headlineAfter = (delta && delta.headline && delta.headline.after) || (cov && cov.headline);
     const headlineBefore = comparisonValid && delta.headline ? delta.headline.before : null;
 
     const areaRows =
-      delta && Array.isArray(delta.areas) && delta.areas.length > 0
+      deltaUsable && Array.isArray(delta.areas) && delta.areas.length > 0
         ? delta.areas
         : ((cov && cov.areas) || []).map((a) => ({
             area: a.area,
@@ -4714,31 +4814,40 @@ export function buildHtml(manifest) {
           }));
 
     const totalArea = areaRows.find((a) => a.area === 'Total (visual scope)') || null;
-    const noCmpSub = invalidReason ? 'No comparison: ' + invalidReason : null;
 
     const buildStat = (label, valText, statDelta, subText) =>
       el('div', { className: 'cov-stat' }, [
         el('div', { className: 'cov-stat-label', text: label }),
         el('div', { className: 'cov-stat-main' }, [
           el('span', { className: 'cov-stat-val', text: valText }),
-          statDelta ? el('span', { className: statDelta.cls, text: statDelta.text }) : null,
+          renderDeltaSpan(statDelta),
         ]),
-        subText
-          ? el('div', {
-              className: invalidReason && subText === noCmpSub ? 'cov-stat-sub cov-d-nocmp' : 'cov-stat-sub',
-              text: subText,
-            })
-          : null,
+        subText ? el('div', { className: 'cov-stat-sub', text: subText }) : null,
       ]);
 
     const fvDelta = headlineBefore
-      ? calcCovCountDelta(headlineBefore.featureVisible, headlineAfter.featureVisible)
+      ? calcCovHeadlineDelta(
+          headlineBefore.featureVisible,
+          headlineAfter.featureVisible,
+          headlineBefore.featureTotal,
+          headlineAfter.featureTotal,
+        )
       : null;
     const fpDelta = headlineBefore
-      ? calcCovCountDelta(headlineBefore.featurePrimary, headlineAfter.featurePrimary)
+      ? calcCovHeadlineDelta(
+          headlineBefore.featurePrimary,
+          headlineAfter.featurePrimary,
+          headlineBefore.featureTotal,
+          headlineAfter.featureTotal,
+        )
       : null;
     const uiDelta = headlineBefore
-      ? calcCovCountDelta(headlineBefore.uiVisible, headlineAfter.uiVisible)
+      ? calcCovHeadlineDelta(
+          headlineBefore.uiVisible,
+          headlineAfter.uiVisible,
+          headlineBefore.uiTotal,
+          headlineAfter.uiTotal,
+        )
       : null;
     const brAfter = totalArea ? totalArea.branchesAfter : null;
     const brBefore = comparisonValid && totalArea ? totalArea.branchesBefore : null;
@@ -4747,9 +4856,8 @@ export function buildHtml(manifest) {
       brAfter && brAfter.total > 0
         ? ((brAfter.covered / brAfter.total) * 100).toFixed(1) + '%'
         : '—';
-    const brSub = noCmpSub
-      ? noCmpSub
-      : brBefore && brAfter && (brBefore.covered !== brAfter.covered || brBefore.total !== brAfter.total)
+    const brSub =
+      brBefore && brAfter && (brBefore.covered !== brAfter.covered || brBefore.total !== brAfter.total)
         ? fmtCovNum(brBefore.covered) + '/' + fmtCovNum(brBefore.total) + ' → ' + fmtCovNum(brAfter.covered) + '/' + fmtCovNum(brAfter.total)
         : brAfter
           ? fmtCovNum(brAfter.covered) + ' / ' + fmtCovNum(brAfter.total) + ' branches'
@@ -4760,47 +4868,30 @@ export function buildHtml(manifest) {
         'Visible Features',
         headlineAfter.featureVisible + '/' + headlineAfter.featureTotal,
         fvDelta,
-        noCmpSub ||
-          (fvDelta
-            ? 'Before: ' + headlineBefore.featureVisible + '/' + headlineBefore.featureTotal
-            : 'React Fiber DOM'),
+        fvDelta
+          ? 'Before: ' + headlineBefore.featureVisible + '/' + headlineBefore.featureTotal
+          : 'React Fiber DOM',
       ),
       buildStat(
         'Primary Targeted',
         headlineAfter.featurePrimary + '/' + headlineAfter.featureTotal,
         fpDelta,
-        noCmpSub ||
-          (fpDelta
-            ? 'Before: ' + headlineBefore.featurePrimary + '/' + headlineBefore.featureTotal
-            : 'Explicit scenario targets'),
+        fpDelta
+          ? 'Before: ' + headlineBefore.featurePrimary + '/' + headlineBefore.featureTotal
+          : 'Explicit scenario targets',
       ),
       buildStat(
         'UI Primitives',
         headlineAfter.uiVisible + '/' + headlineAfter.uiTotal,
         uiDelta,
-        noCmpSub ||
-          (uiDelta
-            ? 'Before: ' + headlineBefore.uiVisible + '/' + headlineBefore.uiTotal
-            : 'src/components/ui'),
+        uiDelta
+          ? 'Before: ' + headlineBefore.uiVisible + '/' + headlineBefore.uiTotal
+          : 'src/components/ui',
       ),
       buildStat('JS Branches (V8)', brPct, brDelta, brSub),
     ]));
 
     // 1. JS Executed Summary by Area (moved to top of tab!)
-    const rawCb = el('input', {
-      type: 'checkbox',
-      'data-focus-key': 'cov-raw-toggle',
-      ...(covShowRawCounts ? { checked: 'checked' } : {}),
-      onchange: (e) => {
-        covShowRawCounts = Boolean(e.target.checked);
-        renderWorkspace();
-      },
-    });
-    ws.appendChild(el('div', { className: 'cov-sec-head' }, [
-      el('h3', { className: 'cov-sec-title', text: 'JS Executed Summary by Area (V8, incl. setup)' }),
-      el('label', { className: 'cov-raw-toggle' }, [rawCb, 'Show raw counts']),
-    ]));
-
     const areaTable = el('table', { className: 'cov-table' });
     areaTable.appendChild(el('thead', {}, [
       el('tr', {}, [
@@ -4833,11 +4924,11 @@ export function buildHtml(manifest) {
         : fmtCovNum(a.uncoveredBranchesAfter) + ' uncovered branches';
 
       areaBody.appendChild(el('tr', { className: isTotal ? 'cov-total-row' : '' }, [
-        el('td', { className: 'cov-file-name', text: isTotal ? 'Total' : a.area }),
+        el('td', { className: isTotal ? 'cov-total-label' : 'cov-file-name', text: isTotal ? 'Total' : a.area }),
         el('td', { className: 'cov-num' }, [
           el('div', { className: 'cov-val-line' }, [
             el('span', { text: String(a.filesAfter) }),
-            filesDelta ? el('span', { className: filesDelta.cls, text: filesDelta.text }) : null,
+            renderDeltaSpan(filesDelta),
           ]),
         ]),
         buildCovMetricCell(a.linesBefore, a.linesAfter, comparisonValid),
@@ -4846,7 +4937,7 @@ export function buildHtml(manifest) {
         el('td', { className: 'cov-num', title: uncovTip }, [
           el('div', { className: 'cov-val-line' }, [
             el('span', { text: fmtCovNum(a.uncoveredBranchesAfter) }),
-            uncovDelta ? el('span', { className: uncovDelta.cls, text: uncovDelta.text }) : null,
+            renderDeltaSpan(uncovDelta),
           ]),
           covShowRawCounts && uncovChanged
             ? el('span', { className: 'cov-num-sub', text: 'was ' + fmtCovNum(a.uncoveredBranchesBefore) })
@@ -4855,7 +4946,22 @@ export function buildHtml(manifest) {
       ]));
     }
     areaTable.appendChild(areaBody);
-    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [areaTable]));
+
+    ws.appendChild(el('section', { className: 'cov-section' }, [
+      el('div', { className: 'cov-sec-head' }, [
+        el('h3', { className: 'cov-sec-title', text: 'JS Executed Summary by Area (V8, incl. setup)' }),
+        el('span', {
+          className: 'cov-sec-legend',
+          text: 'Deltas in percentage points (pp) · Uncovered: ✓ fewer, ! more · Unchanged omitted',
+        }),
+      ]),
+      el('div', {
+        className: 'cov-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'JS Executed Summary by Area',
+      }, [areaTable]),
+    ]));
 
     // 2. Unified File Inventory (all in-scope files in ONE table with Kind column)
     const headRefMap = new Map();
@@ -4912,7 +5018,7 @@ export function buildHtml(manifest) {
     };
 
     const inventoryRows =
-      delta && Array.isArray(delta.files) && delta.files.length > 0
+      deltaUsable && Array.isArray(delta.files) && delta.files.length > 0
         ? delta.files
         : buildFallbackUnifiedFiles();
 
@@ -4933,10 +5039,6 @@ export function buildHtml(manifest) {
       sync: inventoryRows.filter((r) => r.kind === 'sync' || r.kind === 'app' || r.kind === 'helper').length,
     };
 
-    ws.appendChild(el('div', { className: 'cov-sec-head' }, [
-      el('h3', { className: 'cov-sec-title', text: 'Component & File Inventory (' + inventoryRows.length + ' in-scope files)' }),
-    ]));
-
     const tabDefs = [];
     if (comparisonValid) tabDefs.push(['changed', 'Changed', tabCounts.changed]);
     tabDefs.push(
@@ -4946,13 +5048,12 @@ export function buildHtml(manifest) {
       ['ui', 'UI', tabCounts.ui],
       ['sync', 'Sync & App', tabCounts.sync],
     );
-    const tabsEl = el('div', { className: 'cov-tabs', role: 'tablist', 'aria-label': 'Filter coverage files' });
+    const tabsEl = el('div', { className: 'cov-tabs', role: 'group', 'aria-label': 'Filter coverage files' });
     for (const [key, label, cnt] of tabDefs) {
       tabsEl.appendChild(el('button', {
         type: 'button',
-        role: 'tab',
         className: 'cov-tab' + (covFilter === key ? ' active' : ''),
-        'aria-selected': String(covFilter === key),
+        'aria-pressed': String(covFilter === key),
         'data-focus-key': 'cov-tab-' + key,
         onclick: () => {
           covFilter = key;
@@ -4960,10 +5061,9 @@ export function buildHtml(manifest) {
         },
       }, [
         el('span', { text: label }),
-        el('span', { className: 'cov-tab-count', text: '(' + cnt + ')' }),
+        el('span', { className: 'cov-tab-count', text: ' (' + cnt + ')' }),
       ]));
     }
-    ws.appendChild(tabsEl);
 
     const q = searchQuery.trim().toLowerCase();
     const visibleRows = inventoryRows.filter((r) => {
@@ -4990,15 +5090,33 @@ export function buildHtml(manifest) {
     ]));
     const invBody = el('tbody');
     if (visibleRows.length === 0) {
+      const emptyMsg = q
+        ? 'No files match "' + searchQuery.trim() + '" in this filter.'
+        : covFilter === 'changed' && changedCount === 0
+          ? 'No coverage changes between Before and After.'
+          : 'No files match this filter.';
+      const emptyCellChildren = [el('span', { text: emptyMsg })];
+      if (q) {
+        emptyCellChildren.push(
+          el('button', {
+            type: 'button',
+            className: 'btn ghost',
+            style: 'margin-left:10px;',
+            text: 'Clear search',
+            onclick: () => {
+              searchQuery = '';
+              const sEl = document.getElementById('search-input');
+              if (sEl) sEl.value = '';
+              renderWorkspace();
+            },
+          }),
+        );
+      }
       invBody.appendChild(el('tr', {}, [
         el('td', {
           colspan: '6',
           style: 'color:var(--muted);padding:16px;text-align:center;',
-          text:
-            covFilter === 'changed'
-              ? 'No coverage changes between Before and After.'
-              : 'No files match this filter or search.',
-        }),
+        }, emptyCellChildren),
       ]));
     }
     for (const r of visibleRows) {
@@ -5026,22 +5144,37 @@ export function buildHtml(manifest) {
       }
 
       const statusNodes = [];
+      const statusChanged = Boolean(comparisonValid && r.prevStatus && r.prevStatus !== r.status && !r.isNewFile);
       if (r.isRemovedFile) {
         statusNodes.push(el('span', { className: 'cov-st-inline cov-st-uncovered', text: '\u2212 Removed' }));
       } else {
         const meta = covStatusMeta(r.status);
-        if (comparisonValid && r.prevStatus && r.prevStatus !== r.status && !r.isNewFile) {
+        if (statusChanged) {
           const prevMeta = covStatusMeta(r.prevStatus);
           statusNodes.push(el('span', { className: 'cov-st-from', text: prevMeta.label }));
-          statusNodes.push(el('span', { className: 'cov-st-arrow', text: '→' }));
+          statusNodes.push(el('span', { className: 'cov-st-arrow', 'aria-hidden': 'true', text: '→' }));
+          statusNodes.push(el('span', { className: 'sr-only', text: ' changed to ' }));
         }
-        statusNodes.push(el('span', { className: 'cov-st-inline ' + meta.cls, text: meta.symbol + ' ' + meta.label }));
+        statusNodes.push(el('span', { className: 'cov-st-inline ' + meta.cls }, [
+          el('span', { 'aria-hidden': 'true', text: meta.symbol }),
+          el('span', { text: meta.label }),
+        ]));
+      }
+
+      let extraFileNote = '';
+      if (comparisonValid && r.changed && !r.isNewFile && !r.isRemovedFile && !statusChanged) {
+        const brD = calcCovMetricDelta(r.before && r.before.branches, r.after && r.after.branches, '');
+        const lnD = calcCovMetricDelta(r.before && r.before.lines, r.after && r.after.lines, '');
+        if (!brD && !lnD) {
+          const fnD = calcCovMetricDelta(r.before && r.before.functions, r.after && r.after.functions, '');
+          extraFileNote = fnD ? '(functions ' + fnD.symbol + ' ' + fnD.text + ' pp)' : '(counts changed)';
+        }
       }
 
       invBody.appendChild(el('tr', {
         className: r.isNewFile ? 'cov-row-added' : r.isRemovedFile ? 'cov-row-removed' : '',
       }, [
-        buildFileCell(r.file, r.isNewFile, r.isRemovedFile),
+        buildFileCell(r.file, r.isNewFile, r.isRemovedFile, extraFileNote),
         el('td', {}, [el('span', { className: 'cov-kind-text', text: COV_KIND_LABELS[r.kind] || r.kind })]),
         el('td', {}, statusNodes),
         el('td', {}, [chips]),
@@ -5050,7 +5183,26 @@ export function buildHtml(manifest) {
       ]));
     }
     invTable.appendChild(invBody);
-    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [invTable]));
+
+    const activeCount = inventoryRows.filter((r) => !r.isRemovedFile).length;
+    const removedCount = inventoryRows.length - activeCount;
+    const invHeading =
+      removedCount > 0
+        ? 'Component & File Inventory (' + activeCount + ' in-scope, ' + removedCount + ' removed)'
+        : 'Component & File Inventory (' + inventoryRows.length + ' in-scope files)';
+
+    ws.appendChild(el('section', { className: 'cov-section' }, [
+      el('div', { className: 'cov-sec-head' }, [
+        el('h3', { className: 'cov-sec-title', text: invHeading }),
+      ]),
+      tabsEl,
+      el('div', {
+        className: 'cov-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'Component and File Inventory',
+      }, [invTable]),
+    ]));
 
     ws.appendChild(el('p', {
       className: 'flow-summary',
@@ -5483,7 +5635,11 @@ function main() {
     consoleErrorTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.consoleErrors?.length || 0), 0),
   };
 
-  const coverage = loadVisualCoverage(opts.headSha, opts.coverageSummary);
+  const coverage = loadVisualCoverage(
+    opts.headSha,
+    opts.coverageSummary,
+    Boolean(opts.coverageDelta && !opts.coverageSummary),
+  );
   const extractedBaseSha =
     opts.baseSha ||
     (opts.baseRef.match(/\(([0-9a-fA-F]{7,40})\)/)?.[1] || '');
