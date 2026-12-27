@@ -18,6 +18,7 @@ on:
       - 'scripts/generate-visual-gallery.mjs'
       - 'scripts/visual-diff-regions.mjs'
       - 'scripts/build-visual-coverage.mjs'
+      - 'scripts/write-visual-summary.mjs'
       - '.github/workflows/visual-review.yml'
 
 permissions:
@@ -33,7 +34,7 @@ jobs:
     # Never run PR-controlled gallery HTML artifacts for fork PRs to avoid running untrusted JS.
     if: github.event.pull_request.head.repo != null && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Checkout PR merge commit with base parent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,7 @@ jobs:
 
       - name: Run visual regression diff against PR base (HEAD^1)
         id: visual_diff
+        timeout-minutes: 14
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -63,7 +65,7 @@ jobs:
             HEAD_LABEL="PR · ${PR_HEAD_SHA:0:7}"
           fi
           set +e
-          node scripts/run-visual-diff.mjs --mode=diff --base=HEAD^1 --base-label=main --head-label="$HEAD_LABEL"
+          node scripts/run-visual-diff.mjs --mode=diff --base=HEAD^1 --base-label=main --head-label="$HEAD_LABEL" --with-coverage --no-html
           DIFF_EXIT=$?
           set -e
           echo "exit_code=${DIFF_EXIT}" >> "$GITHUB_OUTPUT"
@@ -82,6 +84,21 @@ jobs:
             }
           ')
           echo "has_findings=${HAS_FINDINGS}" >> "$GITHUB_OUTPUT"
+          HAS_COVERAGE_CHANGE=$(node -e '
+            const fs = require("node:fs");
+            const p = "visual-gallery/manifest.json";
+            if (!fs.existsSync(p)) {
+              console.log("false");
+              process.exit(0);
+            }
+            try {
+              const d = JSON.parse(fs.readFileSync(p, "utf8")).coverageDelta || null;
+              console.log((d && d.status === "ok" && d.summaryCounts && d.summaryCounts.hasCoverageChange === true) ? "true" : "false");
+            } catch {
+              console.log("false");
+            }
+          ')
+          echo "has_coverage_change=${HAS_COVERAGE_CHANGE}" >> "$GITHUB_OUTPUT"
           if [ "$DIFF_EXIT" -ne 0 ] && [ "$DIFF_EXIT" -ne 2 ]; then
             exit "$DIFF_EXIT"
           fi
@@ -91,65 +108,10 @@ jobs:
         env:
           DIFF_EXIT: ${{ steps.visual_diff.outputs.exit_code }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const out = process.env.GITHUB_STEP_SUMMARY;
-            const rawExit = process.env.DIFF_EXIT || "";
-            const exitLabel = /^\d+$/.test(rawExit) ? rawExit : "unknown";
-            const rawSha = process.env.PR_HEAD_SHA || "";
-            const shaLabel = /^[0-9a-fA-F]{7,40}$/.test(rawSha) ? rawSha.slice(0, 12) : "unknown";
-            const safeId = (id) => String(id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "UNKNOWN";
-            const lines = [`### Visual Review (iPhone 15 · Light · \`${shaLabel}\`)`, ""];
-            if (!fs.existsSync("visual-gallery/manifest.json")) {
-              lines.push(`No manifest generated (exit code: \`${exitLabel}\`).`);
-              if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
-              process.exit(0);
-            }
-            let m;
-            try {
-              m = JSON.parse(fs.readFileSync("visual-gallery/manifest.json", "utf8"));
-              if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("invalid");
-            } catch {
-              lines.push(`Manifest unreadable (exit code: \`${exitLabel}\`).`);
-              if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
-              process.exit(1);
-            }
-            const s = m.summary || {};
-            lines.push(
-              "| Total | Same | Changed | New (no baseline) | Before failed | Failed | Axe | Overflow | Console errors |",
-              "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-              `| ${s.total ?? 0} | ${s.same ?? 0} | ${s.changed ?? 0} | ${s.newNoBaseline ?? 0} | ${s.baseFailed ?? 0} | ${s.failed ?? 0} | ${s.axeTotal ?? 0} | ${s.overflowTotal ?? 0} | ${s.consoleErrorTotal ?? 0} |`,
-              "",
-            );
-            if (m.identicalBundle) {
-              lines.push("Before and After share an identical `rm-build-id` (single After pass).");
-            }
-            if (s.baseCrashed) {
-              lines.push("- **Before pass crashed:** baseline comparison incomplete.");
-            }
-            const scenarios = Array.isArray(m.scenarios) ? m.scenarios : [];
-            const listBy = (status, label) => {
-              const ids = scenarios.filter((sc) => sc.diffStatus === status).map((sc) => safeId(sc.id));
-              if (ids.length > 0) lines.push(`- **${label}:** \`${ids.join("`, `")}\``);
-            };
-            listBy("changed", "Changed");
-            listBy("new-no-baseline", "New (no baseline)");
-            listBy("base-failed", "Before failed");
-            listBy("failed", "Failed");
-            const listMetric = (pred, label) => {
-              const ids = scenarios.filter(pred).map((sc) => safeId(sc.id));
-              if (ids.length > 0) lines.push(`- **${label}:** \`${ids.join("`, `")}\``);
-            };
-            listMetric((sc) => (sc.metrics?.axeViolations || 0) > 0, "Axe findings");
-            listMetric((sc) => (sc.metrics?.overflowPx || 0) > 0 || (sc.metrics?.maxRightOverflowPx || 0) > 1, "Horizontal overflow");
-            listMetric((sc) => (sc.metrics?.consoleErrors?.length || 0) > 0, "Console errors");
-            lines.push("", "_Scope note: covers iPhone 15 Light mode only; does not replace 344px–4K, Dark mode, or README screenshots._");
-            if (out) fs.appendFileSync(out, lines.join("\n") + "\n");
-          '
+        run: node scripts/write-visual-summary.mjs
 
       - name: Upload visual review gallery artifact
-        if: "!cancelled() && steps.visual_diff.outputs.exit_code != '' && (steps.visual_diff.outputs.exit_code != '0' || steps.visual_diff.outputs.has_findings == 'true')"
+        if: "!cancelled() && steps.visual_diff.outputs.exit_code != '' && (steps.visual_diff.outputs.exit_code != '0' || steps.visual_diff.outputs.has_findings == 'true' || steps.visual_diff.outputs.has_coverage_change == 'true')"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: visual-review-gallery

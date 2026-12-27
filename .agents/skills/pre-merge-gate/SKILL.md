@@ -41,7 +41,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 | `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**` | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) |
 | `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json` *(excluding version-only bumps)*, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
 | `src/App.tsx`, `src/sync/hashRouter.ts`, `src/sync/SyncContext.tsx` | **Client State & Routing audit:** cold deep links (`#/account`, `#/t/...`), Back/Forward history symmetry, async refresh/hydration race conditions, `?k=` secret stripping, offline/Demo Trip isolation |
-| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/visual-diff-regions.mjs`, `scripts/build-visual-coverage.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
+| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/visual-diff-regions.mjs`, `scripts/build-visual-coverage.mjs`, `scripts/write-visual-summary.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
 
 3. **Classify blast-radius tier** *(by risk, never file count)*:
    - **T0 (Trivial):** Isolated formatting, comment, or typo tweak → deterministic gate only, skip cold review.
@@ -86,16 +86,17 @@ VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 
 # 6. Conditional Visual Coverage & Regression Diff (iPhone 15 Light · 91 scenarios; ~3 min with up to 3 workers)
 #    Run ONLY when the branch diff matches the `paths:` filter in `.github/workflows/visual-review.yml` (honoring `!` exclusions; single source of truth).
-#    6a. Run `npm run visual:coverage` first so the gallery's ◎ Coverage tab is fresh (`COMPLETE 91/91`) and `selfCheck` passes.
-#    6b. Run `npm run visual:diff`. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
+#    6a. Run `npm run visual:diff -- --with-coverage` (or standalone `npm run visual:coverage` + `npm run visual:diff` when checking standalone HTML coverage).
+#        `--with-coverage` runs a fast minified `rm-build-id` precheck first, collects symmetric Before/After V8 + React Fiber coverage inside `freezeClock`,
+#        uses single-pass Base-ID filtering on identical bundles, and embeds the compact `coverageDelta` payload in `visual-gallery/manifest.json`.
+#    6b. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
 #      mode === "diff" && filtered === false && working tree clean
 #      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)
 #      && the 7-char SHA in parentheses in baseRef (e.g., "origin/main (a862583)")
 #         matches `git merge-base HEAD origin/main | cut -c1-7` (with `origin/main` or `main` ref, never `HEAD^1`).
 #    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
 #    2 = N changed / new-no-baseline / partial base-failed (reviewable), 1 = hard failure / base crash / total base failure.
-npm run visual:coverage
-npm run visual:diff
+npm run visual:diff -- --with-coverage
 ```
 
 After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftover emulator or scanner containers. *(Note: in `git worktree` sandboxes, `git`, `docker`, `security:*`, and multi-browser Playwright runs require host access outside the default read-only sandbox.)*
