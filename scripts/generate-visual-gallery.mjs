@@ -747,6 +747,8 @@ export function buildHtml(manifest) {
   }
   .mobile-flow-select {
     flex: 1;
+    min-width: 0;
+    max-width: 100%;
     font-size: 16px;
     padding: 8px 10px;
     border-radius: 8px;
@@ -1516,7 +1518,7 @@ export function buildHtml(manifest) {
   @media (max-width: 820px) { .cov-summary-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .cov-stat { padding: 11px 14px; border-right: 1px solid var(--row-border); border-bottom: 1px solid var(--row-border); margin-right: -1px; margin-bottom: -1px; min-width: 0; }
   .cov-stat-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); margin-bottom: 3px; }
-  .cov-stat-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
+  .cov-stat-main { position: relative; display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
   .cov-stat-val { font-size: 20px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
   .cov-stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .cov-d-pos { color: var(--accent-text); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1533,7 +1535,7 @@ export function buildHtml(manifest) {
   .cov-tab:hover { color: var(--text); background: var(--panel-tint); }
   .cov-tab.active { color: var(--info); border-bottom-color: var(--info); font-weight: 700; }
   .cov-tab-count { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
-  .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+  .cov-table-wrap { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
   .cov-table-wrap:focus-visible { outline: 2px solid var(--info-border); outline-offset: 2px; }
   .cov-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .cov-table th { text-align: left; padding: 8px 11px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: var(--subtle); border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -1565,7 +1567,7 @@ export function buildHtml(manifest) {
   .cov-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--input-border); background: var(--surface); color: var(--info); cursor: pointer; font-weight: 600; }
   .cov-chip:hover { background: var(--info-soft); border-color: var(--info-border); color: var(--info-text); }
   .cov-num, .cov-table th.cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
-  .cov-val-line { display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
+  .cov-val-line { position: relative; display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
   .cov-num-sub { display: block; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 1px; }
 
   @media (pointer: coarse), (max-width: 960px) {
@@ -1593,7 +1595,7 @@ export function buildHtml(manifest) {
   }
 
   @media (max-width: 960px) {
-    .shell { grid-template-columns: 1fr; }
+    .shell { grid-template-columns: minmax(0, 1fr); }
     .rail { display: none; }
     .mobile-flow-bar { display: flex; }
     .brand-meta { display: none; }
