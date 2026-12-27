@@ -46,7 +46,7 @@ export const FLOW_8_SCENARIOS: VisualScenario[] = [
     flowTitle: FLOW_TITLE,
     title: 'Sync conflict banner',
     shortLabel: 'Conflict banner',
-    summary: 'Alert strip notifying that two people edited the same expense simultaneously.',
+    summary: 'Alert strip notifying about conflicting edits on the same expense.',
     nodeKind: 'error',
     next: [{ to: 'Y03', label: 'Review conflict', kind: 'primary' }],
     phase: 'P1',

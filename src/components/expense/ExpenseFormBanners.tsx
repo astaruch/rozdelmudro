@@ -88,7 +88,11 @@ export function ExpenseFormBanners({
           variant="info"
           role="alert"
           data-testid="expense-conflict-banner"
-          icon={<Badge variant="conflict">≠</Badge>}
+          icon={
+            <Badge variant="conflict" aria-hidden="true" className="shrink-0">
+              ≠
+            </Badge>
+          }
           title={s.conflictReadOnlyTitle}
           actions={
             <Button
@@ -120,7 +124,11 @@ export function ExpenseFormBanners({
         <Callout
           variant="info"
           data-testid="expense-remote-updated-banner"
-          icon={<Badge variant="conflict">≠</Badge>}
+          icon={
+            <Badge variant="conflict" aria-hidden="true" className="shrink-0">
+              ≠
+            </Badge>
+          }
           title={s.remoteUpdatedTitle}
           actions={
             onReloadLatest ? (

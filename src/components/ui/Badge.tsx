@@ -31,7 +31,7 @@ const BADGE_CLASSES: Record<BadgeVariant, string> = {
   primary: 'border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)]',
   info: 'border-[var(--rm-diff-border)] bg-[var(--rm-diff-bg)] text-[var(--rm-diff-fg)]',
   conflict:
-    'border-transparent bg-[var(--rm-diff-pill-bg)] text-[var(--rm-diff-pill-fg)]',
+    'border-transparent bg-[var(--rm-diff-pill-bg)] text-[var(--rm-diff-pill-fg)] forced-colors:border-[CanvasText]',
   solo: 'border-[var(--rm-chart-solo)] bg-[var(--rm-diff-bg)] text-[var(--rm-chart-solo-text)]',
   warning: 'border-[var(--rm-warn-border)] bg-[var(--rm-warn-bg)] text-[var(--rm-warn-fg)]',
   danger: 'border-[var(--rm-neg)] bg-[var(--rm-neg-bg)] text-[var(--rm-neg)]',

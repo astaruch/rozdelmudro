@@ -828,7 +828,11 @@ export function PaymentModal({
             variant="info"
             size="xs"
             data-testid="payment-modal-profile-changed-banner"
-            icon={<Badge variant="conflict">≠</Badge>}
+            icon={
+              <Badge variant="conflict" aria-hidden="true" className="shrink-0">
+                ≠
+              </Badge>
+            }
             actions={
               <Button
                 variant="secondary"

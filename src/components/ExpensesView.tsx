@@ -287,7 +287,7 @@ export function ExpensesView({
   const [showFilterBar, setShowFilterBar] = useState<boolean>(false);
   const [showMoreTools, setShowMoreTools] = useState<boolean>(false);
   const [showActivityLog, setShowActivityLog] = useState<boolean>(false);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [expandedOverrides, setExpandedOverrides] = useState<Map<string, boolean>>(() => new Map());
   const [lastDeletedExpense, setLastDeletedExpense] = useState<Expense | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -325,6 +325,42 @@ export function ExpensesView({
     }
     return set;
   }, [outboxMutations]);
+
+  // Track focus and conflict activation sources separately so a previously collapsed row
+  // still auto-expands when a deep link or live conflict newly targets it during the same mount.
+  const autoExpandKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const id of conflictedExpenseIds) {
+      keys.add(`c:${id}`);
+    }
+    if (focusedExpenseId) {
+      keys.add(`f:${focusedExpenseId}`);
+    }
+    return keys;
+  }, [conflictedExpenseIds, focusedExpenseId]);
+  const [seenAutoExpandKeys, setSeenAutoExpandKeys] = useState<Set<string>>(autoExpandKeys);
+  if (autoExpandKeys !== seenAutoExpandKeys) {
+    const newlyActivatedIds: string[] = [];
+    for (const key of autoExpandKeys) {
+      if (!seenAutoExpandKeys.has(key)) {
+        newlyActivatedIds.push(key.slice(2));
+      }
+    }
+    setSeenAutoExpandKeys(autoExpandKeys);
+    if (newlyActivatedIds.length > 0 && expandedOverrides.size > 0) {
+      let changed = false;
+      const next = new Map(expandedOverrides);
+      for (const id of newlyActivatedIds) {
+        if (next.get(id) === false) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) {
+        setExpandedOverrides(next);
+      }
+    }
+  }
 
   const focusedExpense = useMemo(() => {
     if (!focusedExpenseId) return null;
@@ -430,10 +466,17 @@ export function ExpensesView({
   }
 
   function toggleRowExpanded(expId: string) {
-    setExpandedIds((prev) => ({
-      ...prev,
-      [expId]: !prev[expId],
-    }));
+    const defaultExpanded = focusedExpenseId === expId || conflictedExpenseIds.has(expId);
+    setExpandedOverrides((prev) => {
+      const next = new Map(prev);
+      const nextExpanded = !(prev.get(expId) ?? defaultExpanded);
+      if (nextExpanded === defaultExpanded) {
+        next.delete(expId);
+      } else {
+        next.set(expId, nextExpanded);
+      }
+      return next;
+    });
   }
 
   async function handleSharePermalink(exp: Expense): Promise<CopyActionResult> {
@@ -572,7 +615,7 @@ export function ExpensesView({
     const isOfflineQueued = pendingSyncExpenseIds.has(exp.id);
     const isConflicted = conflictedExpenseIds.has(exp.id);
     const isFocused = focusedExpenseId === exp.id;
-    const isExpanded = Boolean(expandedIds[exp.id]) || isFocused || isConflicted;
+    const isExpanded = expandedOverrides.get(exp.id) ?? (isFocused || isConflicted);
     const lockedForCaller = isExpensePinLockedForUser(exp, activeWorkspace!, account.uid);
     const settlementAllowedForCaller = canUserManageSettlement(
       exp,
@@ -710,13 +753,13 @@ export function ExpensesView({
               {isConflicted && (
                 <Badge
                   variant="conflict"
+                  icon={<span aria-hidden="true">≠</span>}
                   data-testid={`expense-conflict-badge-${exp.id}`}
-                  aria-label={t.statusConflictPrefix}
                   title={t.statusConflictPrefix}
-                  className="shrink-0"
+                  className="shrink-0 max-w-full"
                 >
-                  <span aria-hidden="true">≠</span>
-                  <span>{t.statusConflictPrefix}</span>
+                  {t.expensesConflictCompactBadge}
+                  <span className="sr-only">: {t.statusConflictPrefix}</span>
                 </Badge>
               )}
             </div>
@@ -819,8 +862,10 @@ export function ExpensesView({
 
             {isConflicted && (
               <div className="text-xs font-semibold text-[var(--rm-diff-fg)] flex items-center gap-1.5">
-                <Badge variant="conflict">≠</Badge>
-                <span>{t.statusConflictPrefix}</span>
+                <Badge variant="conflict" aria-hidden="true" className="shrink-0">
+                  ≠
+                </Badge>
+                <span className="min-w-0 break-words">{t.statusConflictPrefix}</span>
               </div>
             )}
 
@@ -841,7 +886,15 @@ export function ExpensesView({
                   className="min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-diff-border)] bg-[var(--rm-diff-bg)] text-[var(--rm-diff-fg)] text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <span aria-hidden="true">≠</span>
-                  <span>{t.statusConflictAction}</span>
+                  <span>
+                    {t.statusConflictAction}
+                    {(info.kind === 'settlement' ? info.paidByText : exp.description) ? (
+                      <span className="sr-only">
+                        {' '}
+                        ({info.kind === 'settlement' ? info.paidByText : exp.description})
+                      </span>
+                    ) : null}
+                  </span>
                 </button>
               )}
               {!isReadOnlyDemo && exp.type === 'expense' && (
