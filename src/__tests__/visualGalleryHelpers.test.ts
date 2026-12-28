@@ -1774,11 +1774,63 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       expect(stale?.headline).toEqual({ before: null, after: null });
       expect(stale?.areas).toEqual([]);
       expect(stale?.files).toEqual([]);
+      const pEmpty = join(tmp, 'delta-empty-sha.json');
+      writeFileSync(
+        pEmpty,
+        JSON.stringify({ status: 'ok', baseSha: '', headSha: '2222222', headline: { before: {}, after: {} }, areas: [], files: [] }),
+        'utf8',
+      );
+      const emptyPayloadSha = loadVisualCoverageDelta(pEmpty, { baseSha: '1111111', headSha: '2222222' });
+      expect(emptyPayloadSha?.status).toBe('unavailable');
+      expect(emptyPayloadSha?.reason).toContain('SHA mismatch');
       const fresh = loadVisualCoverageDelta(p, { baseSha: '1111111', headSha: '2222222' });
       expect(fresh?.status).toBe('ok');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+
+    // Zero-denominator metrics never emit false -100.0 / +75.0 deltas; Base diagnostics are surfaced
+    const diagMd = buildVisualSummaryMarkdown(
+      {
+        summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, failed: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+        scenarios: [],
+        coverageDelta: {
+          status: 'ok',
+          identicalBundle: false,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseSelfCheckWarnings: 2,
+          removedScenarioIds: ['E05', 'M09'],
+          headline: {
+            before: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+            after: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+          },
+          areas: [
+            {
+              area: 'src/components',
+              filesBefore: 1,
+              filesAfter: 1,
+              linesBefore: { covered: 0, total: 0 },
+              linesAfter: { covered: 3, total: 4 },
+              functionsBefore: { covered: 2, total: 2 },
+              functionsAfter: { covered: 0, total: 0 },
+              branchesBefore: { covered: 1, total: 2 },
+              branchesAfter: { covered: 1, total: 2 },
+              uncoveredBranchesBefore: 1,
+              uncoveredBranchesAfter: 1,
+            },
+          ],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      { diffExit: '0', prHeadSha: '2222222' },
+    );
+    expect(diagMd).toContain('Before scenarios excluded (2 removed/renamed on HEAD):** `E05`, `M09`');
+    expect(diagMd).toContain('Before self-check warnings:** 2');
+    expect(diagMd).not.toContain('+75.0');
+    expect(diagMd).not.toContain('−100.0');
+    expect(diagMd).toContain('| `src/components` | 1 | 75.0% | — | 50.0% | 1 |');
   });
 
   it('renders Critique-calm Coverage Delta workspace in jsdom with zero-delta silence, moved-up Area table, unified Files tabs, and partial fallback', () => {
@@ -1959,15 +2011,28 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       searchEl.dispatchEvent(new Event('input'));
       expect(ws.textContent).toContain('No files match "NonExistentFile"');
       expect(ws.textContent).not.toContain('No coverage changes between Before and After.');
-      // Clicking Clear search restores Changed (1), and clicking chip E03 clears search before jumping to Focus
+      // Clicking Clear search restores Changed (1) with .btn affordance and returns focus to #search-input
       const clearSearchBtn = ws.querySelector<HTMLButtonElement>('td button')!;
       expect(clearSearchBtn.textContent).toBe('Clear search');
+      expect(clearSearchBtn.className).toBe('btn');
       clearSearchBtn.click();
+      expect(document.activeElement).toBe(searchEl);
       searchEl.value = 'Expenses';
       searchEl.dispatchEvent(new Event('input'));
-      ws.querySelector<HTMLButtonElement>('.cov-chip')!.click();
+      const chip = ws.querySelector<HTMLButtonElement>('.cov-chip')!;
+      expect(chip.getAttribute('aria-label')).toContain('Open screen E03');
+      chip.click();
       expect(searchEl.value).toBe('');
       expect(document.querySelector('.inspector h3')?.textContent).toBe('Expenses Feed');
+
+      // Leaving Coverage via rail also clears cross-domain searchQuery; table uses scope=col & scope=row
+      covRailBtn.click();
+      expect(ws.querySelectorAll('thead th[scope="col"]').length).toBe(12);
+      expect(ws.querySelectorAll('tbody th[scope="row"]').length).toBeGreaterThanOrEqual(3);
+      searchEl.value = 'Expenses';
+      searchEl.dispatchEvent(new Event('input'));
+      document.querySelector<HTMLButtonElement>('#rail-flows .rail-item')!.click();
+      expect(searchEl.value).toBe('');
 
       // Return to Coverage, switch to All (2) and toggle Show raw counts
       covRailBtn.click();
@@ -1985,5 +2050,152 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       document.body.innerHTML = '';
       localStorage.clear();
     }
+  });
+
+  it('handles unavailable headlineAfter, Changed(0) Show all files CTA, zero-denominator guard, and Base diagnostics in jsdom', () => {
+    const baseManifest = {
+      schemaVersion: 2,
+      mode: 'diff',
+      filtered: false,
+      identicalBundle: false,
+      baseRef: 'origin/main (1111111)',
+      baseDisplayLabel: 'main · 1111111',
+      newBaseRef: 'origin/main (1111111)',
+      headSha: '2222222',
+      headDisplayLabel: 'PR · 2222222',
+      baseBuildId: 'base-build',
+      headBuildId: 'head-build',
+      viewport: '393x852',
+      theme: 'light',
+      summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, baseCrashed: false, failed: 0, captured: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+      flows: [{ id: 1, slug: 'expenses', title: '1. Expenses', summary: 'Expenses flow' }],
+      scenarios: [
+        {
+          id: 'E03',
+          order: 0,
+          flow: 1,
+          flowTitle: '1. Expenses',
+          title: 'Expenses Feed',
+          shortLabel: 'Feed',
+          summary: 'Feed screen',
+          nodeKind: 'screen',
+          next: [],
+          diffStatus: 'same',
+          diffPixels: 0,
+          isNew: false,
+          imagePath: 'images/E03.png',
+          captures: [{ kind: 'primary', label: 'Screen', base: null, head: 'images/E03.png', diff: null, diffPixels: 0, diffRegions: [], omittedRegionCount: 0, layoutShift: null }],
+          metrics: { axeViolations: 0, overflowPx: 0, maxRightOverflowPx: 0, consoleErrors: [] },
+        },
+      ],
+    };
+
+    const runInDom = (manifest: Record<string, unknown>, fn: (ws: HTMLElement) => void) => {
+      const html = buildHtml(manifest);
+      const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      expect(bodyMatch && scriptMatch).toBeTruthy();
+      const origScrollTo = window.scrollTo;
+      window.scrollTo = () => {};
+      localStorage.clear();
+      document.body.innerHTML = bodyMatch![1]!;
+      try {
+        new Script(scriptMatch![1]!).runInThisContext();
+        const covBtn = [...document.querySelectorAll<HTMLButtonElement>('#rail-smart .rail-item')].find((b) =>
+          b.textContent?.includes('◎ Coverage'),
+        )!;
+        covBtn.click();
+        fn(document.getElementById('workspace')!);
+      } finally {
+        window.scrollTo = origScrollTo;
+        document.body.innerHTML = '';
+        localStorage.clear();
+      }
+    };
+
+    // Case 1: unavailable delta + no cov => hides Show raw counts and never falsely claims After metrics are shown
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageDelta: {
+          status: 'unavailable',
+          reason: 'SHA mismatch',
+          headline: { before: null, after: null },
+          areas: [],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.querySelector('.cov-raw-toggle')).toBeNull();
+        expect(ws.querySelector('.cov-context-line')?.textContent).toBe(
+          'Coverage metrics unavailable for this run',
+        );
+      },
+    );
+
+    // Case 2: Changed(0) Show all files CTA, zero-denominator guard, and Base diagnostics note
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageDelta: {
+          status: 'ok',
+          reason: '',
+          identicalBundle: false,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseScenarioCount: 90,
+          headScenarioCount: 90,
+          baseSelfCheckWarnings: 1,
+          removedScenarioIds: ['E05'],
+          headline: {
+            before: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+            after: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+          },
+          areas: [
+            {
+              area: 'Total (visual scope)',
+              filesBefore: 1,
+              filesAfter: 1,
+              linesBefore: { covered: 0, total: 0 },
+              linesAfter: { covered: 3, total: 4 },
+              functionsBefore: { covered: 1, total: 1 },
+              functionsAfter: { covered: 0, total: 0 },
+              branchesBefore: { covered: 1, total: 2 },
+              branchesAfter: { covered: 1, total: 2 },
+              uncoveredBranchesBefore: 1,
+              uncoveredBranchesAfter: 1,
+            },
+          ],
+          files: [
+            {
+              file: 'src/App.tsx',
+              kind: 'app',
+              isNewFile: false,
+              isRemovedFile: false,
+              changed: false,
+              prevStatus: 'js-only',
+              status: 'js-only',
+              before: { lines: { covered: 0, total: 0 }, functions: { covered: 1, total: 1 }, branches: { covered: 1, total: 2 } },
+              after: { lines: { covered: 3, total: 4 }, functions: { covered: 0, total: 0 }, branches: { covered: 1, total: 2 } },
+            },
+          ],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.textContent).toContain('1 Before scenario excluded (removed/renamed on HEAD: E05)');
+        expect(ws.textContent).toContain('Before coverage pass reported 1 self-check warning');
+        expect(ws.textContent).not.toContain('+75.0');
+        expect(ws.textContent).not.toContain('−100.0');
+        ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-changed"]')!.click();
+        const showAllBtn = ws.querySelector<HTMLButtonElement>('.cov-empty-row button')!;
+        expect(showAllBtn.textContent).toBe('Show all files');
+        showAllBtn.click();
+        expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('App.tsx');
+      },
+    );
   });
 });

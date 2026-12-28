@@ -43,8 +43,9 @@ function formatPpDelta(before, after, suffix = '') {
   const aCov = safeFiniteNumber(after.covered, 0);
   const aTot = safeFiniteNumber(after.total, 0);
   if (bCov === aCov && bTot === aTot) return '';
-  const bPct = bTot > 0 ? (bCov / bTot) * 100 : 0;
-  const aPct = aTot > 0 ? (aCov / aTot) * 100 : 0;
+  if (bTot <= 0 || aTot <= 0) return '';
+  const bPct = (bCov / bTot) * 100;
+  const aPct = (aCov / aTot) * 100;
   const diff = aPct - bPct;
   if (Math.abs(diff) < 0.05) {
     if (diff > 0) return ` ▲ <0.1${suffix}`;
@@ -164,6 +165,27 @@ export function buildVisualSummaryMarkdown(manifest, opts = {}) {
     if (!comparable) {
       const reason = safeTextLabel(delta.reason, 140) || 'comparison unavailable';
       lines.push(`- **Coverage comparison unavailable:** ${reason}`);
+    }
+    if (usableAfter) {
+      const removedScens = Array.isArray(delta.removedScenarioIds)
+        ? delta.removedScenarioIds.map((id) => safeScenarioId(id)).filter(Boolean)
+        : [];
+      if (removedScens.length > 0) {
+        const preview = removedScens
+          .slice(0, 10)
+          .map((id) => `\`${id}\``)
+          .join(', ');
+        const more = removedScens.length > 10 ? ` (+${removedScens.length - 10} more)` : '';
+        lines.push(
+          `- **Before scenarios excluded (${removedScens.length} removed/renamed on HEAD):** ${preview}${more}`,
+        );
+      }
+      const baseWarnCount = safeFiniteNumber(delta.baseSelfCheckWarnings, 0);
+      if (baseWarnCount > 0) {
+        lines.push(
+          `- **Before self-check warnings:** ${baseWarnCount}`,
+        );
+      }
     }
     const hAfter = usableAfter ? delta.headline?.after : null;
     const hBefore = comparable ? delta.headline?.before : null;
