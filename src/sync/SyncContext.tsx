@@ -506,6 +506,8 @@ export interface SyncContextValue {
   /** Most recent local or sibling teardown outcome (cleared automatically when a signed-in user authenticates). */
   lastTeardown: LastTeardownState | null;
   clearLastTeardown: () => void;
+  /** Sticky flag keeping zero-PII remote feature flags active across logout teardown until reset or next auth. */
+  preserveRemoteConfigOnNoSession: boolean;
   signedInTripsConfirmed: boolean;
   isTripsDegradedOrCached: boolean;
   guestHomeEntered: boolean;
@@ -1519,6 +1521,15 @@ export function SyncProvider({
   const clearLastTeardown = useCallback(() => {
     setLastTeardown(null);
   }, []);
+  const preserveRemoteConfigOnNoSessionRef = useRef<boolean>(false);
+  const [preserveRemoteConfigOnNoSession, setPreserveRemoteConfigOnNoSession] =
+    useState<boolean>(false);
+  const updatePreserveRemoteConfigOnNoSession = useCallback((next: boolean) => {
+    preserveRemoteConfigOnNoSessionRef.current = next;
+    if (isMountedRef.current) {
+      setPreserveRemoteConfigOnNoSession((prev) => (prev === next ? prev : next));
+    }
+  }, []);
   const inFlightRefreshRef = useRef<Promise<RefreshStateOutcome> | null>(null);
   const syncAccountClaimInFlightRef = useRef(false);
   const syncAccountClaimAttemptedAuthEpochRef = useRef(-1);
@@ -1550,10 +1561,11 @@ export function SyncProvider({
         setAuthRevokedNoSession((prev) => (prev === next ? prev : next));
       }
       if (next) {
+        updatePreserveRemoteConfigOnNoSession(false);
         clearLastSyncTimestamp();
       }
     },
-    [clearLastSyncTimestamp],
+    [clearLastSyncTimestamp, updatePreserveRemoteConfigOnNoSession],
   );
 
   const markAccountStatusResolved = useCallback(() => {
@@ -1615,6 +1627,7 @@ export function SyncProvider({
   const getSessionGuard = useCallback(
     (): FeatureFlagsSessionGuard => ({
       isNoSessionNow,
+      shouldPreserveRemoteConfig: () => preserveRemoteConfigOnNoSessionRef.current,
       wipeSeq: wipeSeqRef.current,
       authEpoch: authEpochRef.current,
       authSubEpoch: authSubEpochRef.current,
@@ -7185,12 +7198,16 @@ export function SyncProvider({
         repository.hasPersistedSignedInSession()
       ) {
         setLastTeardown(null);
+        updatePreserveRemoteConfigOnNoSession(false);
         updateWipedSession(false);
         setAuthSubEpoch((n) => n + 1);
         void refreshAll().catch(() => undefined);
         return { fullyCleared: false, remainingDbNames: [] };
       }
 
+      // Latch remote-config preservation BEFORE flipping isWiping so FeatureFlagsProvider's
+      // mid-wipe `noSession` effect and `subscribeAuthUid(null)` callback both observe the mode.
+      updatePreserveRemoteConfigOnNoSession(mode === 'logout');
       isWipingRef.current = true;
       setIsWiping(true);
       if (inviteSnap) {
@@ -7365,16 +7382,21 @@ export function SyncProvider({
       repository,
       setAuthTransitionActive,
       updateAuthRevokedNoSession,
+      updatePreserveRemoteConfigOnNoSession,
       updateWipedSession,
     ],
   );
 
-  // Clear stale teardown banners & Retry buttons automatically as soon as any email account signs in
+  // Clear stale teardown banners & Retry buttons automatically as soon as any email account signs in,
+  // and release sticky logout remote-config preservation once any authenticated UID attaches.
   useEffect(() => {
+    if (account.uid) {
+      updatePreserveRemoteConfigOnNoSession(false);
+    }
     if (account.uid && !account.isAnonymous) {
       setLastTeardown(null);
     }
-  }, [account.isAnonymous, account.uid]);
+  }, [account.isAnonymous, account.uid, updatePreserveRemoteConfigOnNoSession]);
 
   // Listen for Service Worker push inbox updates (`RM_INBOX_UPDATED`) & OS notification clicks (`RM_NAVIGATE_DEEP_LINK`)
   useEffect(() => {
@@ -7477,6 +7499,7 @@ export function SyncProvider({
         }
         const siblingMode: SessionTeardownMode =
           data.mode === 'logout' ? 'logout' : 'device-reset';
+        updatePreserveRemoteConfigOnNoSession(siblingMode === 'logout');
         wipeSeqRef.current += 1;
         routeSeqRef.current += 1;
         refreshSeqRef.current += 1;
@@ -7577,6 +7600,7 @@ export function SyncProvider({
     repository.mode,
     setAuthTransitionActive,
     updateAuthRevokedNoSession,
+    updatePreserveRemoteConfigOnNoSession,
     updateWipedSession,
   ]);
 
@@ -8267,6 +8291,7 @@ export function SyncProvider({
       siblingWipeEventCount,
       lastTeardown,
       clearLastTeardown,
+      preserveRemoteConfigOnNoSession,
       signedInTripsConfirmed,
       isTripsDegradedOrCached,
       guestHomeEntered,
@@ -8407,6 +8432,7 @@ export function SyncProvider({
       siblingWipeEventCount,
       lastTeardown,
       clearLastTeardown,
+      preserveRemoteConfigOnNoSession,
       releaseMemberClaim,
       lockMyMemberToAccount,
       applySavedPaymentsToActiveTrips,
