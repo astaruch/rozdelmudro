@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { getDemoTripName } from '../../domain/demoTrip';
 import { useFeatureFlags } from '../../flags';
 import { ASYNC_BUSY_SHOW_DELAY_MS, useDelayedFlag } from '../../hooks/useDelayedFlag';
@@ -246,10 +246,24 @@ export function WelcomeLandingView({
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
   const [retryBusy, setRetryBusy] = useState<boolean>(false);
   const retryInFlightRef = useRef<boolean>(false);
+  const loggedOutNoticeId = useId();
+  const [noticeDismissed, setNoticeDismissed] = useState<boolean>(false);
+  const [standalonePasteBelowLatched, setStandalonePasteBelowLatched] = useState<boolean>(
+    () => Boolean(lastTeardown && lastTeardown.mode === 'logout'),
+  );
+
+  useEffect(() => {
+    setNoticeDismissed(false);
+    if (lastTeardown?.mode === 'logout') {
+      setStandalonePasteBelowLatched(true);
+    } else if (lastTeardown?.mode === 'device-reset') {
+      setStandalonePasteBelowLatched(false);
+    }
+  }, [lastTeardown?.mode, wipeEventCount]);
 
   const isPostLogoutLanding = Boolean(lastTeardown && lastTeardown.mode === 'logout');
   const showPostLogoutSuccess = Boolean(
-    isPostLogoutLanding && lastTeardown?.fullyCleared && !lastTeardown?.error,
+    isPostLogoutLanding && lastTeardown?.fullyCleared && !lastTeardown?.error && !noticeDismissed,
   );
   const showPostLogoutPartial = Boolean(
     isPostLogoutLanding && (!lastTeardown?.fullyCleared || lastTeardown?.error),
@@ -257,8 +271,9 @@ export function WelcomeLandingView({
   const isAuthDbStillBlocked = Boolean(
     lastTeardown?.error || lastTeardown?.remainingDbNames.includes('firebaseLocalStorageDb'),
   );
-  const showStandalonePasteAbove = isStandaloneMode && !isPostLogoutLanding;
-  const showStandalonePasteBelow = isStandaloneMode && isPostLogoutLanding;
+  const keepStandalonePasteBelow = isPostLogoutLanding || standalonePasteBelowLatched;
+  const showStandalonePasteAbove = isStandaloneMode && !keepStandalonePasteBelow;
+  const showStandalonePasteBelow = isStandaloneMode && keepStandalonePasteBelow;
   const formDisabled = authTransition || isWiping || retryBusy;
 
   async function handleRetryTeardown() {
@@ -365,7 +380,7 @@ export function WelcomeLandingView({
                   size="sm"
                   busy={retryBusy}
                   busyLabel={uxs.busyClearingLabel}
-                  disabled={isUpdatingApp || isWiping}
+                  disabled={isUpdatingApp || (isWiping && !retryBusy)}
                   data-testid="landing-partial-teardown-retry-btn"
                   onClick={() => void handleRetryTeardown()}
                 >
@@ -378,29 +393,33 @@ export function WelcomeLandingView({
       )}
 
       <Card padding="lg" className="space-y-4">
-        <div role="status" aria-live="polite">
-          {showPostLogoutSuccess && (
-            <div
-              data-testid="landing-logged-out-notice"
-              className="px-3 py-2 rounded border border-[var(--rm-pos)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-pos)] flex items-center gap-1.5 break-words"
-            >
-              <CheckIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>{obs.loggedOutNotice}</span>
-            </div>
-          )}
-        </div>
+        <div>
+          <div role="status" aria-live="polite">
+            {showPostLogoutSuccess && (
+              <div
+                id={loggedOutNoticeId}
+                data-testid="landing-logged-out-notice"
+                className="mb-4 px-3 py-2 rounded border border-[var(--rm-pos)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-pos)] flex items-center gap-1.5 break-words"
+              >
+                <CheckIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>{obs.loggedOutNotice}</span>
+              </div>
+            )}
+          </div>
 
-        <div className="space-y-1">
-          <h2
-            ref={showStandalonePasteAbove ? undefined : headingRef}
-            tabIndex={-1}
-            className="text-lg sm:text-xl font-bold text-[var(--rm-text)] break-words focus:outline-none"
-          >
-            {obs.landingTagline}
-          </h2>
-          <p className="text-sm text-[var(--rm-muted)] break-words">
-            {guestModeEnabled ? obs.landingSubtitle : obs.landingSubtitleAccountOnly}
-          </p>
+          <div className="space-y-1">
+            <h2
+              ref={showStandalonePasteAbove ? undefined : headingRef}
+              tabIndex={-1}
+              aria-describedby={showPostLogoutSuccess ? loggedOutNoticeId : undefined}
+              className="text-lg sm:text-xl font-bold text-[var(--rm-text)] break-words focus:outline-none"
+            >
+              {obs.landingTagline}
+            </h2>
+            <p className="text-sm text-[var(--rm-muted)] break-words">
+              {guestModeEnabled ? obs.landingSubtitle : obs.landingSubtitleAccountOnly}
+            </p>
+          </div>
         </div>
 
         <InlineAuthForm
@@ -420,7 +439,7 @@ export function WelcomeLandingView({
           onSignInSuccess={onAuthCompleted}
           onInteractionStart={() => {
             if (showPostLogoutSuccess) {
-              onClearLastTeardown?.();
+              setNoticeDismissed(true);
             }
           }}
         />

@@ -734,10 +734,24 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
         Boolean(notice.compareDocumentPosition(pasteCard) & Node.DOCUMENT_POSITION_FOLLOWING),
       ).toBe(true);
 
-      // Focus moved onto Login card heading (not dropped to <body>)
+      // Focus moved onto Login card heading (not dropped to <body>) and links logged-out notice via aria-describedby
       const headings = Array.from(welcomeView.querySelectorAll('h2'));
-      expect(headings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
+      const activeHeading = document.activeElement as HTMLHeadingElement;
+      expect(headings.includes(activeHeading)).toBe(true);
+      expect(activeHeading.getAttribute('aria-describedby')).toBe(notice.id);
       expect(container.querySelector('[data-testid="create-trip-form"]')).toBeNull();
+
+      // Switching tabs in the Login form dismisses the logged-out notice WITHOUT jumping standalone paste-invite card back above Login
+      const createTab = screen.getByTestId('auth-tab-create');
+      fireEvent.click(createTab);
+      expect(screen.queryByTestId('landing-logged-out-notice')).toBeNull();
+      const pasteCardAfterTabSwitch = screen.getByTestId('standalone-paste-invite-card');
+      expect(
+        Boolean(
+          createTab.compareDocumentPosition(pasteCardAfterTabSwitch) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ).toBe(true);
 
       // Preferences stayed intact in localStorage
       expect(window.localStorage.getItem('rm_theme')).toBe('dark');
