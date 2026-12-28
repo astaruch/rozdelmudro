@@ -2,15 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { formatLocalizedError } from '../../i18n/errorMessages';
 import { useI18n } from '../../i18n/I18nContext';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
-import { APP_VERSION, formatAppVersionDisplay, readRunningBuildId } from '../../pwa/appVersion';
-import {
-  Button,
-  Callout,
-  Card,
-  CheckIcon,
-  CopyButton,
-  InlineDisclosure,
-} from '../ui';
+import { Button, Callout, Card, CheckIcon } from '../ui';
 import { WipeSessionConfirm } from './WipeSessionConfirm';
 
 export interface DeviceSafetyCardProps {
@@ -22,12 +14,14 @@ export interface DeviceSafetyCardProps {
   isUpdatingApp?: boolean;
   totalQueuedCount: number;
   totalConflictsCount: number;
+  checkHasUnsavedDraft?: () => boolean;
   onSyncNow: () => Promise<unknown>;
   onOpenConflictModal: () => void;
   onWipeDeviceAndSignOut: () => Promise<{
     fullyCleared: boolean;
     remainingDbNames?: string[];
   } | void>;
+  onRemainingDbsChange?: (dbs: string[]) => void;
   onWipeAttempted: () => void;
   onWipeCompleted: () => void;
 }
@@ -41,9 +35,11 @@ export function DeviceSafetyCard({
   isUpdatingApp = false,
   totalQueuedCount,
   totalConflictsCount,
+  checkHasUnsavedDraft,
   onSyncNow,
   onOpenConflictModal,
   onWipeDeviceAndSignOut,
+  onRemainingDbsChange,
   onWipeAttempted,
   onWipeCompleted,
 }: DeviceSafetyCardProps) {
@@ -52,10 +48,10 @@ export function DeviceSafetyCard({
 
   const [confirmWipeOpen, setConfirmWipeOpen] = useState<boolean>(false);
   const [wipeBusy, setWipeBusy] = useState<boolean>(false);
+  const [wipeHasDraft, setWipeHasDraft] = useState<boolean>(false);
   const [wipeNotice, setWipeNotice] = useState<string | null>(null);
   const [wipeError, setWipeError] = useState<string | null>(null);
   const [wipePartial, setWipePartial] = useState<boolean>(false);
-  const [wipeRemainingDbs, setWipeRemainingDbs] = useState<string[]>([]);
 
   const wipeTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const wipeInFlightRef = useRef<boolean>(false);
@@ -64,7 +60,6 @@ export function DeviceSafetyCard({
 
   const isSignedInAccount = supportsAccountLinking && !isAnonymous;
   const canRetryPartialWipe = !isSignedInAccount;
-  const versionDisplay = formatAppVersionDisplay(APP_VERSION, readRunningBuildId());
 
   useEffect(() => {
     const wasOpen = prevConfirmWipeOpenRef.current;
@@ -81,11 +76,11 @@ export function DeviceSafetyCard({
     prevUidRef.current = uid;
     if ((Boolean(uid) && uid !== prevUid) || isSignedInAccount) {
       setWipePartial(false);
-      setWipeRemainingDbs([]);
+      onRemainingDbsChange?.([]);
       setWipeError(null);
       setWipeNotice(null);
     }
-  }, [uid, isSignedInAccount]);
+  }, [uid, isSignedInAccount, onRemainingDbsChange]);
 
   async function handleConfirmWipeDevice() {
     if (wipeInFlightRef.current || wipeBusy || isUpdatingApp) return;
@@ -99,18 +94,18 @@ export function DeviceSafetyCard({
       if (wipeResult && !wipeResult.fullyCleared) {
         setWipeNotice(null);
         setWipePartial(true);
-        setWipeRemainingDbs(
+        onRemainingDbsChange?.(
           Array.isArray(wipeResult.remainingDbNames) ? wipeResult.remainingDbNames : [],
         );
         return;
       }
       setWipePartial(false);
-      setWipeRemainingDbs([]);
+      onRemainingDbsChange?.([]);
       setWipeNotice(t.settingsWipeDoneNotice);
       onWipeCompleted();
     } catch (err: unknown) {
       setWipePartial(false);
-      setWipeRemainingDbs([]);
+      onRemainingDbsChange?.([]);
       setWipeError(formatLocalizedError(err, locale, t.settingsWipePartialWarning));
     } finally {
       wipeInFlightRef.current = false;
@@ -130,52 +125,6 @@ export function DeviceSafetyCard({
         <p className="text-xs text-[var(--rm-muted)] break-words">{uxs.deviceSafetyIntroDesc}</p>
       </div>
 
-      <InlineDisclosure
-        summary={uxs.accountDiagnosticsSummary}
-        testId="account-diagnostics-disclosure"
-      >
-        <div className="space-y-2.5 text-xs">
-          <div data-testid="app-version-row" className="min-w-0 space-y-0.5">
-            <span className="font-semibold text-[var(--rm-muted)]">
-              {uxs.appVersionLabel}:
-            </span>{' '}
-            <code className="font-mono text-[var(--rm-text)] break-all">{versionDisplay}</code>
-          </div>
-          {supportsAccountLinking && uid && (
-            <div data-testid="account-uid-row" className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
-                  <span className="font-semibold text-[var(--rm-muted)]">
-                    {uxs.accountIdLabel}:
-                  </span>{' '}
-                  <code className="font-mono text-[var(--rm-text)] break-all">{uid}</code>
-                </div>
-                <CopyButton
-                  text={uid}
-                  label={uxs.copyAccountIdBtn}
-                  copiedLabel={uxs.accountIdCopiedNotice}
-                  failedLabel={uxs.copyFailedLabel}
-                  variant="subtle"
-                  size="sm"
-                  testId="copy-account-uid-btn"
-                  className="shrink-0"
-                />
-              </div>
-            </div>
-          )}
-          {wipeRemainingDbs.length > 0 && (
-            <div data-testid="wipe-remaining-dbs-row" className="min-w-0 space-y-0.5">
-              <span className="font-semibold text-[var(--rm-muted)]">
-                {uxs.wipeBlockedDbsLabel}:
-              </span>{' '}
-              <code className="font-mono text-[var(--rm-text)] break-all">
-                {wipeRemainingDbs.join(', ')}
-              </code>
-            </div>
-          )}
-        </div>
-      </InlineDisclosure>
-
       <div className="space-y-2.5">
         {!confirmWipeOpen ? (
           <Button
@@ -188,7 +137,8 @@ export function DeviceSafetyCard({
               setWipeNotice(null);
               setWipeError(null);
               setWipePartial(false);
-              setWipeRemainingDbs([]);
+              onRemainingDbsChange?.([]);
+              setWipeHasDraft(Boolean(checkHasUnsavedDraft?.()));
               setConfirmWipeOpen(true);
             }}
             className="text-left break-words [overflow-wrap:anywhere]"
@@ -210,6 +160,7 @@ export function DeviceSafetyCard({
             }
             cleanConfirmLabel={uxs.wipeConfirmProceedCleanBtn}
             dirtyConfirmLabel={uxs.wipeConfirmForceDiscardBtn}
+            hasUnsavedDraft={wipeHasDraft}
             isOnline={isOnline}
             isSyncing={isSyncing}
             wipeBusy={wipeBusy}

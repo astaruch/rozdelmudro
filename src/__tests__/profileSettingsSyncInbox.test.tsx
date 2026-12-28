@@ -1283,42 +1283,145 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
     expect(await screen.findByTestId('account-transient-email')).toHaveTextContent(
       'test@example.com',
     );
-    fireEvent.click(screen.getByTestId('wipe-device-cache'));
-    fireEvent.click(await screen.findByTestId('confirm-wipe-device-btn'));
+    // Signed-in users get dedicated Log out in ProfileIdentityCard (no redundant Device Safety card)
+    expect(screen.queryByTestId('wipe-device-cache')).not.toBeInTheDocument();
+    expect(screen.getByTestId('account-diagnostics-disclosure')).toBeInTheDocument();
 
-    expect(await screen.findByTestId('wipe-partial-warning')).toBeInTheDocument();
-    expect(screen.getByTestId('wipe-partial-retry-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('wipe-remaining-dbs-row')).toHaveTextContent(
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(await screen.findByTestId('profile-logout-confirm-box')).toHaveTextContent(
+      'Log out of test@example.com?',
+    );
+    fireEvent.click(screen.getByTestId('confirm-profile-logout-btn'));
+
+    // Signed-in partial-wipe recovery surfaces cleanly on W1 with diagnostics + Retry
+    expect(await screen.findByTestId('welcome-landing-view')).toBeInTheDocument();
+    expect(await screen.findByTestId('landing-partial-teardown-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-partial-teardown-retry-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-partial-teardown-diagnostics')).toHaveTextContent(
       'firestore/[DEFAULT]/demo-rozdelmudro/main',
     );
 
-    // F-3: Clicking Retry disables the sibling wipe-device-cache button while busy
-    fireEvent.click(screen.getByTestId('wipe-partial-retry-btn'));
+    // Clicking Retry disables Continue as guest / auth submit while teardown retry is in flight
+    fireEvent.click(screen.getByTestId('landing-partial-teardown-retry-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('wipe-device-cache')).toBeDisabled();
+      expect(screen.getByTestId('continue-as-guest-btn')).toBeDisabled();
     });
     const finishRetry = releaseRetryWipe as (() => void) | null;
     finishRetry?.();
     await waitFor(() => {
-      expect(screen.getByTestId('wipe-device-cache')).not.toBeDisabled();
+      expect(screen.getByTestId('continue-as-guest-btn')).not.toBeDisabled();
     });
 
-    // F-1: User B signs in right above on ProfileIdentityCard -> stale warning, Retry & diagnostics must clear
-    fireEvent.click(await screen.findByTestId('open-signin-form-btn'));
-    fireEvent.change(await screen.findByTestId('account-email-input'), {
-      target: { value: 'user@example.com' },
-    });
-    fireEvent.change(screen.getByTestId('account-password-input'), {
-      target: { value: 'valid-passphrase-14' },
-    });
+    // User B signs in right on W1 -> stale warning, Retry & diagnostics must clear
+    const emailInput = screen.getByLabelText(/email/i, { selector: 'input' });
+    const passwordInput = screen.getByLabelText(/password/i, { selector: 'input' });
+    fireEvent.change(emailInput, { target: { value: 'user@example.com' } });
+    fireEvent.change(passwordInput, { target: { value: 'valid-passphrase-14' } });
     fireEvent.click(screen.getByTestId('auth-email-submit-btn'));
 
     await waitFor(() => {
-      expect(screen.queryByTestId('wipe-partial-warning')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('wipe-partial-retry-btn')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('wipe-remaining-dbs-row')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('landing-partial-teardown-warning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('landing-partial-teardown-retry-btn')).not.toBeInTheDocument();
     });
     expect(wipeCalls).toBe(2);
+  });
+
+  it('Profile Log out shows push-off note, warns on unsaved form drafts & offline, preserves UI prefs, and completes A->B switch cleanly', async () => {
+    window.localStorage.setItem('rm_theme', 'dark');
+    window.localStorage.setItem('rm_locale', 'en');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+    window.localStorage.setItem('rm_pwa_install_dismissed', '1');
+
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_partner_a' });
+    let activeUser: 'a' | 'b' | null = 'a';
+    const wipeModes: Array<string | undefined> = [];
+    const repo: TripRepository = {
+      ...baseRepo,
+      mode: 'firebase',
+      getCurrentUid: () => (activeUser === 'a' ? 'uid_partner_a' : activeUser === 'b' ? 'uid_partner_b' : ''),
+      getAccountStatus: async () => ({
+        uid: activeUser === 'a' ? 'uid_partner_a' : 'uid_partner_b',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: activeUser === 'a' ? 'Partner A' : 'Partner B',
+        email: activeUser === 'a' ? 'partner.a@example.com' : 'partner.b@example.com',
+        emailVerified: true,
+      }),
+      getPushStatus: async () => ({ enabled: true, token: 'tok_synth', slotId: 'slot_1' }),
+      signInEmailAccount: async () => {
+        activeUser = 'b';
+        return {
+          uid: 'uid_partner_b',
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: 'Partner B',
+          email: 'partner.b@example.com',
+          emailVerified: true,
+        };
+      },
+      listJoinedTrips: async () => [],
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listMyTripRequests: async () => [],
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+      wipeAndSignOut: async (opts) => {
+        wipeModes.push(opts?.mode);
+        activeUser = null;
+        return wipeAllLocalData(opts?.mode ? { mode: opts.mode } : undefined);
+      },
+    };
+
+    window.location.hash = '#/';
+    renderApp(repo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-account-btn'));
+    expect(await screen.findByTestId('profile-logout-btn')).toBeInTheDocument();
+
+    // Dirty display name triggers unsaved draft warning inside Log out confirm
+    const displayNameInput = screen.getByTestId('global-display-name-input');
+    fireEvent.change(displayNameInput, { target: { value: 'Unsaved Partner A Edit' } });
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(await screen.findByTestId('wipe-unsaved-draft-note')).toHaveTextContent(
+      /unsaved draft/i,
+    );
+    expect(screen.getByTestId('wipe-push-off-note')).toHaveTextContent(
+      /notifications on this device will be turned off/i,
+    );
+    expect(screen.getByTestId('confirm-profile-logout-btn')).toHaveTextContent('Discard & log out');
+
+    // Cancel restores focus to Log out trigger button
+    fireEvent.click(screen.getByTestId('cancel-profile-logout-btn'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('profile-logout-btn'));
+    });
+
+    // Reset display name -> clean neutral confirm -> Log out -> lands on W1 with prefs preserved
+    fireEvent.change(displayNameInput, { target: { value: 'Partner A' } });
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(screen.queryByTestId('wipe-unsaved-draft-note')).not.toBeInTheDocument();
+    expect(screen.getByTestId('confirm-profile-logout-btn')).toHaveTextContent('Log out');
+    fireEvent.click(screen.getByTestId('confirm-profile-logout-btn'));
+
+    expect(await screen.findByTestId('welcome-landing-view')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-logged-out-notice')).toHaveTextContent('You’re logged out.');
+    expect(wipeModes).toEqual(['logout']);
+    expect(window.localStorage.getItem('rm_theme')).toBe('dark');
+    expect(window.localStorage.getItem('rm_locale')).toBe('en');
+    expect(window.localStorage.getItem('rm_christmas_snow')).toBe('off');
+    expect(window.localStorage.getItem('rm_pwa_install_dismissed')).toBe('1');
+  });
+
+  it('does not show profile-logout-btn for anonymous guest or local-only users and keeps guest Data on this device card', async () => {
+    const localRepo = createLocalRepository({ uidOverride: 'uid_guest_no_logout' });
+    window.location.hash = '#/';
+    renderApp(localRepo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-account-btn'));
+    expect(await screen.findByTestId('account-settings-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-logout-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('account-sync-safety-card')).toHaveTextContent('Data on this device');
+    expect(screen.getByTestId('wipe-device-cache')).toHaveTextContent(
+      'Clear local data on this device',
+    );
   });
 
   it('enforces sessionMode="noSession" after Shared-PC wipe in Firebase mode, blocking all 4 incidental writes with zero storage mutations', async () => {

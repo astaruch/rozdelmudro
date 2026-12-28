@@ -20,7 +20,9 @@ import {
   CheckIcon,
   DeviceIcon,
   InfoCircleIcon,
+  LogOutIcon,
 } from '../ui';
+import { WipeSessionConfirm } from './WipeSessionConfirm';
 
 export interface ProfileIdentityCardProps {
   cardRef: RefObject<HTMLDivElement | null>;
@@ -53,6 +55,19 @@ export interface ProfileIdentityCardProps {
   onMaybeTriggerGoalAutoReturn: (isEmailVerified: boolean | undefined) => void;
   onContinueToTripRequest?: () => void;
   isNewTripGateOrigin: boolean;
+  isOnline?: boolean;
+  isSyncing?: boolean;
+  isUpdatingApp?: boolean;
+  isWiping?: boolean;
+  pushEnabled?: boolean;
+  totalQueuedCount?: number;
+  totalConflictsCount?: number;
+  checkHasUnsavedDraft?: () => boolean;
+  onSyncNow?: () => Promise<unknown>;
+  onOpenConflictModal?: () => void;
+  onLogOut?: () => Promise<{ fullyCleared: boolean; remainingDbNames?: string[] } | void>;
+  onLogOutAttempted?: () => void;
+  onLogOutCompleted?: () => void;
 }
 
 export function ProfileIdentityCard({
@@ -79,6 +94,19 @@ export function ProfileIdentityCard({
   onMaybeTriggerGoalAutoReturn,
   onContinueToTripRequest,
   isNewTripGateOrigin,
+  isOnline = true,
+  isSyncing = false,
+  isUpdatingApp = false,
+  isWiping = false,
+  pushEnabled = false,
+  totalQueuedCount = 0,
+  totalConflictsCount = 0,
+  checkHasUnsavedDraft,
+  onSyncNow,
+  onOpenConflictModal,
+  onLogOut,
+  onLogOutAttempted,
+  onLogOutCompleted,
 }: ProfileIdentityCardProps) {
   const { locale, t } = useI18n();
   const obs = getOnboardingStrings(locale);
@@ -103,8 +131,22 @@ export function ProfileIdentityCard({
   const [accountSuccessNotice, setAccountSuccessNotice] = useState<string | null>(null);
   const [verificationAction, setVerificationAction] = useState<'check' | 'resend' | null>(null);
   const verificationInFlightRef = useRef(false);
+  const [confirmLogOutOpen, setConfirmLogOutOpen] = useState<boolean>(false);
+  const [logOutBusy, setLogOutBusy] = useState<boolean>(false);
+  const [logOutHasDraft, setLogOutHasDraft] = useState<boolean>(false);
+  const logOutInFlightRef = useRef<boolean>(false);
+  const logOutTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restoreLogOutFocusRef = useRef<boolean>(false);
 
   const mergeConsentCardRef = useRef<HTMLDivElement | null>(null);
+  const isSignedInAccount = supportsAccountLinking && !account.isAnonymous && !isNoSession;
+
+  useEffect(() => {
+    if (!confirmLogOutOpen && restoreLogOutFocusRef.current) {
+      restoreLogOutFocusRef.current = false;
+      logOutTriggerBtnRef.current?.focus();
+    }
+  }, [confirmLogOutOpen]);
 
   useEffect(() => {
     const uidChanged = prevAccountUidRef.current !== account.uid;
@@ -124,6 +166,8 @@ export function ProfileIdentityCard({
     setDisplayNameError(null);
     setAccountMessage(null);
     setAccountSuccessNotice(null);
+    setConfirmLogOutOpen(false);
+    setLogOutHasDraft(false);
   }, [wipeResetCount]);
 
   const hasRemoteDisplayNameUpdate =
@@ -254,77 +298,173 @@ export function ProfileIdentityCard({
     }
   }
 
+  function handleOpenLogOutConfirm() {
+    if (logOutInFlightRef.current || logOutBusy || isUpdatingApp || isWiping) return;
+    setAccountMessage(null);
+    setAccountSuccessNotice(null);
+    setLogOutHasDraft(Boolean(checkHasUnsavedDraft?.() || isDisplayNameDirty));
+    setConfirmLogOutOpen(true);
+  }
+
+  function handleCancelLogOutConfirm() {
+    if (logOutBusy) return;
+    restoreLogOutFocusRef.current = true;
+    setConfirmLogOutOpen(false);
+  }
+
+  async function handleConfirmLogOut() {
+    if (!onLogOut || logOutInFlightRef.current || logOutBusy || isUpdatingApp || isWiping) return;
+    // Re-check for unsaved drafts at confirmation time in case the user edited a form
+    // while the confirmation box was already open.
+    const dirtyNow = Boolean(checkHasUnsavedDraft?.() || isDisplayNameDirty);
+    if (dirtyNow && !logOutHasDraft) {
+      setLogOutHasDraft(true);
+      return;
+    }
+    logOutInFlightRef.current = true;
+    setLogOutBusy(true);
+    setAccountMessage(null);
+    try {
+      await onLogOut();
+      setConfirmLogOutOpen(false);
+      onLogOutAttempted?.();
+      onLogOutCompleted?.();
+    } catch {
+      // Fail-closed teardown result & error are tracked in SyncContext.lastTeardown and surfaced on W1.
+      setConfirmLogOutOpen(false);
+      onLogOutAttempted?.();
+      onLogOutCompleted?.();
+    } finally {
+      logOutInFlightRef.current = false;
+      setLogOutBusy(false);
+    }
+  }
+
   return (
     <div ref={cardRef} className="outline-none">
       <Card data-testid="profile-hero-card" padding="md" className="space-y-4">
         {/* Top Identity Header */}
-      <div className="flex items-start gap-3">
-        <div
-          aria-hidden="true"
-          className="w-11 h-11 rounded-full border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] flex items-center justify-center shrink-0"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="w-6 h-6"
-          >
-            <circle cx="12" cy="12" r="9.5" />
-            <circle cx="12" cy="9.5" r="3" />
-            <path d="M6.75 18.25a6 6 0 0 1 10.5 0" />
-          </svg>
-        </div>
-        <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="text-base sm:text-lg font-bold text-[var(--rm-text)] break-words [overflow-wrap:anywhere]">
-            {account.displayName || uxs.profileUnnamedPlaceholder}
-          </h3>
-
-          {!supportsAccountLinking ? (
-            <p className="text-xs text-[var(--rm-muted)] break-words">
-              {t.settingsAccountLocalDesc}
-            </p>
-          ) : account.isAnonymous ? (
-            <div className="space-y-1">
-              <span
-                data-testid="profile-guest-badge"
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-[var(--rm-border)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-text)]"
+        <div className="space-y-3">
+          <div className="flex flex-col min-[680px]:flex-row min-[680px]:items-start min-[680px]:justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div
+                aria-hidden="true"
+                className="w-11 h-11 rounded-full border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] flex items-center justify-center shrink-0"
               >
-                <DeviceIcon className="w-3.5 h-3.5 shrink-0 text-[var(--rm-muted)]" />
-                <span>
-                  {isEphemeralNotLoggedIn ? obs.profileNotLoggedInBadge : uxs.profileHeroGuestBadge}
-                </span>
-              </span>
-              <p className="text-xs text-[var(--rm-muted)] break-words">
-                {isEphemeralNotLoggedIn ? obs.profileNotLoggedInDesc : uxs.profileHeroGuestDesc}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              {account.email && (
-                <div
-                  data-testid="account-transient-email"
-                  className="text-xs sm:text-sm font-mono font-semibold text-[var(--rm-text)] break-words [overflow-wrap:anywhere]"
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="w-6 h-6"
                 >
-                  {account.email}
-                </div>
-              )}
-              {account.emailVerified && (
-                <div
-                  role="status"
-                  data-testid="account-email-verified-badge"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--rm-pos)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-pos)]"
-                >
-                  <CheckIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{uxs.accountEmailVerifiedBadge}</span>
-                </div>
-              )}
+                  <circle cx="12" cy="12" r="9.5" />
+                  <circle cx="12" cy="9.5" r="3" />
+                  <path d="M6.75 18.25a6 6 0 0 1 10.5 0" />
+                </svg>
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-base sm:text-lg font-bold text-[var(--rm-text)] break-words [overflow-wrap:anywhere]">
+                  {account.displayName || uxs.profileUnnamedPlaceholder}
+                </h3>
+
+                {!supportsAccountLinking ? (
+                  <p className="text-xs text-[var(--rm-muted)] break-words">
+                    {t.settingsAccountLocalDesc}
+                  </p>
+                ) : account.isAnonymous ? (
+                  <div className="space-y-1">
+                    <span
+                      data-testid="profile-guest-badge"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-[var(--rm-border)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-text)]"
+                    >
+                      <DeviceIcon className="w-3.5 h-3.5 shrink-0 text-[var(--rm-muted)]" />
+                      <span>
+                        {isEphemeralNotLoggedIn ? obs.profileNotLoggedInBadge : uxs.profileHeroGuestBadge}
+                      </span>
+                    </span>
+                    <p className="text-xs text-[var(--rm-muted)] break-words">
+                      {isEphemeralNotLoggedIn ? obs.profileNotLoggedInDesc : uxs.profileHeroGuestDesc}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {account.email && (
+                      <div
+                        data-testid="account-transient-email"
+                        className="text-xs sm:text-sm font-mono font-semibold text-[var(--rm-text)] break-words [overflow-wrap:anywhere]"
+                      >
+                        {account.email}
+                      </div>
+                    )}
+                    {account.emailVerified && (
+                      <div
+                        role="status"
+                        data-testid="account-email-verified-badge"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--rm-pos)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-pos)]"
+                      >
+                        <CheckIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{uxs.accountEmailVerifiedBadge}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
+
+            {isSignedInAccount && onLogOut && !confirmLogOutOpen && (
+              <div className="shrink-0">
+                <Button
+                  ref={logOutTriggerBtnRef}
+                  variant="secondary"
+                  size="sm"
+                  leftIcon={<LogOutIcon className="w-4 h-4 shrink-0" />}
+                  disabled={isUpdatingApp || isWiping || mergeDecisionAction !== null}
+                  data-testid="profile-logout-btn"
+                  onClick={handleOpenLogOutConfirm}
+                >
+                  {uxs.logOutBtn}
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {isSignedInAccount && onLogOut && confirmLogOutOpen && (
+            <WipeSessionConfirm
+              ariaLabel={uxs.logOutBtn}
+              tone="neutral"
+              cleanPrompt={
+                account.email
+                  ? uxs.logoutConfirmTitle(account.email)
+                  : uxs.logoutConfirmTitleNoEmail
+              }
+              cleanBody={uxs.logoutConfirmBody}
+              pushEnabledNote={pushEnabled ? uxs.logoutPushOffNote : null}
+              dirtyConsequenceNote={uxs.logoutConfirmBody}
+              cleanConfirmLabel={uxs.logOutBtn}
+              dirtyConfirmLabel={uxs.logoutConfirmDiscardBtn}
+              confirmBusyLabel={uxs.busyLoggingOutLabel}
+              hasUnsavedDraft={logOutHasDraft}
+              pendingMergeCount={pendingAnonymousTransfer?.guestTrips.length ?? 0}
+              showOfflineNoteWhenClean
+              isOnline={isOnline}
+              isSyncing={isSyncing}
+              wipeBusy={logOutBusy}
+              isUpdatingApp={isUpdatingApp}
+              totalQueuedCount={totalQueuedCount}
+              totalConflictsCount={totalConflictsCount}
+              onSyncNow={onSyncNow ?? (async () => undefined)}
+              onOpenConflictModal={onOpenConflictModal ?? (() => undefined)}
+              onConfirm={handleConfirmLogOut}
+              onCancel={handleCancelLogOutConfirm}
+              boxTestId="profile-logout-confirm-box"
+              confirmTestId="confirm-profile-logout-btn"
+              cancelTestId="cancel-profile-logout-btn"
+            />
           )}
         </div>
-      </div>
 
       {/* Inline Default Display Name Form */}
       <CardSection>

@@ -2079,10 +2079,12 @@ function AppShellContent() {
               />
             ) : (
               <AccountSettingsView
+                hasPendingInvite={Boolean(pendingInvite)}
                 autoOpenEmailLink={openAccountForEmailLink}
                 authOrigin={accountAuthOrigin}
                 initialAuthTab={accountInitialAuthTab}
                 initialSection={accountInitialSection}
+                checkHasUnsavedDraft={hasUnsavedUpdateDraft}
                 isUpdatingApp={appUpdateState.isReloading}
                 headingRef={accountHeadingRef}
                 onAutoOpenHandled={handleAutoOpenEmailHandled}

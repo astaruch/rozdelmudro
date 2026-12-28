@@ -307,7 +307,7 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
         : '';
     return `Vymaže všetky lokálne dáta z režimu hosťa z tohto prehliadača (vrátane neodoslaných zmien) a zostanete na pozvánke na výlet ${tripName}.${otherTripsSentence} Meno bez PIN kódu si neskôr znova otvoríte priamo cez pozývací odkaz (pri mene s PIN kódom zadajte svoj 4-miestny PIN, prípadne vám ho resetuje správca výletu).`;
   },
-  switchAccountConfirmBtn: 'Odhlásiť a zmeniť účet',
+  switchAccountConfirmBtn: `${GLOSSARY.sk.logOut} a prepnúť účet`,
   switchGuestConfirmBtn: 'Vymazať reláciu a pokračovať',
   switchingAccountBody: 'Odhlasujem a pripravujem pozvánku…',
   step2Title: 'Ktoré meno je vaše?',
@@ -507,7 +507,7 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
         : '';
     return `Vymaže všechna lokální data z režimu hosta z tohoto prohlížeče (včetně neodeslaných změn) a zůstanete na pozvánce na výlet ${tripName}.${otherTripsSentence} Ke jménu bez PIN kódu se později vrátíte přímo přes zvací odkaz (u jména s PIN kódem zadejte svůj 4místný PIN nebo požádejte správce výletu o reset).`;
   },
-  switchAccountConfirmBtn: 'Odhlásit a změnit účet',
+  switchAccountConfirmBtn: `${GLOSSARY.cs.logOut} a přepnout účet`,
   switchGuestConfirmBtn: 'Vymazat relaci a pokračovat',
   switchingAccountBody: 'Odhlašuji a připravuji pozvánku…',
   step2Title: 'Které jméno je vaše?',

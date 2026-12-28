@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { getPwaPushStrings } from '../i18n/pwaPushStrings';
 import { getUxLayerStrings } from '../i18n/uxLayerStrings';
+import { APP_VERSION, formatAppVersionDisplay, readRunningBuildId } from '../pwa/appVersion';
 import { useSync } from '../sync/SyncContext';
 import { AppearanceCard } from './account/AppearanceCard';
 import { DeviceSafetyCard } from './account/DeviceSafetyCard';
@@ -11,7 +12,7 @@ import { PushAndInstallCard } from './account/PushAndInstallCard';
 import { usePlatformAdminVisibility } from './admin/usePlatformAdminVisibility';
 import { resolveInstallBrandName, usePwaInstallState } from './PwaInstallBanner';
 import { PwaInstallGuideModal } from './PwaInstallGuideModal';
-import { Button, Card, InlineDisclosure } from './ui';
+import { Button, Card, CopyButton, InlineDisclosure } from './ui';
 
 export type AccountAuthOrigin =
   | 'profile-pill'
@@ -42,6 +43,7 @@ export interface AccountSettingsViewProps {
   onContinueToTripRequest?: () => void;
   onBack?: () => void;
   onWiped?: () => void;
+  checkHasUnsavedDraft?: () => boolean;
   isUpdatingApp?: boolean;
   headingRef?: RefObject<HTMLHeadingElement | null>;
 }
@@ -60,6 +62,7 @@ export function AccountSettingsView({
   onContinueToTripRequest,
   onBack,
   onWiped,
+  checkHasUnsavedDraft,
   isUpdatingApp = false,
   headingRef,
 }: AccountSettingsViewProps) {
@@ -108,6 +111,8 @@ export function AccountSettingsView({
     pendingAnonymousTransfer,
     completeAnonymousTransfer,
     sendPasswordReset,
+    isWiping,
+    lastTeardown,
     wipeDeviceAndSignOut,
     wipeEventCount,
   } = useSync();
@@ -123,6 +128,7 @@ export function AccountSettingsView({
     initialAuthTab ?? (openedFromTripGate ? 'create' : 'signin'),
   );
   const [wipeResetCount, setWipeResetCount] = useState<number>(0);
+  const [wipeRemainingDbs, setWipeRemainingDbs] = useState<string[]>([]);
   const initialWipeEventCountRef = useRef<number>(wipeEventCount);
   const effectiveWipeResetCount =
     wipeResetCount + Math.max(0, wipeEventCount - initialWipeEventCountRef.current);
@@ -132,6 +138,10 @@ export function AccountSettingsView({
   const pushSettingsCardRef = useRef<HTMLDivElement | null>(null);
 
   const { supportsAccountLinking } = usePlatformAdminVisibility();
+  const isSignedInAccount = supportsAccountLinking && !account.isAnonymous;
+  const versionDisplay = formatAppVersionDisplay(APP_VERSION, readRunningBuildId());
+  const diagnosticRemainingDbs =
+    wipeRemainingDbs.length > 0 ? wipeRemainingDbs : (lastTeardown?.remainingDbNames ?? []);
 
   function maybeTriggerGoalAutoReturn(isEmailVerified: boolean | undefined) {
     if (!onGoalAuthCompleted || authOrigin === 'profile-pill') {
@@ -260,6 +270,28 @@ export function AccountSettingsView({
             onMaybeTriggerGoalAutoReturn={maybeTriggerGoalAutoReturn}
             onContinueToTripRequest={onContinueToTripRequest}
             isNewTripGateOrigin={authOrigin === 'new-trip-gate'}
+            isOnline={isOnline}
+            isSyncing={isSyncing}
+            isUpdatingApp={isUpdatingApp}
+            isWiping={isWiping}
+            pushEnabled={pushEnabled}
+            totalQueuedCount={totalQueuedCount}
+            totalConflictsCount={totalConflicts.length}
+            checkHasUnsavedDraft={checkHasUnsavedDraft}
+            onSyncNow={syncNow}
+            onOpenConflictModal={() => setConflictModalOpen(true)}
+            onLogOut={() =>
+              wipeDeviceAndSignOut({
+                mode: 'logout',
+                preserveActiveInvite: hasPendingInvite,
+              })
+            }
+            onLogOutAttempted={() => {
+              setWipeResetCount((n) => n + 1);
+            }}
+            onLogOutCompleted={() => {
+              onWiped?.();
+            }}
           />
 
           <GlobalPaymentCard
@@ -308,30 +340,84 @@ export function AccountSettingsView({
 
           <AppearanceCard />
 
-          <DeviceSafetyCard
-            uid={account.uid}
-            isAnonymous={account.isAnonymous}
-            supportsAccountLinking={supportsAccountLinking}
-            isOnline={isOnline}
-            isSyncing={isSyncing}
-            isUpdatingApp={isUpdatingApp}
-            totalQueuedCount={totalQueuedCount}
-            totalConflictsCount={totalConflicts.length}
-            onSyncNow={syncNow}
-            onOpenConflictModal={() => setConflictModalOpen(true)}
-            onWipeDeviceAndSignOut={wipeDeviceAndSignOut}
-            onWipeAttempted={() => {
-              setWipeResetCount((n) => n + 1);
-            }}
-            onWipeCompleted={() => {
-              onWiped?.();
-            }}
-          />
+          {!isSignedInAccount && (
+            <DeviceSafetyCard
+              uid={account.uid}
+              isAnonymous={account.isAnonymous}
+              supportsAccountLinking={supportsAccountLinking}
+              isOnline={isOnline}
+              isSyncing={isSyncing}
+              isUpdatingApp={isUpdatingApp}
+              totalQueuedCount={totalQueuedCount}
+              totalConflictsCount={totalConflicts.length}
+              checkHasUnsavedDraft={checkHasUnsavedDraft}
+              onSyncNow={syncNow}
+              onOpenConflictModal={() => setConflictModalOpen(true)}
+              onWipeDeviceAndSignOut={wipeDeviceAndSignOut}
+              onRemainingDbsChange={setWipeRemainingDbs}
+              onWipeAttempted={() => {
+                setWipeResetCount((n) => n + 1);
+              }}
+              onWipeCompleted={() => {
+                onWiped?.();
+              }}
+            />
+          )}
 
-          {/* Subtle Credits, Offline/Fair-Use Summary & Privacy Footer */}
+          {/* Subtle Credits, Technical Diagnostics, Offline/Fair-Use Summary & Privacy Footer */}
           <Card as="div" padding="md" className="space-y-3 text-xs text-[var(--rm-muted)]">
             <footer aria-label={t.aboutHeading} className="space-y-3">
               <h3 className="text-sm font-semibold text-[var(--rm-text)]">{t.aboutHeading}</h3>
+
+              <InlineDisclosure
+                summary={uxs.accountDiagnosticsSummary}
+                testId="account-diagnostics-disclosure"
+              >
+                <div className="space-y-2.5 text-xs">
+                  <div data-testid="app-version-row" className="min-w-0 space-y-0.5">
+                    <span className="font-semibold text-[var(--rm-muted)]">
+                      {uxs.appVersionLabel}:
+                    </span>{' '}
+                    <code className="font-mono text-[var(--rm-text)] break-all">
+                      {versionDisplay}
+                    </code>
+                  </div>
+                  {supportsAccountLinking && account.uid && (
+                    <div data-testid="account-uid-row" className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <span className="font-semibold text-[var(--rm-muted)]">
+                            {uxs.accountIdLabel}:
+                          </span>{' '}
+                          <code className="font-mono text-[var(--rm-text)] break-all">
+                            {account.uid}
+                          </code>
+                        </div>
+                        <CopyButton
+                          text={account.uid}
+                          label={uxs.copyAccountIdBtn}
+                          copiedLabel={uxs.accountIdCopiedNotice}
+                          failedLabel={uxs.copyFailedLabel}
+                          variant="subtle"
+                          size="sm"
+                          testId="copy-account-uid-btn"
+                          className="shrink-0"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {diagnosticRemainingDbs.length > 0 && (
+                    <div data-testid="wipe-remaining-dbs-row" className="min-w-0 space-y-0.5">
+                      <span className="font-semibold text-[var(--rm-muted)]">
+                        {uxs.wipeBlockedDbsLabel}:
+                      </span>{' '}
+                      <code className="font-mono text-[var(--rm-text)] break-all">
+                        {diagnosticRemainingDbs.join(', ')}
+                      </code>
+                    </div>
+                  )}
+                </div>
+              </InlineDisclosure>
 
               <InlineDisclosure
                 summary={pws.fairUseSummaryHeading}
