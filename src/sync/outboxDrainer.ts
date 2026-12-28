@@ -450,12 +450,38 @@ async function executeDrainTripOutbox(
       let abortedOnTripError = false;
       for (const mutation of queued) {
         attemptedOpIds.add(mutation.opId);
+        // Never commit a queued edit authored by another UID under the active user's identity
+        // (e.g., if both partners belong to the same trip and a partial wipe or revoked session
+        // left Partner A's queued edit on disk when Partner B signs in).
+        const preClaimActiveUid = repo.getCurrentUid();
+        if (preClaimActiveUid && mutation.authorUid && mutation.authorUid !== preClaimActiveUid) {
+          report.errors.push('Skipped outbox mutation authored by a different account.');
+          continue;
+        }
         // Atomically claim the latest IndexedDB snapshot; skip cleanly if concurrently cancelled
         const syncingRecord = await claimOutboxMutationForSync(mutation.opId);
         if (!syncingRecord) {
           continue;
         }
         const attemptToken = syncingRecord.syncingAttemptToken ?? '';
+        const postClaimActiveUid = repo.getCurrentUid();
+        if (
+          postClaimActiveUid &&
+          syncingRecord.authorUid &&
+          syncingRecord.authorUid !== postClaimActiveUid
+        ) {
+          try {
+            await requeueOutboxMutationIfAttemptMatches(
+              syncingRecord.opId,
+              attemptToken,
+              'Skipped outbox mutation authored by a different account.',
+            );
+          } catch {
+            // Ignore recovery errors if DB was concurrently wiped
+          }
+          report.errors.push('Skipped outbox mutation authored by a different account.');
+          continue;
+        }
         try {
           const outcome = await repo.commitOutboxMutationTransaction(syncingRecord);
           if (outcome.status === 'committed') {

@@ -1061,6 +1061,73 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(remaining[0]?.status).toBe('queued');
   });
 
+  it('skips committing another authorUid edit before invoking commitOutboxMutationTransaction even when Partner B has write access', async () => {
+    const makeExp = (id: string, uid: string) => ({
+      id,
+      tripId: 'trip_partner_shared',
+      type: 'expense' as const,
+      description: `Expense ${id}`,
+      originalAmountMinor: 1800,
+      originalCurrency: 'EUR' as const,
+      fxRateToBase: 1,
+      fxRateSource: 'same-currency' as const,
+      baseAmountMinor: 1800,
+      payerMemberId: 'm_1',
+      splitMode: 'equal' as const,
+      splitInputs: { m_1: 1 },
+      splitsBaseMinorUnits: { m_1: 1800 },
+      expenseDate: '2026-06-03',
+      revision: 1,
+      createdAtIso: '2026-06-03T10:00:00.000Z',
+      updatedAtIso: '2026-06-03T10:00:00.000Z',
+      createdByMemberId: 'm_1',
+      createdByUid: uid,
+      updatedByMemberId: 'm_1',
+      updatedByUid: uid,
+      isDeleted: false,
+    });
+
+    await enqueueOutboxMutation({
+      opId: 'op_partner_a',
+      tripId: 'trip_partner_shared',
+      expenseId: 'exp_partner_a',
+      authorUid: 'uid_partner_a',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: makeExp('exp_partner_a', 'uid_partner_a'),
+    });
+    await enqueueOutboxMutation({
+      opId: 'op_partner_b',
+      tripId: 'trip_partner_shared',
+      expenseId: 'exp_partner_b',
+      authorUid: 'uid_partner_b',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: makeExp('exp_partner_b', 'uid_partner_b'),
+    });
+
+    const commitSpy = vi.fn<TripRepository['commitOutboxMutationTransaction']>(async (mutation) => ({
+      status: 'committed',
+      expense: mutation.proposedExpense,
+    }));
+    const sharedTripRepo = createFirebaseMockRepo({
+      getCurrentUid: () => 'uid_partner_b',
+      commitOutboxMutationTransaction: commitSpy,
+    });
+
+    const report = await drainTripOutbox('trip_partner_shared', sharedTripRepo);
+    expect(report.committedCount).toBe(1);
+    expect(report.errors).toHaveLength(1);
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(commitSpy.mock.calls[0]?.[0]?.opId).toBe('op_partner_b');
+
+    const remaining = await getOutboxMutationsForTrip('trip_partner_shared');
+    expect(remaining.map((m) => m.opId)).toEqual(['op_partner_a']);
+    expect(remaining[0]?.status).toBe('queued');
+  });
+
   it('R-03: signInEmailAccount clears prior guest trips on post-login read error and marks bootPhase degraded on timeout', async () => {
     // 1. Prior guest trips must NOT leak onto Account B when post-login listJoinedTripsWithMeta fails
     let activeUid = 'uid_guest_r03';
