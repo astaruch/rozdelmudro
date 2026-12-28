@@ -1,7 +1,12 @@
 import 'fake-indexeddb/auto';
 import { openDB } from 'idb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearMatchingWebStorage, wipeAllLocalData } from '../storage';
+import {
+  clearMatchingWebStorage,
+  DEVICE_UI_PREFERENCE_KEYS,
+  WIPE_BROADCAST_CHANNEL_NAME,
+  wipeAllLocalData,
+} from '../storage';
 
 async function openRawDbWithStore(dbName: string, storeName: string, entries: Array<[string, unknown]>) {
   const db = await openDB(dbName, 1, {
@@ -291,5 +296,90 @@ describe('wipeAllLocalData cooperative Firebase SDK IndexedDB safety', () => {
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
     });
+  });
+
+  it('8. mode: "logout" preserves exact valid DEVICE_UI_PREFERENCE_KEYS across both sweeps while clearing all account keys & sessionStorage', async () => {
+    window.localStorage.setItem('rm_theme', 'dark');
+    window.localStorage.setItem('rm_locale', 'cs');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+    window.localStorage.setItem('rm_pwa_install_dismissed', '1');
+    // Account / secret / prefix-collision keys must ALL be cleared
+    window.localStorage.setItem('rm_display_name', 'Partner A');
+    window.localStorage.setItem('rm_invite_trip_1', 'secret_invite_k');
+    window.localStorage.setItem('rm_local_auth_sim_uid1', '{"signedIn":true}');
+    window.localStorage.setItem('rm_had_signed_in_session_v1', '1');
+    window.localStorage.setItem('rm_inbox_seen_v1', '{"u::t":1}');
+    // Even allowlisted key names stored in sessionStorage must be cleared
+    window.sessionStorage.setItem('rm_theme', 'dark');
+    window.sessionStorage.setItem('rm_pending_invite_v1', '{"tripId":"t1"}');
+
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    const listener =
+      typeof BroadcastChannel === 'function'
+        ? new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME)
+        : null;
+    if (listener) {
+      listener.onmessage = (ev) => {
+        if (ev.data && typeof ev.data === 'object') {
+          receivedMessages.push(ev.data as Record<string, unknown>);
+        }
+      };
+    }
+
+    try {
+      const res = await wipeAllLocalData({
+        mode: 'logout',
+        firebaseProjectId: 'demo-rozdelmudro',
+        dbDeleteTimeoutMs: 300,
+      });
+      expect(res.fullyCleared).toBe(true);
+
+      // All 4 valid UI preferences survive both Step 1 and Step 5 sweeps
+      expect(DEVICE_UI_PREFERENCE_KEYS).toEqual([
+        'rm_theme',
+        'rm_locale',
+        'rm_christmas_snow',
+        'rm_pwa_install_dismissed',
+      ]);
+      expect(window.localStorage.getItem('rm_theme')).toBe('dark');
+      expect(window.localStorage.getItem('rm_locale')).toBe('cs');
+      expect(window.localStorage.getItem('rm_christmas_snow')).toBe('off');
+      expect(window.localStorage.getItem('rm_pwa_install_dismissed')).toBe('1');
+
+      // All account / secret / prefix-collision keys and sessionStorage are cleared
+      expect(window.localStorage.getItem('rm_display_name')).toBeNull();
+      expect(window.localStorage.getItem('rm_invite_trip_1')).toBeNull();
+      expect(window.localStorage.getItem('rm_local_auth_sim_uid1')).toBeNull();
+      expect(window.localStorage.getItem('rm_had_signed_in_session_v1')).toBeNull();
+      expect(window.localStorage.getItem('rm_inbox_seen_v1')).toBeNull();
+      expect(window.sessionStorage.getItem('rm_theme')).toBeNull();
+      expect(window.sessionStorage.getItem('rm_pending_invite_v1')).toBeNull();
+
+      if (listener) {
+        await new Promise((r) => setTimeout(r, 20));
+        expect(receivedMessages.some((m) => m.type === 'wipe-requested' && m.mode === 'logout')).toBe(
+          true,
+        );
+      }
+    } finally {
+      listener?.close();
+    }
+  });
+
+  it('9. mode: "logout" drops invalid/corrupted preference values and default mode ("device-reset") still clears all preferences', async () => {
+    window.localStorage.setItem('rm_theme', 'corrupt-value');
+    window.localStorage.setItem('rm_locale', 'sk');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+    window.localStorage.setItem('rm_pwa_install_dismissed', '1');
+
+    await wipeAllLocalData({ mode: 'logout', dbDeleteTimeoutMs: 300 });
+    expect(window.localStorage.getItem('rm_theme')).toBeNull();
+    expect(window.localStorage.getItem('rm_locale')).toBe('sk');
+
+    // Default (no mode) MUST behave as full device-reset
+    await wipeAllLocalData({ dbDeleteTimeoutMs: 300 });
+    expect(window.localStorage.getItem('rm_locale')).toBeNull();
+    expect(window.localStorage.getItem('rm_christmas_snow')).toBeNull();
+    expect(window.localStorage.getItem('rm_pwa_install_dismissed')).toBeNull();
   });
 });
