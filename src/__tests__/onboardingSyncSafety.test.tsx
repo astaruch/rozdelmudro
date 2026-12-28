@@ -3023,4 +3023,71 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(probe.holder.current?.pendingInvite?.accountSwitchError).toBeNull();
     probe.unmount();
   });
+
+  it('deduplicates overlapping wipeDeviceAndSignOut calls and fences mid-wipe mutations', async () => {
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_a9_fence' });
+    let releaseWipe!: () => void;
+    const wipePromiseGate = new Promise<void>((resolve) => {
+      releaseWipe = resolve;
+    });
+    const wipeSpy = vi.fn(async () => {
+      await wipePromiseGate;
+      return { fullyCleared: true, remainingDbNames: [] };
+    });
+    const createSpy = vi.fn(baseRepo.createTrip.bind(baseRepo));
+    const unregisterSpy = vi.fn(async () => undefined);
+    const savePrefsSpy = vi.fn(async (p: Parameters<NonNullable<TripRepository['saveNotificationPreferences']>>[0]) => p);
+
+    const repo: TripRepository = {
+      ...baseRepo,
+      wipeAndSignOut: wipeSpy,
+      createTrip: createSpy,
+      unregisterPushToken: unregisterSpy,
+      saveNotificationPreferences: savePrefsSpy,
+    };
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    let firstWipe!: Promise<unknown>;
+    let secondWipe!: Promise<unknown>;
+    act(() => {
+      firstWipe = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+      secondWipe = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'device-reset' });
+    });
+    expect(firstWipe).toBe(secondWipe);
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      probe.holder.current!.createTrip({
+        name: 'Blocked Mid-Wipe Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'A',
+        initialMemberNames: ['B'],
+      }),
+    ).rejects.toThrow(/teardown is in progress/i);
+    await expect(probe.holder.current!.disablePushNotifications()).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+    await expect(
+      probe.holder.current!.saveNotificationPreferences(probe.holder.current!.notificationPrefs),
+    ).rejects.toThrow(/teardown is in progress/i);
+    await expect(probe.holder.current!.applySavedPaymentsToActiveTrips({})).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+    await expect(probe.holder.current!.resolveConflict('op_blocked', 'keep-server')).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(unregisterSpy).not.toHaveBeenCalled();
+    expect(savePrefsSpy).not.toHaveBeenCalled();
+
+    releaseWipe();
+    await act(async () => {
+      await firstWipe;
+    });
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+    probe.unmount();
+  });
 });
