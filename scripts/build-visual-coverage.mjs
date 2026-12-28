@@ -363,11 +363,13 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
   const filtered = Boolean(opts.filtered || headSummary?.filtered || baseSummary?.filtered);
   const filterReason = opts.filterReason || 'filtered run (--scenarios/--flows)';
   const removedScenarioIds = Array.isArray(opts.removedScenarioIds)
-    ? opts.removedScenarioIds
-        .map((id) => String(id || '').trim())
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b))
+    ? [...new Set(opts.removedScenarioIds.map((id) => String(id || '').trim()).filter(Boolean))].sort(
+        (a, b) => a.localeCompare(b),
+      )
     : [];
+  const baseSelfCheckWarnings = Array.isArray(baseSummary?.selfCheckFailures)
+    ? baseSummary.selfCheckFailures.length
+    : 0;
 
   if (!headSummary) {
     return {
@@ -379,7 +381,7 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
       headSha,
       baseScenarioCount: baseSummary?.capturedCount ?? 0,
       headScenarioCount: 0,
-      baseSelfCheckWarnings: baseSummary?.selfCheckFailures?.length ?? 0,
+      baseSelfCheckWarnings,
       removedScenarioIds,
       headline: { before: null, after: null },
       areas: [],
@@ -413,7 +415,7 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
     status = 'partial';
     reason = `before pass had ${baseSummary.failedCount} failed scenario(s)`;
   } else if (
-    baseSummary.capturedCount <= 0 ||
+    !(baseSummary.capturedCount > 0) ||
     (baseSummary.totalScenarios > 0 && baseSummary.capturedCount !== baseSummary.totalScenarios)
   ) {
     status = 'partial';
@@ -531,7 +533,7 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
     headSha,
     baseScenarioCount: baseSummary?.capturedCount ?? 0,
     headScenarioCount: headSummary.capturedCount ?? 0,
-    baseSelfCheckWarnings: baseSummary?.selfCheckFailures?.length ?? 0,
+    baseSelfCheckWarnings,
     removedScenarioIds,
     headline: {
       before: beforeHeadline,

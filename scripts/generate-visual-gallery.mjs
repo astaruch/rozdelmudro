@@ -1542,17 +1542,18 @@ export function buildHtml(manifest) {
   .cov-table-wrap:focus-visible { outline: 2px solid var(--info-border); outline-offset: 2px; }
   .cov-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .cov-table thead th { text-align: left; padding: 8px 11px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: var(--subtle); border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .cov-table td, .cov-table tbody th { padding: 7px 11px; border-bottom: 1px solid var(--row-border); vertical-align: middle; text-align: left; font-weight: normal; }
+  .cov-table td, .cov-table tbody th { padding: 7px 11px; border-bottom: 1px solid var(--row-border); vertical-align: middle; }
+  .cov-table tbody th { text-align: left; font-weight: normal; }
   .cov-table tbody th.cov-file-name { font-weight: 600; }
-  .cov-table .sr-only { user-select: none; }
+  .cov-table .sr-only, .cov-stat-main .sr-only { user-select: none; }
   .cov-table tbody tr:hover td, .cov-table tbody tr:hover th { background: var(--subtle); }
-  .cov-table tr:last-child td, .cov-table tr:last-child th { border-bottom: none; }
+  .cov-table tbody tr:last-child td, .cov-table tbody tr:last-child th { border-bottom: none; }
   .cov-table tr.cov-total-row td, .cov-table tr.cov-total-row th { background: var(--subtle); border-top: 1px solid var(--border); font-weight: 700; }
   .cov-total-label { font-weight: 700; color: var(--text); white-space: nowrap; }
   .cov-table tr.cov-row-added td:first-child, .cov-table tr.cov-row-added th:first-child { box-shadow: inset 3px 0 0 var(--pos-bar); }
   .cov-table tr.cov-row-removed td:first-child, .cov-table tr.cov-row-removed th:first-child { box-shadow: inset 3px 0 0 var(--neg-bar); }
   .cov-table tr.cov-row-removed .cov-file-name { text-decoration: line-through; color: var(--muted); }
-  .cov-empty-cell { color: var(--muted); padding: 14px 12px; text-align: left; }
+  .cov-table td.cov-empty-cell { color: var(--muted); padding: 14px 12px; text-align: left; }
   .cov-empty-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .cov-file-cell { min-width: 180px; }
   .cov-file-row { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
@@ -1573,7 +1574,7 @@ export function buildHtml(manifest) {
   .cov-chips { display: flex; flex-wrap: nowrap; gap: 4px; }
   .cov-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--input-border); background: var(--surface); color: var(--info); cursor: pointer; font-weight: 600; flex-shrink: 0; }
   .cov-chip:hover { background: var(--info-soft); border-color: var(--info-border); color: var(--info-text); }
-  .cov-num, .cov-table thead th.cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  .cov-num, .cov-table td.cov-num, .cov-table thead th.cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
   .cov-val-line { position: relative; display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
   .cov-num-sub { display: block; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 1px; }
 
@@ -2230,6 +2231,12 @@ export function buildHtml(manifest) {
 
   let covSearchAnnounceTimer = null;
   let lastCovVisibleCount = null;
+  const clearCovSearchAnnounceTimer = () => {
+    if (covSearchAnnounceTimer) {
+      window.clearTimeout(covSearchAnnounceTimer);
+      covSearchAnnounceTimer = null;
+    }
+  };
   const announceSrLive = (msg) => {
     const sr = document.getElementById('sr-live');
     if (!sr) return;
@@ -2242,10 +2249,7 @@ export function buildHtml(manifest) {
     activeScope = nextScope;
     localFilter = 'all';
     focusedId = null;
-    if (covSearchAnnounceTimer) {
-      window.clearTimeout(covSearchAnnounceTimer);
-      covSearchAnnounceTimer = null;
-    }
+    clearCovSearchAnnounceTimer();
     if (crossingCoverage && searchQuery) {
       searchQuery = '';
       const sEl = document.getElementById('search-input');
@@ -2258,16 +2262,13 @@ export function buildHtml(manifest) {
   document.getElementById('search-input').addEventListener('input', (e) => {
     searchQuery = e.target.value;
     renderWorkspace();
-    if (covSearchAnnounceTimer) {
-      window.clearTimeout(covSearchAnnounceTimer);
-      covSearchAnnounceTimer = null;
-    }
+    clearCovSearchAnnounceTimer();
     if (activeScope === 'smart:coverage' && typeof lastCovVisibleCount === 'number') {
-      const count = lastCovVisibleCount;
-      const trimmed = searchQuery.trim();
       covSearchAnnounceTimer = window.setTimeout(() => {
         covSearchAnnounceTimer = null;
-        if (activeScope !== 'smart:coverage') return;
+        if (activeScope !== 'smart:coverage' || typeof lastCovVisibleCount !== 'number') return;
+        const count = lastCovVisibleCount;
+        const trimmed = searchQuery.trim();
         const msg = trimmed
           ? count === 0
             ? 'No matching coverage files'
@@ -4580,7 +4581,7 @@ export function buildHtml(manifest) {
 
   // Critique-calm pp delta computed strictly from raw counts; returns null when unchanged or zero-denominator.
   const calcCovMetricDelta = (before, after, suffix = '') => {
-    if (!before || !after || before.total <= 0 || after.total <= 0) return null;
+    if (!before || !after || !(Number(before.total) > 0) || !(Number(after.total) > 0)) return null;
     const beforePct = (before.covered / before.total) * 100;
     const afterPct = (after.covered / after.total) * 100;
     const rawDiffPp = afterPct - beforePct;
@@ -4739,10 +4740,7 @@ export function buildHtml(manifest) {
   const jumpToScenarioFocus = (scenarioRef) => {
     activeScope = 'flow:' + scenarioRef.flow;
     localFilter = 'all';
-    if (covSearchAnnounceTimer) {
-      window.clearTimeout(covSearchAnnounceTimer);
-      covSearchAnnounceTimer = null;
-    }
+    clearCovSearchAnnounceTimer();
     searchQuery = '';
     const searchEl = document.getElementById('search-input');
     if (searchEl) searchEl.value = '';
@@ -4867,7 +4865,7 @@ export function buildHtml(manifest) {
       }
     }
 
-    if (delta && deltaUsable) {
+    if (comparisonValid) {
       const diagNotes = [];
       const removedScens = Array.isArray(delta.removedScenarioIds) ? delta.removedScenarioIds : [];
       if (removedScens.length > 0) {
@@ -4877,7 +4875,7 @@ export function buildHtml(manifest) {
           removedScens.length +
             ' Before ' +
             (removedScens.length === 1 ? 'scenario' : 'scenarios') +
-            ' excluded (removed/renamed on HEAD: ' +
+            ' excluded (removed/renamed in After: ' +
             preview +
             extra +
             ')',
@@ -5168,6 +5166,7 @@ export function buildHtml(manifest) {
         'aria-pressed': String(covFilter === key),
         'data-focus-key': 'cov-tab-' + key,
         onclick: () => {
+          clearCovSearchAnnounceTimer();
           covFilter = key;
           renderWorkspace();
         },
@@ -5217,6 +5216,7 @@ export function buildHtml(manifest) {
             className: 'btn',
             text: 'Clear search',
             onclick: () => {
+              clearCovSearchAnnounceTimer();
               searchQuery = '';
               const sEl = document.getElementById('search-input');
               if (sEl) sEl.value = '';
@@ -5232,8 +5232,11 @@ export function buildHtml(manifest) {
             className: 'btn',
             text: 'Show all files',
             onclick: () => {
+              clearCovSearchAnnounceTimer();
               covFilter = 'all';
               renderWorkspace();
+              const allTab = document.querySelector('[data-focus-key="cov-tab-all"]');
+              if (allTab && typeof allTab.focus === 'function') allTab.focus();
             },
           }),
         );

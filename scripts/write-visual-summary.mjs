@@ -166,9 +166,12 @@ export function buildVisualSummaryMarkdown(manifest, opts = {}) {
       const reason = safeTextLabel(delta.reason, 140) || 'comparison unavailable';
       lines.push(`- **Coverage comparison unavailable:** ${reason}`);
     }
-    if (usableAfter) {
+    if (comparable) {
       const removedScens = Array.isArray(delta.removedScenarioIds)
-        ? delta.removedScenarioIds.map((id) => safeScenarioId(id)).filter(Boolean)
+        ? delta.removedScenarioIds
+            .map((id) => String(id ?? '').trim())
+            .filter(Boolean)
+            .map((id) => safeScenarioId(id))
         : [];
       if (removedScens.length > 0) {
         const preview = removedScens
@@ -177,7 +180,7 @@ export function buildVisualSummaryMarkdown(manifest, opts = {}) {
           .join(', ');
         const more = removedScens.length > 10 ? ` (+${removedScens.length - 10} more)` : '';
         lines.push(
-          `- **Before scenarios excluded (${removedScens.length} removed/renamed on HEAD):** ${preview}${more}`,
+          `- **Before scenarios excluded (${removedScens.length} removed/renamed in After):** ${preview}${more}`,
         );
       }
       const baseWarnCount = safeFiniteNumber(delta.baseSelfCheckWarnings, 0);

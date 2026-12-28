@@ -1774,6 +1774,8 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       expect(stale?.headline).toEqual({ before: null, after: null });
       expect(stale?.areas).toEqual([]);
       expect(stale?.files).toEqual([]);
+      expect(stale?.baseSelfCheckWarnings).toBe(0);
+      expect(stale?.removedScenarioIds).toEqual([]);
       const pEmpty = join(tmp, 'delta-empty-sha.json');
       writeFileSync(
         pEmpty,
@@ -1826,7 +1828,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       },
       { diffExit: '0', prHeadSha: '2222222' },
     );
-    expect(diagMd).toContain('Before scenarios excluded (2 removed/renamed on HEAD):** `E05`, `M09`');
+    expect(diagMd).toContain('Before scenarios excluded (2 removed/renamed in After):** `E05`, `M09`');
     expect(diagMd).toContain('Before self-check warnings:** 2');
     expect(diagMd).not.toContain('+75.0');
     expect(diagMd).not.toContain('−100.0');
@@ -2092,12 +2094,16 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
 
     const runInDom = (manifest: Record<string, unknown>, fn: (ws: HTMLElement) => void) => {
       const html = buildHtml(manifest);
+      const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
       const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
       const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-      expect(bodyMatch && scriptMatch).toBeTruthy();
+      expect(styleMatch && bodyMatch && scriptMatch).toBeTruthy();
       const origScrollTo = window.scrollTo;
       window.scrollTo = () => {};
       localStorage.clear();
+      const styleEl = document.createElement('style');
+      styleEl.textContent = styleMatch![1]!;
+      document.head.appendChild(styleEl);
       document.body.innerHTML = bodyMatch![1]!;
       try {
         new Script(scriptMatch![1]!).runInThisContext();
@@ -2107,6 +2113,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
         covBtn.click();
         fn(document.getElementById('workspace')!);
       } finally {
+        styleEl.remove();
         window.scrollTo = origScrollTo;
         document.body.innerHTML = '';
         localStorage.clear();
@@ -2186,14 +2193,22 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
         },
       },
       (ws) => {
-        expect(ws.textContent).toContain('1 Before scenario excluded (removed/renamed on HEAD: E05)');
+        expect(ws.textContent).toContain('1 Before scenario excluded (removed/renamed in After: E05)');
         expect(ws.textContent).toContain('Before coverage pass reported 1 self-check warning');
         expect(ws.textContent).not.toContain('+75.0');
         expect(ws.textContent).not.toContain('−100.0');
+        // Computed-CSS regression guards: numeric cells stay right-aligned and thead keeps its divider
+        const numCell = ws.querySelector<HTMLElement>('.cov-table td.cov-num')!;
+        expect(window.getComputedStyle(numCell).textAlign).toBe('right');
+        const headTh = ws.querySelector<HTMLElement>('.cov-table thead th')!;
+        expect(window.getComputedStyle(headTh).borderBottomStyle).not.toBe('none');
         ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-changed"]')!.click();
+        const emptyCell = ws.querySelector<HTMLElement>('.cov-table td.cov-empty-cell')!;
+        expect(window.getComputedStyle(emptyCell).paddingTop).toBe('14px');
         const showAllBtn = ws.querySelector<HTMLButtonElement>('.cov-empty-row button')!;
         expect(showAllBtn.textContent).toBe('Show all files');
         showAllBtn.click();
+        expect(document.activeElement?.getAttribute('data-focus-key')).toBe('cov-tab-all');
         expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('App.tsx');
       },
     );
