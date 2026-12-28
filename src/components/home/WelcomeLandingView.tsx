@@ -8,6 +8,7 @@ import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
 import type {
   AdminCheckStatus,
   DeniedDeepLinkState,
+  LastTeardownState,
   PendingAnonymousTransferState,
 } from '../../sync/SyncContext';
 import type { SyncAccountStatus } from '../../sync/types';
@@ -25,6 +26,7 @@ import {
   Callout,
   Card,
   CheckIcon,
+  InlineDisclosure,
   RefreshIcon,
   SelectableRow,
   SpinnerIcon,
@@ -174,11 +176,16 @@ export interface WelcomeLandingViewProps extends PasteInviteBindingProps {
   brandTitle: string;
   authRevokedNoSession: boolean;
   authTransition: boolean;
+  isWiping?: boolean;
+  isUpdatingApp?: boolean;
   wipeEventCount: number;
+  lastTeardown?: LastTeardownState | null;
   pendingAnonymousTransfer: PendingAnonymousTransferState | null;
   deniedDeepLink: DeniedDeepLinkState | null;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onDismissDeniedDeepLink: () => void;
+  onClearLastTeardown?: () => void;
+  onRetryTeardown?: () => Promise<unknown>;
   onLinkEmailAccount: (
     email: string,
     password: string,
@@ -195,7 +202,10 @@ export function WelcomeLandingView({
   brandTitle,
   authRevokedNoSession,
   authTransition,
+  isWiping = false,
+  isUpdatingApp = false,
   wipeEventCount,
+  lastTeardown = null,
   pendingAnonymousTransfer,
   deniedDeepLink,
   headingRef,
@@ -212,6 +222,8 @@ export function WelcomeLandingView({
   onClearPasteInvite,
   onCancelPasteInvite,
   onDismissDeniedDeepLink,
+  onClearLastTeardown,
+  onRetryTeardown,
   onLinkEmailAccount,
   onSignInEmailAccount,
   onSendPasswordReset,
@@ -221,6 +233,7 @@ export function WelcomeLandingView({
 }: WelcomeLandingViewProps) {
   const { locale } = useI18n();
   const obs = getOnboardingStrings(locale);
+  const uxs = getUxLayerStrings(locale);
   const { flags: featureFlags, isColdFlagsPending } = useFeatureFlags();
   const guestModeEnabled = featureFlags.guestMode;
   const showDelayedColdFlagsSpinner = useDelayedFlag(
@@ -231,6 +244,38 @@ export function WelcomeLandingView({
   const isStandaloneMode = pwaInstall.standalone || isStandaloneDisplayMode();
 
   const [compareOpen, setCompareOpen] = useState<boolean>(false);
+  const [retryBusy, setRetryBusy] = useState<boolean>(false);
+  const retryInFlightRef = useRef<boolean>(false);
+
+  const isPostLogoutLanding = Boolean(lastTeardown && lastTeardown.mode === 'logout');
+  const showPostLogoutSuccess = Boolean(
+    isPostLogoutLanding && lastTeardown?.fullyCleared && !lastTeardown?.error,
+  );
+  const showPostLogoutPartial = Boolean(
+    isPostLogoutLanding && (!lastTeardown?.fullyCleared || lastTeardown?.error),
+  );
+  const isAuthDbStillBlocked = Boolean(
+    lastTeardown?.error || lastTeardown?.remainingDbNames.includes('firebaseLocalStorageDb'),
+  );
+  const showStandalonePasteAbove = isStandaloneMode && !isPostLogoutLanding;
+  const showStandalonePasteBelow = isStandaloneMode && isPostLogoutLanding;
+  const formDisabled = authTransition || isWiping || retryBusy;
+
+  async function handleRetryTeardown() {
+    if (!onRetryTeardown || retryInFlightRef.current || retryBusy || isUpdatingApp || isWiping) {
+      return;
+    }
+    retryInFlightRef.current = true;
+    setRetryBusy(true);
+    try {
+      await onRetryTeardown();
+    } catch {
+      // Failure state is tracked in SyncContext.lastTeardown
+    } finally {
+      retryInFlightRef.current = false;
+      setRetryBusy(false);
+    }
+  }
 
   if (isColdFlagsPending) {
     return (
@@ -272,7 +317,7 @@ export function WelcomeLandingView({
         </Callout>
       )}
 
-      {isStandaloneMode && (
+      {showStandalonePasteAbove && (
         <Card padding="lg" data-testid="standalone-paste-invite-card">
           <PasteInvitePanel
             alwaysOpen
@@ -292,10 +337,62 @@ export function WelcomeLandingView({
         </Card>
       )}
 
+      {showPostLogoutPartial && (
+        <Callout variant="warning" size="xs" data-testid="landing-partial-teardown-warning">
+          <div className="space-y-2.5">
+            <p role="alert" className="break-words [overflow-wrap:anywhere]">
+              {isAuthDbStillBlocked ? obs.logoutNotFinishedNotice : obs.logoutPartialNotice}
+            </p>
+            {lastTeardown && lastTeardown.remainingDbNames.length > 0 && (
+              <InlineDisclosure
+                summary={uxs.accountDiagnosticsSummary}
+                testId="landing-partial-teardown-diagnostics"
+              >
+                <div className="text-xs min-w-0 space-y-0.5">
+                  <span className="font-semibold text-[var(--rm-muted)]">
+                    {uxs.wipeBlockedDbsLabel}:
+                  </span>{' '}
+                  <code className="font-mono text-[var(--rm-text)] break-all">
+                    {lastTeardown.remainingDbNames.join(', ')}
+                  </code>
+                </div>
+              </InlineDisclosure>
+            )}
+            {onRetryTeardown && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={retryBusy}
+                  busyLabel={uxs.busyClearingLabel}
+                  disabled={isUpdatingApp || isWiping}
+                  data-testid="landing-partial-teardown-retry-btn"
+                  onClick={() => void handleRetryTeardown()}
+                >
+                  {uxs.tripHydrationRetryBtn}
+                </Button>
+              </div>
+            )}
+          </div>
+        </Callout>
+      )}
+
       <Card padding="lg" className="space-y-4">
+        <div role="status" aria-live="polite">
+          {showPostLogoutSuccess && (
+            <div
+              data-testid="landing-logged-out-notice"
+              className="px-3 py-2 rounded border border-[var(--rm-pos)] bg-[var(--rm-subtle)] text-xs font-semibold text-[var(--rm-pos)] flex items-center gap-1.5 break-words"
+            >
+              <CheckIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{obs.loggedOutNotice}</span>
+            </div>
+          )}
+        </div>
+
         <div className="space-y-1">
           <h2
-            ref={isStandaloneMode ? undefined : headingRef}
+            ref={showStandalonePasteAbove ? undefined : headingRef}
             tabIndex={-1}
             className="text-lg sm:text-xl font-bold text-[var(--rm-text)] break-words focus:outline-none"
           >
@@ -315,12 +412,17 @@ export function WelcomeLandingView({
           createDescription={null}
           hideWhenPendingTransfer={Boolean(pendingAnonymousTransfer)}
           resetTrigger={wipeEventCount}
-          disabled={authTransition}
+          disabled={formDisabled}
           onLinkEmailAccount={onLinkEmailAccount}
           onSignInEmailAccount={onSignInEmailAccount}
           onSendPasswordReset={onSendPasswordReset}
           onCreateSuccess={onAuthCompleted}
           onSignInSuccess={onAuthCompleted}
+          onInteractionStart={() => {
+            if (showPostLogoutSuccess) {
+              onClearLastTeardown?.();
+            }
+          }}
         />
 
         {guestModeEnabled && (
@@ -338,9 +440,12 @@ export function WelcomeLandingView({
               <Button
                 variant="secondary"
                 fullWidth
-                disabled={authTransition}
+                disabled={formDisabled}
                 data-testid="continue-as-guest-btn"
-                onClick={onContinueAsGuest}
+                onClick={() => {
+                  onClearLastTeardown?.();
+                  onContinueAsGuest();
+                }}
               >
                 {obs.continueAsGuestBtn}
               </Button>
@@ -398,7 +503,31 @@ export function WelcomeLandingView({
         </div>
       </Card>
 
-      <DemoTripEntryCard onOpenDemoTrip={onOpenDemoTrip} />
+      {showStandalonePasteBelow && (
+        <Card padding="lg" data-testid="standalone-paste-invite-card">
+          <PasteInvitePanel
+            alwaysOpen
+            embedded
+            headingAs="h2"
+            title={obs.standalonePasteTitle}
+            inputRef={pasteInviteInputRef}
+            value={pasteInviteValue}
+            error={pasteInviteError}
+            isOpening={isOpeningPastedInvite}
+            onChange={onChangePasteInviteValue}
+            onSubmit={onSubmitPasteInvite}
+            onPasteFromClipboard={onPasteInviteFromClipboard}
+            onClear={onClearPasteInvite}
+          />
+        </Card>
+      )}
+
+      <DemoTripEntryCard
+        onOpenDemoTrip={() => {
+          onClearLastTeardown?.();
+          onOpenDemoTrip();
+        }}
+      />
       <RecaptchaNotice />
     </section>
   );

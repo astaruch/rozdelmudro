@@ -30,6 +30,9 @@ export interface OnboardingDictionary {
   landingOrDivider: string;
   landingInviteOnlyNote: string;
   authRevokedNotice: string;
+  loggedOutNotice: string;
+  logoutPartialNotice: string;
+  logoutNotFinishedNotice: string;
   continueAsGuestBtn: string;
   compareOptionsBtn: string;
   compareTitle: string;
@@ -171,6 +174,11 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'alebo',
   landingInviteOnlyNote: 'Výlety zakladá správca výletu — pripojíte sa cez pozývací odkaz.',
   authRevokedNotice: 'Vaša relácia skončila — prihláste sa znova.',
+  loggedOutNotice: 'Odhlásenie prebehlo úspešne.',
+  logoutPartialNotice:
+    'Odhlásenie prebehlo, ale časť dát v tomto zariadení zostala. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
+  logoutNotFinishedNotice:
+    'Odhlásenie sa nepodarilo dokončiť. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
   continueAsGuestBtn: GLOSSARY.sk.continueAsGuest,
   compareOptionsBtn: 'Porovnať možnosti',
   compareTitle: 'Bez účtu, PIN alebo účet?',
@@ -366,6 +374,11 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'nebo',
   landingInviteOnlyNote: 'Výlety zakládá správce výletu — připojíte se přes zvací odkaz.',
   authRevokedNotice: 'Vaše relace skončila — přihlaste se znovu.',
+  loggedOutNotice: 'Odhlášení proběhlo úspěšně.',
+  logoutPartialNotice:
+    'Odhlášení proběhlo, ale část dat v tomto zařízení zůstala. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
+  logoutNotFinishedNotice:
+    'Odhlášení se nepodařilo dokončit. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
   continueAsGuestBtn: GLOSSARY.cs.continueAsGuest,
   compareOptionsBtn: 'Porovnat možnosti',
   compareTitle: 'Bez účtu, PIN nebo účet?',
@@ -561,6 +574,11 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'or',
   landingInviteOnlyNote: 'Trips are started by a trip admin — you join with an invite link.',
   authRevokedNotice: 'Your session ended — please log in again.',
+  loggedOutNotice: 'You’re logged out.',
+  logoutPartialNotice:
+    'You’re logged out, but some data is still on this device. Close other tabs or windows with this app and try again.',
+  logoutNotFinishedNotice:
+    'Log out didn’t finish. Close other tabs or windows with this app and try again.',
   continueAsGuestBtn: GLOSSARY.en.continueAsGuest,
   compareOptionsBtn: 'Compare options',
   compareTitle: 'Guest, PIN, or Account?',

@@ -1025,7 +1025,7 @@ export function InviteJoinView({
     setSwitchWipeBusy(true);
     setActionError(null);
     try {
-      await wipeDeviceAndSignOut({ preserveActiveInvite: true });
+      await wipeDeviceAndSignOut({ preserveActiveInvite: true, mode: 'logout' });
       clearInviteGuestStep1Session();
       setGuestStep1CompletedTripId(null);
       setCameFromStep1TripId(null);

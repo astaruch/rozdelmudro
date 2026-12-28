@@ -4,7 +4,7 @@ import { App, resolveActiveScreenKind } from '../App';
 import { writeSessionFlagOverrides } from '../flags';
 import { I18nProvider } from '../i18n/I18nContext';
 import { appUpdateManager } from '../pwa/appUpdateManager';
-import { clearMatchingWebStorage, wipeAllLocalData } from '../storage';
+import { clearMatchingWebStorage, WIPE_BROADCAST_CHANNEL_NAME, wipeAllLocalData } from '../storage';
 import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
 import { SyncProvider } from '../sync/SyncContext';
 import {
@@ -652,6 +652,99 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
       });
     } finally {
       observer.disconnect();
+    }
+  });
+
+  it('sibling-tab logout routes to W1 with logged-out notice, moves focus, clears create-trip draft, and places Login above Paste Invite in standalone PWA', async () => {
+    window.localStorage.setItem('rm_theme', 'dark');
+    window.localStorage.setItem('rm_locale', 'en');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('display-mode: standalone'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    let currentUid = 'uid_partner_a';
+    const tripA = makeOverview('trip_a_sib', 'Alpine Trip', 'uid_partner_a');
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      getAccountStatus: async () => ({
+        uid: currentUid,
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner A',
+        email: 'partner.a@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => (currentUid ? [tripA] : []),
+      listJoinedTripsWithMeta: async () => ({
+        trips: currentUid ? [tripA] : [],
+        source: 'server',
+      }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+    });
+
+    try {
+      const { container } = renderAppWithRepo(repo, 'en');
+      const createToggle = await screen.findByTestId('toggle-create-trip');
+
+      // Partner A starts drafting a new trip
+      fireEvent.click(createToggle);
+      const createForm = await screen.findByTestId('create-trip-form');
+      const tripNameInput = createForm.querySelector('input') as HTMLInputElement;
+      expect(tripNameInput).not.toBeNull();
+      fireEvent.change(tripNameInput, { target: { value: 'Secret Draft A' } });
+      expect(tripNameInput.value).toBe('Secret Draft A');
+
+      // Navigate to Profile so sibling-tab wipe also exercises Profile -> W1 routing
+      fireEvent.click(screen.getByTestId('header-account-btn'));
+      await screen.findByTestId('account-settings-view');
+
+      // Broadcast sibling-tab logout
+      currentUid = '';
+      if (typeof BroadcastChannel === 'function') {
+        const ch = new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
+        await act(async () => {
+          ch.postMessage({
+            type: 'wipe-requested',
+            atMs: Date.now(),
+            senderTabId: 'other-tab-id',
+            mode: 'logout',
+          });
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        ch.close();
+      }
+
+      const welcomeView = await screen.findByTestId('welcome-landing-view');
+      const notice = screen.getByTestId('landing-logged-out-notice');
+      expect(notice.textContent).toContain('You’re logged out.');
+
+      // Login card precedes standalone paste-invite card after explicit logout
+      const pasteCard = screen.getByTestId('standalone-paste-invite-card');
+      expect(
+        Boolean(notice.compareDocumentPosition(pasteCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // Focus moved onto Login card heading (not dropped to <body>)
+      const headings = Array.from(welcomeView.querySelectorAll('h2'));
+      expect(headings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
+      expect(container.querySelector('[data-testid="create-trip-form"]')).toBeNull();
+
+      // Preferences stayed intact in localStorage
+      expect(window.localStorage.getItem('rm_theme')).toBe('dark');
+      expect(window.localStorage.getItem('rm_locale')).toBe('en');
+      expect(window.localStorage.getItem('rm_christmas_snow')).toBe('off');
+    } finally {
+      window.matchMedia = origMatchMedia;
     }
   });
 });

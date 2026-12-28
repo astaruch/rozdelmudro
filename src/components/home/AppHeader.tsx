@@ -216,6 +216,7 @@ export interface AppHeaderProps {
   adminPendingCount?: number;
   inviteNeedsAccountHeader?: boolean;
   inviteBackDisabled?: boolean;
+  accountBackDisabled?: boolean;
   brandTitle: string;
   hasPendingInvite: boolean;
   activeTrip: TripSummary | null;
@@ -244,6 +245,7 @@ export function AppHeader({
   adminPendingCount = 0,
   inviteNeedsAccountHeader = false,
   inviteBackDisabled = false,
+  accountBackDisabled = false,
   brandTitle,
   hasPendingInvite,
   activeTrip,
@@ -324,9 +326,10 @@ export function AppHeader({
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
+              disabled={accountBackDisabled}
               data-testid="account-back-btn"
               onClick={onCloseAccount}
-              className="min-h-[44px] min-w-[44px] max-w-[46%] sm:max-w-[18rem] px-2.5 py-2 rounded text-xs font-semibold border border-[var(--rm-header-border)] hover:bg-[var(--rm-header-hover)] truncate shrink-0 cursor-pointer"
+              className="min-h-[44px] min-w-[44px] max-w-[46%] sm:max-w-[18rem] px-2.5 py-2 rounded text-xs font-semibold border border-[var(--rm-header-border)] enabled:hover:bg-[var(--rm-header-hover)] enabled:cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed truncate shrink-0"
             >
               {hasPendingInvite
                 ? uxs.backToInviteBtn
