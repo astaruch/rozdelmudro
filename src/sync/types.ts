@@ -5,7 +5,7 @@
  * (IndexedDB Local Store + Firebase Cloud `europe-west6`).
  */
 import type { MemberProtectionMode, SyncAccountClaimSkipReason } from '../domain/security/accessPolicy';
-import type { WipeAllLocalDataResult } from '../storage';
+import type { SessionTeardownMode, WipeAllLocalDataResult } from '../storage';
 import type {
   FeatureFlagsFetchResult,
   FeatureFlagValues,
@@ -368,6 +368,11 @@ export interface SetFeatureFlagsMutationInput {
   flags: FeatureFlagValues;
 }
 
+export interface WipeAndSignOutOptions {
+  /** Teardown mode (`'logout'` preserves valid device UI preferences; default `'device-reset'`). */
+  mode?: SessionTeardownMode;
+}
+
 export interface TripRepository {
   readonly mode: SyncRepositoryMode;
   readonly isApprovalGateActive?: boolean;
@@ -466,5 +471,5 @@ export interface TripRepository {
   commitOutboxMutationTransaction(mutation: OutboxMutation): Promise<CommitOutboxResult>;
   seedServerExpenseForSync(expense: Expense): Promise<void>;
   recoverConnection?(): Promise<boolean>;
-  wipeAndSignOut(): Promise<WipeAllLocalDataResult>;
+  wipeAndSignOut(options?: WipeAndSignOutOptions): Promise<WipeAllLocalDataResult>;
 }

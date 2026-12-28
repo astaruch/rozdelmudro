@@ -2820,4 +2820,118 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(window.location.hash).not.toContain('trip_a_r303');
     rSibling.unmount();
   });
+
+  it('plumbs mode: "logout", keeps fullResetEventCount unchanged, blocks cross-tab stale Retry, rejects mutations mid-wipe, and fails closed on teardown errors', async () => {
+    const wipeCalls: Array<{ mode?: string } | undefined> = [];
+    let persistedSignedIn = false;
+    let shouldThrowOnWipe = false;
+    let holdWipeResolve: (() => void) | null = null;
+    const tripA = makeOverview('trip_logout_a', 'Tatry', 'uid_partner_a');
+
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => 'uid_partner_a',
+      hasPersistedSignedInSession: () => persistedSignedIn,
+      getAccountStatus: async () => ({
+        uid: 'uid_partner_a',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner A',
+        email: 'partner.a@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => [tripA],
+      listJoinedTripsWithMeta: async () => ({
+        trips: [tripA],
+        fromCache: false,
+        source: 'server',
+      }),
+      wipeAndSignOut: async (opts) => {
+        wipeCalls.push(opts);
+        if (holdWipeResolve) {
+          await new Promise<void>((resolve) => {
+            const done = holdWipeResolve;
+            holdWipeResolve = () => {
+              done?.();
+              resolve();
+            };
+          });
+        }
+        if (shouldThrowOnWipe) {
+          throw new Error('Synthetic teardown crash');
+        }
+        return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+      },
+    });
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => {
+      expect(probe.holder.current?.account.uid).toBe('uid_partner_a');
+      expect(probe.holder.current?.trips).toHaveLength(1);
+    });
+
+    // 1. Mid-wipe mutation must be rejected while isWipingRef is true
+    let releaseWipe!: () => void;
+    holdWipeResolve = () => undefined;
+    const heldPromise = new Promise<void>((resolve) => {
+      releaseWipe = resolve;
+    });
+    const origWipe = repo.wipeAndSignOut;
+    repo.wipeAndSignOut = async (opts) => {
+      wipeCalls.push(opts);
+      await heldPromise;
+      return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+    };
+
+    let logoutPromise!: Promise<unknown>;
+    act(() => {
+      logoutPromise = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+    });
+    await expect(
+      probe.holder.current!.renameTrip('trip_logout_a', 'Should Be Rejected'),
+    ).rejects.toThrow(/teardown is in progress/i);
+
+    releaseWipe();
+    await act(async () => {
+      await logoutPromise;
+    });
+    repo.wipeAndSignOut = origWipe;
+    holdWipeResolve = null;
+
+    expect(wipeCalls[0]).toEqual({ mode: 'logout' });
+    expect(probe.holder.current?.wipeEventCount).toBe(1);
+    expect(probe.holder.current?.fullResetEventCount).toBe(0);
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.lastTeardown).toMatchObject({
+      mode: 'logout',
+      fullyCleared: false,
+      remainingDbNames: ['firestore/[DEFAULT]/demo/main'],
+      source: 'local',
+    });
+
+    // 2. Cross-tab safety (F-02): if Partner B signed in on another tab (rm_had_signed_in_session_v1 = '1'),
+    //    Retry from this no-session tab must abort WITHOUT calling repository.wipeAndSignOut()
+    const callsBeforeRetry = wipeCalls.length;
+    persistedSignedIn = true;
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+    });
+    expect(wipeCalls.length).toBe(callsBeforeRetry);
+    expect(probe.holder.current?.lastTeardown).toBeNull();
+    expect(probe.holder.current?.isWipedSession).toBe(false);
+
+    // 3. Fail-closed state reset when repository.wipeAndSignOut() throws
+    persistedSignedIn = false;
+    shouldThrowOnWipe = true;
+    await act(async () => {
+      await expect(
+        probe.holder.current!.wipeDeviceAndSignOut({ mode: 'device-reset' }),
+      ).rejects.toThrow('Synthetic teardown crash');
+    });
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.trips).toEqual([]);
+    expect(probe.holder.current?.fullResetEventCount).toBe(1);
+    expect(probe.holder.current?.lastTeardown?.fullyCleared).toBe(false);
+    expect(probe.holder.current?.lastTeardown?.error).toBeInstanceOf(Error);
+    probe.unmount();
+  });
 });

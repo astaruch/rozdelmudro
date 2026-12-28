@@ -2391,6 +2391,7 @@ function SyncFeatureFlagsBridge({ children }: { children: React.ReactNode }) {
       authSubEpoch={sync.authSubEpoch}
       isNoSession={sync.isNoSession}
       hasActivePendingInvite={Boolean(sync.pendingInvite)}
+      preserveRemoteConfigOnNoSession={sync.lastTeardown?.mode === 'logout' && sync.isWipedSession}
     >
       {children}
     </FeatureFlagsProvider>

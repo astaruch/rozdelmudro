@@ -106,6 +106,11 @@ export interface FeatureFlagsProviderProps {
   isNoSession?: boolean;
   /** True when a D6-A `preserveActiveInvite` flow is actively keeping an invite alive across wipe. */
   hasActivePendingInvite?: boolean;
+  /**
+   * True after an explicit preference-preserving `'logout'` so zero-PII global flags
+   * (e.g., `guestMode = false` Account-Only mode) remain active on `W1` while URL overrides still clear.
+   */
+  preserveRemoteConfigOnNoSession?: boolean;
   /** Optional initial remote config (primarily for isolated tests). */
   initialRemoteConfig?: RemoteFeatureFlagsConfig | null;
   /** Optional initial URL overrides (primarily for isolated tests). */
@@ -153,6 +158,7 @@ export function FeatureFlagsProvider({
   authSubEpoch = 0,
   isNoSession: isNoSessionProp,
   hasActivePendingInvite = false,
+  preserveRemoteConfigOnNoSession = false,
   initialRemoteConfig,
   initialUrlOverrides,
   coldHoldMs = FEATURE_FLAGS_COLD_HOLD_MS,
@@ -602,14 +608,22 @@ export function FeatureFlagsProvider({
   useEffect(() => {
     const noSession = isNoSessionProp ?? getSessionGuardRef.current().isNoSessionNow();
     if (noSession && !hasActivePendingInvite && initialRemoteConfig === undefined) {
-      lastCacheEnvelopeRef.current = null;
-      hasConfirmedRemoteRef.current = false;
-      remoteConfigRef.current = null;
-      setRemoteConfig(null);
+      if (!preserveRemoteConfigOnNoSession) {
+        lastCacheEnvelopeRef.current = null;
+        hasConfirmedRemoteRef.current = false;
+        remoteConfigRef.current = null;
+        setRemoteConfig(null);
+      }
       setUrlOverrides({});
       endColdHold();
     }
-  }, [endColdHold, hasActivePendingInvite, initialRemoteConfig, isNoSessionProp]);
+  }, [
+    endColdHold,
+    hasActivePendingInvite,
+    initialRemoteConfig,
+    isNoSessionProp,
+    preserveRemoteConfigOnNoSession,
+  ]);
 
   const isNoSession = isNoSessionProp ?? getSessionGuardRef.current().isNoSessionNow();
   const resolved = useMemo(

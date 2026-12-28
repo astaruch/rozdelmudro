@@ -65,6 +65,7 @@ import {
   type ConflictResolutionChoice,
   type EnqueueOutboxMutationInput,
   type InboxActivityAction,
+  type SessionTeardownMode,
   type StoredInboxPointer,
   type UpsertInboxPointerInput,
   type WipeAllLocalDataResult,
@@ -447,6 +448,18 @@ export interface WipeDeviceAndSignOutOptions {
    * and re-opening the invite directly on Step 1 with zero orphan anonymous session.
    */
   preserveActiveInvite?: boolean;
+  /**
+   * Teardown mode (`'logout'` preserves valid device UI preferences; default `'device-reset'`).
+   */
+  mode?: SessionTeardownMode;
+}
+
+export interface LastTeardownState {
+  mode: SessionTeardownMode;
+  fullyCleared: boolean;
+  remainingDbNames: string[];
+  error: unknown | null;
+  source: 'local' | 'sibling';
 }
 
 export interface PendingInviteState {
@@ -486,6 +499,13 @@ export interface SyncContextValue {
   authRevokedNoSession: boolean;
   isNoSession: boolean;
   wipeEventCount: number;
+  /** Increments only on `'device-reset'` teardowns (never on `'logout'`), gating UI preference resets. */
+  fullResetEventCount: number;
+  /** Increments only when a sibling tab triggers an `rm-wipe` broadcast. */
+  siblingWipeEventCount: number;
+  /** Most recent local or sibling teardown outcome (cleared automatically when a signed-in user authenticates). */
+  lastTeardown: LastTeardownState | null;
+  clearLastTeardown: () => void;
   signedInTripsConfirmed: boolean;
   isTripsDegradedOrCached: boolean;
   guestHomeEntered: boolean;
@@ -1493,6 +1513,12 @@ export function SyncProvider({
   const authRevokedNoSessionRef = useRef<boolean>(false);
   const [authRevokedNoSession, setAuthRevokedNoSession] = useState<boolean>(false);
   const [wipeEventCount, setWipeEventCount] = useState<number>(0);
+  const [fullResetEventCount, setFullResetEventCount] = useState<number>(0);
+  const [siblingWipeEventCount, setSiblingWipeEventCount] = useState<number>(0);
+  const [lastTeardown, setLastTeardown] = useState<LastTeardownState | null>(null);
+  const clearLastTeardown = useCallback(() => {
+    setLastTeardown(null);
+  }, []);
   const inFlightRefreshRef = useRef<Promise<RefreshStateOutcome> | null>(null);
   const syncAccountClaimInFlightRef = useRef(false);
   const syncAccountClaimAttemptedAuthEpochRef = useRef(-1);
@@ -5611,6 +5637,9 @@ export function SyncProvider({
   );
 
   const assertTripWritable = useCallback((tripId: string | null | undefined) => {
+    if (isWipingRef.current) {
+      throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+    }
     if (isDemoTripId(tripId)) {
       throw new SyncEngineError('PERMISSION_DENIED', 'The example trip is read-only.');
     }
@@ -7124,6 +7153,7 @@ export function SyncProvider({
 
   const wipeDeviceAndSignOut = useCallback(
     async (options?: WipeDeviceAndSignOutOptions): Promise<WipeAllLocalDataResult> => {
+      const mode: SessionTeardownMode = options?.mode ?? 'device-reset';
       const inviteSnap =
         options?.preserveActiveInvite && pendingInviteRef.current
           ? {
@@ -7143,6 +7173,23 @@ export function SyncProvider({
                 readPendingExpenseDeepLink(pendingInviteRef.current.tripId)?.expenseId ?? null,
             }
           : null;
+
+      // Cross-tab safety (F-02): if this tab is already in post-wipe no-session state (e.g. a
+      // stale Retry / Clear button) and another tab has since signed in as a new account, abort
+      // without broadcasting `rm-wipe` and adopt the live session instead of wiping the other tab.
+      if (
+        wipedSessionRef.current &&
+        !inviteSnap &&
+        repository.mode === 'firebase' &&
+        typeof repository.hasPersistedSignedInSession === 'function' &&
+        repository.hasPersistedSignedInSession()
+      ) {
+        setLastTeardown(null);
+        updateWipedSession(false);
+        setAuthSubEpoch((n) => n + 1);
+        void refreshAll().catch(() => undefined);
+        return { fullyCleared: false, remainingDbNames: [] };
+      }
 
       isWipingRef.current = true;
       setIsWiping(true);
@@ -7177,14 +7224,11 @@ export function SyncProvider({
         clearSyncStageDiagnostics();
 
         let wipeResult: WipeAllLocalDataResult = { fullyCleared: false, remainingDbNames: [] };
-        let switchErr: unknown = null;
+        let teardownErr: unknown = null;
         try {
-          wipeResult = await repository.wipeAndSignOut();
+          wipeResult = await repository.wipeAndSignOut({ mode });
         } catch (err: unknown) {
-          if (!inviteSnap) {
-            throw err;
-          }
-          switchErr = err;
+          teardownErr = err;
         }
 
         const shouldRestoreInvite = Boolean(inviteSnap && routeSeqRef.current === switchRouteSeq);
@@ -7232,7 +7276,17 @@ export function SyncProvider({
         setAdminCheckStatus('resolved');
         hadPriorSessionRef.current = false;
         updateAuthRevokedNoSession(false);
+        setLastTeardown({
+          mode,
+          fullyCleared: teardownErr ? false : wipeResult.fullyCleared,
+          remainingDbNames: teardownErr ? [] : wipeResult.remainingDbNames,
+          error: teardownErr,
+          source: 'local',
+        });
         setWipeEventCount((n) => n + 1);
+        if (mode === 'device-reset') {
+          setFullResetEventCount((n) => n + 1);
+        }
 
         if (repository.mode === 'firebase') {
           // Do NOT call getAccountStatus() in Firebase mode after wipe: that would silently
@@ -7285,14 +7339,17 @@ export function SyncProvider({
             error: null,
             previewRefreshError: null,
             accountResolveError: null,
-            accountSwitchError: switchErr,
-            accountSwitchPartialWipe: !wipeResult.fullyCleared,
+            accountSwitchError: teardownErr,
+            accountSwitchPartialWipe: teardownErr ? true : !wipeResult.fullyCleared,
             phase: 'preview',
           });
         } else {
           clearSessionFlagOverrides();
           setPendingInvite(null);
           setBrowserTripHash(null);
+          if (teardownErr) {
+            throw teardownErr;
+          }
         }
 
         return wipeResult;
@@ -7304,12 +7361,20 @@ export function SyncProvider({
     [
       dismissDeniedDeepLink,
       leaveGuestHome,
+      refreshAll,
       repository,
       setAuthTransitionActive,
       updateAuthRevokedNoSession,
       updateWipedSession,
     ],
   );
+
+  // Clear stale teardown banners & Retry buttons automatically as soon as any email account signs in
+  useEffect(() => {
+    if (account.uid && !account.isAnonymous) {
+      setLastTeardown(null);
+    }
+  }, [account.isAnonymous, account.uid]);
 
   // Listen for Service Worker push inbox updates (`RM_INBOX_UPDATED`) & OS notification clicks (`RM_NAVIGATE_DEEP_LINK`)
   useEffect(() => {
@@ -7398,7 +7463,11 @@ export function SyncProvider({
     try {
       channel = new globalThis.BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
       channel.onmessage = (event: MessageEvent) => {
-        const data = event.data as { type?: string; senderTabId?: string } | null;
+        const data = event.data as {
+          type?: string;
+          senderTabId?: string;
+          mode?: SessionTeardownMode;
+        } | null;
         if (data?.type !== 'wipe-requested') {
           return;
         }
@@ -7406,6 +7475,8 @@ export function SyncProvider({
         if (typeof data.senderTabId === 'string' && data.senderTabId === LOCAL_TAB_ID) {
           return;
         }
+        const siblingMode: SessionTeardownMode =
+          data.mode === 'logout' ? 'logout' : 'device-reset';
         wipeSeqRef.current += 1;
         routeSeqRef.current += 1;
         refreshSeqRef.current += 1;
@@ -7460,7 +7531,18 @@ export function SyncProvider({
         setAdminCheckStatus('resolved');
         hadPriorSessionRef.current = false;
         updateAuthRevokedNoSession(false);
+        setLastTeardown({
+          mode: siblingMode,
+          fullyCleared: true,
+          remainingDbNames: [],
+          error: null,
+          source: 'sibling',
+        });
         setWipeEventCount((n) => n + 1);
+        setSiblingWipeEventCount((n) => n + 1);
+        if (siblingMode === 'device-reset') {
+          setFullResetEventCount((n) => n + 1);
+        }
         setBrowserTripHash(null);
         if (repository.mode === 'firebase') {
           updateWipedSession(true);
@@ -8181,6 +8263,10 @@ export function SyncProvider({
       authRevokedNoSession,
       isNoSession,
       wipeEventCount,
+      fullResetEventCount,
+      siblingWipeEventCount,
+      lastTeardown,
+      clearLastTeardown,
       signedInTripsConfirmed,
       isTripsDegradedOrCached,
       guestHomeEntered,
@@ -8317,6 +8403,10 @@ export function SyncProvider({
       signedInTripsConfirmed,
       supportsAccountLinking,
       wipeEventCount,
+      fullResetEventCount,
+      siblingWipeEventCount,
+      lastTeardown,
+      clearLastTeardown,
       releaseMemberClaim,
       lockMyMemberToAccount,
       applySavedPaymentsToActiveTrips,
