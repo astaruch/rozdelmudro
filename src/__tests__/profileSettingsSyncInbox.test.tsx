@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
+import { ProfileIdentityCard } from '../components/account/ProfileIdentityCard';
 import { PushAndInstallCard } from '../components/account/PushAndInstallCard';
 import { FeatureFlagsProvider, writeSessionFlagOverrides } from '../flags';
 import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
@@ -2075,5 +2076,99 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       preservedCustomCount: 0,
       skippedUnprotectedCount: 1,
     });
+  });
+
+  it('mutually excludes Log out confirm and pending guest-trip merge/discard actions (A7)', async () => {
+    let resolveMerge!: () => void;
+    const mergeSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveMerge = resolve;
+        }),
+    );
+    const logOutSpy = vi.fn(async () => ({ fullyCleared: true, remainingDbNames: [] }));
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <ProfileIdentityCard
+            account={{
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            }}
+            sessionMode="signedIn"
+            supportsAccountLinking
+            pendingAnonymousTransfer={{
+              prevAnonUid: 'uid_anon_prev',
+              prevIdToken: 'tok_valid',
+              capturedAtMs: Date.now(),
+              isTokenExpired: false,
+              guestTrips: [
+                { tripId: 'trip_g1', tripName: 'Guest Trip 1', memberId: 'm1', memberNickname: 'A' },
+              ],
+            }}
+            showEmailForm={false}
+            authTab="signin"
+            openedFromTripGate={false}
+            wipeResetCount={0}
+            onSetShowEmailForm={() => undefined}
+            onSetAuthTab={() => undefined}
+            onUpdateGlobalDisplayName={async () => 'saved'}
+            onLinkEmailAccount={async () => ({
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            })}
+            onSignInEmailAccount={async () => ({
+              account: {
+                uid: 'uid_merge_race',
+                isAnonymous: false,
+                linkedProvider: 'email',
+                displayName: 'Partner A',
+                email: 'partner.a@example.com',
+                emailVerified: true,
+              },
+              requiresMergeDecision: false,
+            })}
+            onCompleteAnonymousTransfer={mergeSpy}
+            onSendEmailVerificationLink={async () => undefined}
+            onRefreshAccountVerification={async () => ({
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            })}
+            onSendPasswordReset={async () => undefined}
+            onMaybeTriggerGoalAutoReturn={() => undefined}
+            onLogOut={logOutSpy}
+          />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    // Open Log out confirm box while Merge Consent is visible
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    const confirmLogoutBtn = await screen.findByTestId('confirm-profile-logout-btn');
+    expect(confirmLogoutBtn).not.toBeDisabled();
+
+    // Start Merge -> confirm Logout button must disable and ignore clicks while Merge is in flight
+    fireEvent.click(screen.getByTestId('merge-consent-accept-btn'));
+    expect(confirmLogoutBtn).toBeDisabled();
+    fireEvent.click(confirmLogoutBtn);
+    expect(logOutSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveMerge();
+    });
+    expect(confirmLogoutBtn).not.toBeDisabled();
   });
 });

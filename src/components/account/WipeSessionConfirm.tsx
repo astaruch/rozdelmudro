@@ -32,6 +32,8 @@ export interface WipeSessionConfirmProps {
   isSyncing: boolean;
   wipeBusy: boolean;
   isUpdatingApp?: boolean;
+  /** Disables the confirm CTA while a sibling critical action (e.g. anonymous merge) is in flight */
+  confirmDisabled?: boolean;
   totalQueuedCount: number;
   totalConflictsCount: number;
   onSyncNow: () => Promise<unknown>;
@@ -73,6 +75,7 @@ export function WipeSessionConfirm({
   isSyncing,
   wipeBusy,
   isUpdatingApp = false,
+  confirmDisabled = false,
   totalQueuedCount,
   totalConflictsCount,
   onSyncNow,
@@ -257,7 +260,7 @@ export function WipeSessionConfirm({
           size="sm"
           busy={wipeBusy}
           busyLabel={resolvedConfirmBusyLabel}
-          disabled={isUpdatingApp}
+          disabled={isUpdatingApp || confirmDisabled}
           data-testid={confirmTestId}
           onClick={() => void onConfirm()}
           className="text-left break-words [overflow-wrap:anywhere]"

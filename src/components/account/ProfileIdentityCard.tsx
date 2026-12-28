@@ -238,7 +238,15 @@ export function ProfileIdentityCard({
   }
 
   async function handleCompleteMergeDecision(decision: 'merge' | 'discard') {
-    if (mergeDecisionInFlightRef.current || mergeDecisionAction !== null) return;
+    if (
+      mergeDecisionInFlightRef.current ||
+      mergeDecisionAction !== null ||
+      logOutInFlightRef.current ||
+      logOutBusy ||
+      isWiping
+    ) {
+      return;
+    }
     mergeDecisionInFlightRef.current = true;
     setMergeDecisionAction(decision);
     setAccountMessage(null);
@@ -313,7 +321,17 @@ export function ProfileIdentityCard({
   }
 
   async function handleConfirmLogOut() {
-    if (!onLogOut || logOutInFlightRef.current || logOutBusy || isUpdatingApp || isWiping) return;
+    if (
+      !onLogOut ||
+      logOutInFlightRef.current ||
+      logOutBusy ||
+      isUpdatingApp ||
+      isWiping ||
+      mergeDecisionInFlightRef.current ||
+      mergeDecisionAction !== null
+    ) {
+      return;
+    }
     // Re-check for unsaved drafts at confirmation time in case the user edited a form
     // while the confirmation box was already open.
     const dirtyNow = Boolean(checkHasUnsavedDraft?.() || isDisplayNameDirty);
@@ -453,6 +471,7 @@ export function ProfileIdentityCard({
               isSyncing={isSyncing}
               wipeBusy={logOutBusy}
               isUpdatingApp={isUpdatingApp}
+              confirmDisabled={mergeDecisionAction !== null}
               totalQueuedCount={totalQueuedCount}
               totalConflictsCount={totalConflictsCount}
               onSyncNow={onSyncNow ?? (async () => undefined)}
@@ -612,7 +631,10 @@ export function ProfileIdentityCard({
               busy={mergeDecisionAction === 'merge'}
               busyLabel={t.busyMergingLabel}
               disabled={
-                pendingAnonymousTransfer.isTokenExpired || mergeDecisionAction === 'discard'
+                pendingAnonymousTransfer.isTokenExpired ||
+                mergeDecisionAction === 'discard' ||
+                logOutBusy ||
+                isWiping
               }
               data-testid="merge-consent-accept-btn"
               onClick={() => void handleCompleteMergeDecision('merge')}
@@ -624,7 +646,7 @@ export function ProfileIdentityCard({
               size="sm"
               busy={mergeDecisionAction === 'discard'}
               busyLabel={t.busyDiscardingLabel}
-              disabled={mergeDecisionAction === 'merge'}
+              disabled={mergeDecisionAction === 'merge' || logOutBusy || isWiping}
               data-testid="merge-consent-discard-btn"
               onClick={() => void handleCompleteMergeDecision('discard')}
             >
