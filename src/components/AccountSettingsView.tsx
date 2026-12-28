@@ -280,12 +280,7 @@ export function AccountSettingsView({
             checkHasUnsavedDraft={checkHasUnsavedDraft}
             onSyncNow={syncNow}
             onOpenConflictModal={() => setConflictModalOpen(true)}
-            onLogOut={() =>
-              wipeDeviceAndSignOut({
-                mode: 'logout',
-                preserveActiveInvite: hasPendingInvite,
-              })
-            }
+            onLogOut={() => wipeDeviceAndSignOut({ mode: 'logout' })}
             onLogOutAttempted={() => {
               setWipeResetCount((n) => n + 1);
             }}

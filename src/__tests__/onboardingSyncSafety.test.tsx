@@ -2934,4 +2934,34 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(probe.holder.current?.lastTeardown?.error).toBeInstanceOf(Error);
     probe.unmount();
   });
+
+  it('does not snapshot a failed/preview-less invite on preserveActiveInvite wipe (prevents infinite checking spinner)', async () => {
+    const repo = createLocalRepository({ uidOverride: 'uid_failed_invite_wipe' });
+    repo.previewInvite = vi.fn(async () => {
+      throw new Error('Invite expired');
+    });
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    await act(async () => {
+      await probe.holder.current!.openInviteFromLink(
+        'https://astaruch.github.io/rozdelmudro/#/t/trip_bad_inv?k=expiredsecret',
+      );
+    });
+    await waitFor(() => {
+      expect(probe.holder.current?.pendingInvite?.preview).toBeNull();
+      expect(probe.holder.current?.pendingInvite?.error).toBeTruthy();
+    });
+
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+
+    expect(probe.holder.current?.pendingInvite).toBeNull();
+    probe.unmount();
+  });
 });

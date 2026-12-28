@@ -7168,20 +7168,21 @@ export function SyncProvider({
     async (options?: WipeDeviceAndSignOutOptions): Promise<WipeAllLocalDataResult> => {
       const mode: SessionTeardownMode = options?.mode ?? 'device-reset';
       const inviteSnap =
-        options?.preserveActiveInvite && pendingInviteRef.current
+        options?.preserveActiveInvite &&
+        pendingInviteRef.current &&
+        pendingInviteRef.current.preview &&
+        !pendingInviteRef.current.error
           ? {
               tripId: pendingInviteRef.current.tripId,
               inviteSecret: pendingInviteRef.current.inviteSecret,
               flagOverrides: readSessionFlagOverrides(),
-              preview: pendingInviteRef.current.preview
-                ? {
-                    ...pendingInviteRef.current.preview,
-                    members: pendingInviteRef.current.preview.members.map((m) => ({
-                      ...m,
-                      isClaimedByMe: false,
-                    })),
-                  }
-                : null,
+              preview: {
+                ...pendingInviteRef.current.preview,
+                members: pendingInviteRef.current.preview.members.map((m) => ({
+                  ...m,
+                  isClaimedByMe: false,
+                })),
+              },
               pendingExpenseId:
                 readPendingExpenseDeepLink(pendingInviteRef.current.tripId)?.expenseId ?? null,
             }
