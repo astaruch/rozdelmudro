@@ -761,4 +761,80 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it('restores W1 heading focus on sibling-tab logout from Home (W3) and after partial-wipe Retry succeeds', async () => {
+    let currentUid = 'uid_partner_home';
+    const tripA = makeOverview('trip_home_sib', 'Home Trip', 'uid_partner_home');
+    let wipeAttempt = 0;
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      getAccountStatus: async () => ({
+        uid: currentUid,
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner Home',
+        email: 'partner.home@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => (currentUid ? [tripA] : []),
+      listJoinedTripsWithMeta: async () => ({
+        trips: currentUid ? [tripA] : [],
+        source: 'server',
+      }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+      wipeAndSignOut: vi.fn(async () => {
+        wipeAttempt += 1;
+        currentUid = '';
+        if (wipeAttempt === 1) {
+          return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+        }
+        return { fullyCleared: true, remainingDbNames: [] };
+      }),
+    });
+
+    // Part 1: Sibling-tab logout while staying on Home (W3) focuses W1 heading
+    const firstRender = renderAppWithRepo(repo, 'en');
+    await screen.findByTestId('toggle-create-trip');
+
+    currentUid = '';
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
+      await act(async () => {
+        ch.postMessage({
+          type: 'wipe-requested',
+          atMs: Date.now(),
+          senderTabId: 'other-tab-home',
+          mode: 'logout',
+        });
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      ch.close();
+    }
+
+    const welcomeAfterHomeSib = await screen.findByTestId('welcome-landing-view');
+    const homeSibHeadings = Array.from(welcomeAfterHomeSib.querySelectorAll('h2'));
+    expect(homeSibHeadings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
+    firstRender.unmount();
+
+    // Part 2: Local logout with partial teardown -> clicking Retry succeeds -> focuses W1 heading
+    currentUid = 'uid_partner_home';
+    renderAppWithRepo(repo, 'en');
+    await screen.findByTestId('toggle-create-trip');
+    fireEvent.click(screen.getByTestId('header-account-btn'));
+    await screen.findByTestId('account-settings-view');
+
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    fireEvent.click(await screen.findByTestId('confirm-profile-logout-btn'));
+
+    const retryBtn = await screen.findByTestId('landing-partial-teardown-retry-btn');
+    retryBtn.focus();
+    expect(document.activeElement).toBe(retryBtn);
+
+    fireEvent.click(retryBtn);
+    const successNotice = await screen.findByTestId('landing-logged-out-notice');
+    expect(successNotice.textContent).toContain('You’re logged out.');
+    const welcomeAfterRetry = screen.getByTestId('welcome-landing-view');
+    const retryHeadings = Array.from(welcomeAfterRetry.querySelectorAll('h2'));
+    expect(retryHeadings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
+  });
 });

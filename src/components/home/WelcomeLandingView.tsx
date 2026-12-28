@@ -268,6 +268,13 @@ export function WelcomeLandingView({
   const showPostLogoutPartial = Boolean(
     isPostLogoutLanding && (!lastTeardown?.fullyCleared || lastTeardown?.error),
   );
+  const prevShowPostLogoutPartialRef = useRef<boolean>(showPostLogoutPartial);
+  useEffect(() => {
+    if (prevShowPostLogoutPartialRef.current && !showPostLogoutPartial && showPostLogoutSuccess) {
+      headingRef?.current?.focus();
+    }
+    prevShowPostLogoutPartialRef.current = showPostLogoutPartial;
+  }, [headingRef, showPostLogoutPartial, showPostLogoutSuccess]);
   const isAuthDbStillBlocked = Boolean(
     lastTeardown?.error || lastTeardown?.remainingDbNames.includes('firebaseLocalStorageDb'),
   );

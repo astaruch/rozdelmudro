@@ -767,17 +767,6 @@ function AppShellContent() {
     }
   }, [fullResetEventCount]);
 
-  useEffect(() => {
-    if (siblingWipeEventCount > 0) {
-      shouldFocusEntryHeadingRef.current = true;
-      setOpenedAccountFromTripGate(false);
-      setAccountAuthOrigin('profile-pill');
-      setAccountInitialAuthTab(null);
-      setAccountInitialSection(null);
-      setRoute('home');
-    }
-  }, [siblingWipeEventCount]);
-
   // Resolve pending cold `#/account` admin deep-link once adminCheckStatus settles (latched per navSeq)
   useEffect(() => {
     if (!pendingAdminDeepLink) return;
@@ -1044,6 +1033,30 @@ function AppShellContent() {
       lastPreAuthEntryScreenRef.current = null;
     }
   }, [activeScreenKind, authTransition]);
+
+  const activeScreenKindRef = useRef<ActiveScreenKind>(activeScreenKind);
+  activeScreenKindRef.current = activeScreenKind;
+
+  useLayoutEffect(() => {
+    if (siblingWipeEventCount > 0) {
+      shouldFocusEntryHeadingRef.current = true;
+      setOpenedAccountFromTripGate(false);
+      setAccountAuthOrigin('profile-pill');
+      setAccountInitialAuthTab(null);
+      setAccountInitialSection(null);
+      setRoute('home');
+      const currentKind = activeScreenKindRef.current;
+      if (
+        currentKind === 'landing' ||
+        currentKind === 'guest-home' ||
+        currentKind === 'signed-empty' ||
+        currentKind === 'degraded'
+      ) {
+        shouldFocusEntryHeadingRef.current = false;
+        entryHeadingRef.current?.focus();
+      }
+    }
+  }, [siblingWipeEventCount]);
 
   useLayoutEffect(() => {
     if (!shouldFocusEntryHeadingRef.current) return;
