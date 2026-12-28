@@ -42,22 +42,29 @@ export default function globalSetup(): void {
     console.warn(`[visual] WARNING: dangling flowchart edges: ${danglingEdges.join(', ')}`);
   }
 
-  if (visualMode === 'coverage') {
-    writeCoverageRunMeta(
-      VISUAL_SCENARIOS.length,
-      activeScenarios.map((s) => ({
-        id: s.id,
-        flow: s.flow,
-        flowTitle: s.flowTitle,
-        title: s.title,
-        componentFile: s.componentFile,
-      })),
-    );
-    return;
+  const collectCoverage =
+    visualMode === 'coverage' || process.env.VISUAL_COLLECT_COVERAGE === '1';
+
+  if (collectCoverage) {
+    try {
+      writeCoverageRunMeta(
+        VISUAL_SCENARIOS.length,
+        activeScenarios.map((s) => ({
+          id: s.id,
+          flow: s.flow,
+          flowTitle: s.flowTitle,
+          title: s.title,
+          componentFile: s.componentFile,
+        })),
+      );
+    } catch (err) {
+      if (visualMode === 'coverage') throw err;
+      console.warn('[visual-coverage] non-fatal _meta.json write error:', err);
+    }
   }
 
-  if (visualMode === 'baseline') {
-    // Lean baseline pass: skip gallery metadata writes.
+  if (visualMode === 'coverage' || visualMode === 'baseline') {
+    // Coverage-only and lean baseline passes skip gallery metadata writes.
     return;
   }
 

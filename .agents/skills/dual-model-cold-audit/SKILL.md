@@ -89,6 +89,6 @@ When reviewers disagree:
    - **Source Reports** (clickable `[basename](file:///...)` links to every raw report produced this round in `<Artifact Directory Path>/scratch/` right at the top)
    - **Executive Verdict Table** (Reviewer 1 vs. Reviewer 2 vs. Reconciled Ground Truth, noting `dual-model`, `single-provider`, or `internal-only (external skipped)`)
    - **Reconciled Disagreements** (confirmed bugs vs. disproven false positives with primary evidence)
-   - **Prioritized Action List** split cleanly into **Group A — Fix Now** (`P0`/`P1` + quick accuracy polish) and **Group B — Defer / Follow-Up**
+   - **Prioritized Action List** split into **Group A — Fix Now** (`P0`/`P1` + high-value fixes) and **Group B — Optional Polish (Non-Blocking)**, enumerating **every** item in both groups with selectable IDs (`A1…`, `B1…`) in a Markdown table (`ID | Sev | Finding (Plain English) | Effort | Pros (Do Now) | Cons / Risk (Defer)`), ordered easiest/lowest-risk first inside Group B (never collapsing Group B into a single comma-separated line)
 2. **Convergence Cap:** Maximum **3 rounds** total (typically 1 full audit + 1 fix-verification round scoped strictly to the fix diff and regressions). Stop once a round produces zero new `P0`/`P1` findings; escalate any recurring `P2` to the user rather than looping.
 3. **Mandatory Stop Gate:** Do **not** edit files, commit, merge, or push until the user reviews the unified report and explicitly picks which items to apply.

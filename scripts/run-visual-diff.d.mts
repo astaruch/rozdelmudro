@@ -38,6 +38,17 @@ export interface DisplayLabelsResult {
 }
 
 export function sanitizeDisplayLabel(raw: string): string;
+export function parseArgs(argv: readonly string[]): {
+  mode: string;
+  base: string;
+  baseLabel: string;
+  headLabel: string;
+  scenarios: string | undefined;
+  flows: string | undefined;
+  withCoverage: boolean;
+  noHtml: boolean;
+};
+export function loadBaseScenarioIds(baseDir: string): string[];
 export function formatDisplayLabels(input?: {
   mode?: string;
   baseRef?: string;

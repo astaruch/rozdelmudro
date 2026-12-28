@@ -28,6 +28,7 @@ import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeCoverageDelta } from './build-visual-coverage.mjs';
 import { extractScenarioIdsFromSource } from './generate-visual-gallery.mjs';
 
 const ROOT_DIR = process.cwd();
@@ -43,6 +44,12 @@ const BASELINES_DIR = resolve(ROOT_DIR, '.visual-baselines');
 const RESULTS_DIR = resolve(ROOT_DIR, 'test-results-visual');
 const GALLERY_DIR = resolve(ROOT_DIR, 'visual-gallery');
 const COVERAGE_VISUAL_DIR = resolve(ROOT_DIR, 'coverage-visual');
+const COVERAGE_DIFF_DIR = resolve(COVERAGE_VISUAL_DIR, 'diff');
+const COVERAGE_DIFF_BASE_RAW = resolve(COVERAGE_DIFF_DIR, 'base');
+const COVERAGE_DIFF_HEAD_RAW = resolve(COVERAGE_DIFF_DIR, 'head');
+const COVERAGE_DIFF_BASE_OUT = resolve(COVERAGE_DIFF_DIR, 'base-out');
+const COVERAGE_DIFF_HEAD_OUT = resolve(COVERAGE_DIFF_DIR, 'head-out');
+const COVERAGE_DIFF_DELTA_JSON = resolve(COVERAGE_DIFF_DIR, 'delta.json');
 const GALLERY_RESULTS_JSON = resolve(GALLERY_DIR, 'playwright-results.json');
 const GALLERY_IMAGES_DIR = resolve(GALLERY_DIR, 'images');
 const GALLERY_META_DIR = resolve(GALLERY_DIR, '.meta');
@@ -154,7 +161,7 @@ export function formatDisplayLabels({
   };
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const opts = {
     mode: 'gallery',
     base: '',
@@ -162,6 +169,8 @@ function parseArgs(argv) {
     headLabel: '',
     scenarios: undefined,
     flows: undefined,
+    withCoverage: false,
+    noHtml: false,
   };
   let hasBase = false;
   let hasBaseLabel = false;
@@ -179,14 +188,26 @@ function parseArgs(argv) {
       opts.headLabel = sanitizeDisplayLabel(arg.slice('--head-label='.length));
     } else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
+    else if (arg === '--with-coverage') opts.withCoverage = true;
+    else if (arg === '--no-html') opts.noHtml = true;
     else {
       throw new Error(
-        `Unknown argument: ${arg}. Allowed: --mode=, --base=, --base-label=, --head-label=, --scenarios=, --flows=`,
+        `Unknown argument: ${arg}. Allowed: --mode=, --base=, --base-label=, --head-label=, --scenarios=, --flows=, --with-coverage, --no-html`,
       );
     }
   }
   if (!['gallery', 'self-test', 'diff', 'coverage'].includes(opts.mode)) {
     throw new Error(`Invalid --mode=${opts.mode}. Expected gallery, self-test, diff, or coverage.`);
+  }
+  if (opts.withCoverage && opts.mode !== 'diff') {
+    throw new Error(
+      `Invalid --with-coverage with --mode=${opts.mode}: --with-coverage is only supported with --mode=diff.`,
+    );
+  }
+  if (opts.noHtml && opts.mode !== 'coverage' && !opts.withCoverage) {
+    throw new Error(
+      `Invalid --no-html with --mode=${opts.mode}: requires --mode=coverage or --with-coverage.`,
+    );
   }
   if (hasBase && !opts.base.trim()) {
     throw new Error('Invalid empty --base value.');
@@ -591,7 +612,13 @@ function closeServer(server) {
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
-function runPlaywright(visualMode, scenarios, updateSnapshots = false, flows = '') {
+function runPlaywright(
+  visualMode,
+  scenarios,
+  updateSnapshots = false,
+  flows = '',
+  covOpts = {},
+) {
   const playwrightCli = resolve(ROOT_DIR, 'node_modules/@playwright/test/cli.js');
   const args = [
     playwrightCli,
@@ -604,9 +631,16 @@ function runPlaywright(visualMode, scenarios, updateSnapshots = false, flows = '
     VISUAL_MODE: visualMode,
     VISUAL_SCENARIO_IDS: scenarios || '',
     VISUAL_FLOW_IDS: flows || '',
+    VISUAL_COLLECT_COVERAGE: covOpts.collectCoverage ? '1' : '0',
+    VISUAL_COVERAGE_RAW_DIR: covOpts.rawDir || '',
   };
 
   return runChildProcess(process.execPath, args, { cwd: ROOT_DIR, env });
+}
+
+export function loadBaseScenarioIds(baseDir) {
+  const { validScenarioIds } = extractPreflightRegistry(resolve(baseDir, 'e2e-visual', 'flows'));
+  return [...validScenarioIds].sort();
 }
 
 export function resolveBaseCommit(requested, cwd = ROOT_DIR) {
@@ -768,12 +802,16 @@ async function main() {
   const isDirty = Boolean(captureStdout('git', ['status', '--porcelain']));
   const headSha = isDirty && rawHeadSha !== 'head' ? `${rawHeadSha}-dirty` : rawHeadSha;
   let baseRef = '';
+  let baseShaShort = '';
   let baseBuildId = '';
   let headBuildId = '';
   let identicalBundle = false;
   let server = null;
   let baseTmpDir = '';
   let exitCode = 0;
+  let diffCoverageSummaryPath = '';
+  let diffCoverageDeltaPath = '';
+  let diffCoverageHtmlPath = '';
 
   // Acquire exclusive lock and verify port availability BEFORE wiping any outputs.
   const releaseLock = acquireRunLock(ROOT_DIR);
@@ -832,7 +870,10 @@ async function main() {
     if (opts.mode === 'coverage') {
       headBuildId = await buildBundle(ROOT_DIR, DIST_COVERAGE, ['--sourcemap', '--minify', 'false']);
       server = await startStaticServer(DIST_COVERAGE);
-      exitCode = await runPlaywright('coverage', opts.scenarios, false, opts.flows);
+      exitCode = await runPlaywright('coverage', opts.scenarios, false, opts.flows, {
+        collectCoverage: true,
+        rawDir: resolve(COVERAGE_VISUAL_DIR, '.raw'),
+      });
     } else if (opts.mode === 'gallery') {
       headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       server = await startStaticServer(DIST_HEAD);
@@ -863,9 +904,14 @@ async function main() {
       exitCode = baseCode !== 0 ? 1 : diffCode;
     } else if (opts.mode === 'diff') {
       const { ref, sha } = resolveBaseCommit(opts.base);
-      baseRef = `${ref} (${sha.slice(0, 7)})`;
+      baseShaShort = sha.slice(0, 7);
+      baseRef = `${ref} (${baseShaShort})`;
       rmSync(BASELINES_DIR, { recursive: true, force: true });
       rmSync(RESULTS_DIR, { recursive: true, force: true });
+      if (opts.withCoverage) {
+        rmSync(COVERAGE_DIFF_DIR, { recursive: true, force: true });
+        mkdirSync(COVERAGE_DIFF_DIR, { recursive: true });
+      }
 
       baseTmpDir = mkdtempSync(join(tmpdir(), 'rm-visual-base-'));
       console.log(`[visual] Extracting base ${baseRef} -> ${baseTmpDir}`);
@@ -882,6 +928,7 @@ async function main() {
         symlinkSync(resolve(ROOT_DIR, 'node_modules'), resolve(baseTmpDir, 'node_modules'), 'dir');
       }
 
+      // Minified rm-build-id precheck (<2s each) before deciding whether unminified coverage builds are needed.
       baseBuildId = await buildBundle(baseTmpDir, DIST_BASE);
       headBuildId = await buildBundle(ROOT_DIR, DIST_HEAD);
       if (baseBuildId && headBuildId && baseBuildId === headBuildId) {
@@ -889,12 +936,35 @@ async function main() {
         console.log(
           `[visual] Base and HEAD share identical rm-build-id (${headBuildId}) — running single HEAD pass (identical bundle).`,
         );
+        if (opts.withCoverage) {
+          await buildBundle(ROOT_DIR, DIST_HEAD, ['--sourcemap', '--minify', 'false']);
+        }
         server = await startStaticServer(DIST_HEAD);
-        exitCode = await runPlaywright('gallery', opts.scenarios, false, opts.flows);
+        exitCode = await runPlaywright(
+          'gallery',
+          opts.scenarios,
+          false,
+          opts.flows,
+          opts.withCoverage
+            ? { collectCoverage: true, rawDir: COVERAGE_DIFF_HEAD_RAW }
+            : {},
+        );
       } else {
+        if (opts.withCoverage) {
+          await buildBundle(baseTmpDir, DIST_BASE, ['--sourcemap', '--minify', 'false']);
+          await buildBundle(ROOT_DIR, DIST_HEAD, ['--sourcemap', '--minify', 'false']);
+        }
         server = await startStaticServer(DIST_BASE);
         console.log(`[visual] Step 1/2: Capturing baselines from ${baseRef}...`);
-        const baseCode = await runPlaywright('baseline', opts.scenarios, true, opts.flows);
+        const baseCode = await runPlaywright(
+          'baseline',
+          opts.scenarios,
+          true,
+          opts.flows,
+          opts.withCoverage
+            ? { collectCoverage: true, rawDir: COVERAGE_DIFF_BASE_RAW }
+            : {},
+        );
         const baseStatus = collectBaseStatus(baseCode);
         await closeServer(server);
         server = null;
@@ -913,7 +983,137 @@ async function main() {
 
         server = await startStaticServer(DIST_HEAD);
         console.log(`[visual] Step 2/2: Comparing HEAD (${headSha}) against ${baseRef}...`);
-        exitCode = await runPlaywright('diff', opts.scenarios, false, opts.flows);
+        exitCode = await runPlaywright(
+          'diff',
+          opts.scenarios,
+          false,
+          opts.flows,
+          opts.withCoverage
+            ? { collectCoverage: true, rawDir: COVERAGE_DIFF_HEAD_RAW }
+            : {},
+        );
+      }
+
+      await closeServer(server);
+      server = null;
+
+      // Build Before & After coverage summaries inside try BEFORE cleanupTempResources deletes baseTmpDir.
+      // Non-fatal: coverage errors must never alter run-visual-diff exit codes (0/1/2).
+      if (opts.withCoverage) {
+        try {
+          const isFiltered = Boolean(opts.scenarios?.trim() || opts.flows?.trim());
+          const filterParts = [];
+          if (opts.scenarios?.trim()) filterParts.push(`--scenarios=${opts.scenarios.trim()}`);
+          if (opts.flows?.trim()) filterParts.push(`--flows=${opts.flows.trim()}`);
+          const filterReason = isFiltered ? `filtered run (${filterParts.join(', ')})` : '';
+
+          const headCovArgs = [
+            resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
+            `--head-sha=${headSha}`,
+            `--source-root=${ROOT_DIR}`,
+            `--dist-dir=${DIST_HEAD}`,
+            `--raw-dir=${COVERAGE_DIFF_HEAD_RAW}`,
+            `--out-dir=${COVERAGE_DIFF_HEAD_OUT}`,
+            `--scenarios=${opts.scenarios ?? ''}`,
+            `--flows=${opts.flows ?? ''}`,
+            '--ignore-playwright-exit',
+            '--allow-self-check-fail',
+          ];
+          if (opts.noHtml) headCovArgs.push('--no-html');
+          const headCovExit = await runChildProcess(process.execPath, headCovArgs);
+          const headSumFile = resolve(COVERAGE_DIFF_HEAD_OUT, 'summary.json');
+          const headSummary =
+            headCovExit === 0 && existsSync(headSumFile)
+              ? JSON.parse(readFileSync(headSumFile, 'utf8'))
+              : null;
+
+          let baseSummary = null;
+          let baseUnavailableReason = '';
+          let removedBaseIds = [];
+          if (!isFiltered && headSummary) {
+            const baseScenarioIds = loadBaseScenarioIds(baseTmpDir);
+            const headScenarioIdSet = new Set(loadBaseScenarioIds(ROOT_DIR));
+            const commonBaseIds = baseScenarioIds.filter((id) => headScenarioIdSet.has(id));
+            removedBaseIds = baseScenarioIds.filter((id) => !headScenarioIdSet.has(id));
+            if (removedBaseIds.length > 0) {
+              console.log(
+                `[visual] Base scenario intersection: ${commonBaseIds.length}/${baseScenarioIds.length} shared (${removedBaseIds.length} removed/renamed on HEAD: ${removedBaseIds.join(', ')})`,
+              );
+            }
+            if (baseScenarioIds.length === 0) {
+              baseUnavailableReason = 'no visual scenarios found on before ref';
+            } else if (commonBaseIds.length === 0) {
+              baseUnavailableReason = 'no overlapping visual scenarios between before and after';
+            } else {
+              const baseRawDir = identicalBundle ? COVERAGE_DIFF_HEAD_RAW : COVERAGE_DIFF_BASE_RAW;
+              const baseDistDir = identicalBundle ? DIST_HEAD : DIST_BASE;
+              const baseCovArgs = [
+                resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
+                `--head-sha=${baseShaShort}`,
+                `--source-root=${baseTmpDir}`,
+                `--dist-dir=${baseDistDir}`,
+                `--raw-dir=${baseRawDir}`,
+                `--out-dir=${COVERAGE_DIFF_BASE_OUT}`,
+                `--filter-scenario-ids=${commonBaseIds.join(',')}`,
+                `--expected-total-scenarios=${commonBaseIds.length}`,
+                '--ignore-playwright-exit',
+                '--allow-self-check-fail',
+                '--no-html',
+              ];
+              const baseCovExit = await runChildProcess(process.execPath, baseCovArgs);
+              const baseSumFile = resolve(COVERAGE_DIFF_BASE_OUT, 'summary.json');
+              if (baseCovExit === 0 && existsSync(baseSumFile)) {
+                baseSummary = JSON.parse(readFileSync(baseSumFile, 'utf8'));
+              } else {
+                baseUnavailableReason = `before coverage builder exited ${baseCovExit}`;
+              }
+            }
+          }
+
+          const delta = computeCoverageDelta(baseSummary, headSummary, {
+            baseSha: baseShaShort,
+            headSha,
+            identicalBundle,
+            filtered: isFiltered,
+            filterReason,
+            removedScenarioIds: removedBaseIds,
+            reason: !headSummary
+              ? `after coverage builder exited ${headCovExit}`
+              : baseUnavailableReason,
+          });
+          writeFileSync(COVERAGE_DIFF_DELTA_JSON, `${JSON.stringify(delta, null, 2)}\n`, 'utf8');
+          if (headSummary) diffCoverageSummaryPath = headSumFile;
+          if (!opts.noHtml && headSummary && existsSync(resolve(COVERAGE_DIFF_HEAD_OUT, 'html', 'index.html'))) {
+            diffCoverageHtmlPath = 'coverage-visual/diff/head-out/html/index.html';
+          }
+          diffCoverageDeltaPath = COVERAGE_DIFF_DELTA_JSON;
+          console.log(
+            `[visual] Coverage delta: status=${delta.status}, changedFiles=${delta.summaryCounts.changedFiles}, hasCoverageChange=${delta.summaryCounts.hasCoverageChange}`,
+          );
+        } catch (covErr) {
+          const reason = covErr instanceof Error ? covErr.message : String(covErr);
+          console.warn(`[visual] WARNING (non-fatal): coverage delta computation failed: ${reason}`);
+          const fallbackDelta = computeCoverageDelta(null, null, {
+            baseSha: baseShaShort,
+            headSha,
+            identicalBundle,
+            reason: `coverage error: ${reason.slice(0, 120)}`,
+          });
+          try {
+            mkdirSync(COVERAGE_DIFF_DIR, { recursive: true });
+            writeFileSync(
+              COVERAGE_DIFF_DELTA_JSON,
+              `${JSON.stringify(fallbackDelta, null, 2)}\n`,
+              'utf8',
+            );
+            diffCoverageDeltaPath = COVERAGE_DIFF_DELTA_JSON;
+          } catch (fallbackWriteErr) {
+            diffCoverageDeltaPath = '';
+            console.warn(
+              `[visual] WARNING (non-fatal): failed to write fallback coverage delta.json: ${fallbackWriteErr instanceof Error ? fallbackWriteErr.message : String(fallbackWriteErr)}`,
+            );
+          }
+        }
       }
     }
 
@@ -921,17 +1121,21 @@ async function main() {
     server = null;
 
     if (opts.mode === 'coverage') {
-      const covStatus = await runChildProcess(process.execPath, [
+      const covArgs = [
         resolve(ROOT_DIR, 'scripts/build-visual-coverage.mjs'),
         `--head-sha=${headSha}`,
         `--scenarios=${opts.scenarios ?? ''}`,
         `--flows=${opts.flows ?? ''}`,
         `--playwright-exit=${exitCode}`,
-      ]);
+      ];
+      if (opts.noHtml) covArgs.push('--no-html');
+      const covStatus = await runChildProcess(process.execPath, covArgs);
       if (exitCode === 0 && covStatus !== 0) {
         exitCode = covStatus;
       }
-      console.log(`[visual] Coverage HTML:    file://${resolve(COVERAGE_VISUAL_DIR, 'html/index.html')}`);
+      if (!opts.noHtml) {
+        console.log(`[visual] Coverage HTML:    file://${resolve(COVERAGE_VISUAL_DIR, 'html/index.html')}`);
+      }
       console.log(`[visual] Coverage summary: file://${resolve(COVERAGE_VISUAL_DIR, 'summary.json')}`);
       finalExit = exitCode;
     } else {
@@ -962,6 +1166,19 @@ async function main() {
       if (opts.base) {
         genArgs.push(`--compare-base=${opts.base}`);
       }
+      if (baseShaShort) {
+        genArgs.push(`--base-sha=${baseShaShort}`);
+      }
+      if (diffCoverageSummaryPath) {
+        genArgs.push(`--coverage-summary=${diffCoverageSummaryPath}`);
+      }
+      if (diffCoverageDeltaPath) {
+        genArgs.push(`--coverage-delta=${diffCoverageDeltaPath}`);
+      }
+      genArgs.push(`--capture-bundle=${opts.withCoverage ? 'unminified' : 'minified'}`);
+      if (opts.withCoverage) {
+        genArgs.push(`--coverage-html-path=${diffCoverageHtmlPath || 'none'}`);
+      }
       const genStatus = await runChildProcess(process.execPath, genArgs);
       let manifestSummary = null;
       if (existsSync(GALLERY_MANIFEST_JSON)) {
@@ -985,6 +1202,9 @@ async function main() {
       }
       console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
       console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
+      if (diffCoverageHtmlPath) {
+        console.log(`[visual] Coverage HTML:  file://${resolve(ROOT_DIR, diffCoverageHtmlPath)}`);
+      }
     }
   } finally {
     await cleanupTempResources();

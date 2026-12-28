@@ -41,7 +41,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 | `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**` | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) |
 | `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json` *(excluding version-only bumps)*, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
 | `src/App.tsx`, `src/sync/hashRouter.ts`, `src/sync/SyncContext.tsx` | **Client State & Routing audit:** cold deep links (`#/account`, `#/t/...`), Back/Forward history symmetry, async refresh/hydration race conditions, `?k=` secret stripping, offline/Demo Trip isolation |
-| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/visual-diff-regions.mjs`, `scripts/build-visual-coverage.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
+| `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/visual-diff-regions.mjs`, `scripts/build-visual-coverage.mjs`, `scripts/write-visual-summary.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
 
 3. **Classify blast-radius tier** *(by risk, never file count)*:
    - **T0 (Trivial):** Isolated formatting, comment, or typo tweak → deterministic gate only, skip cold review.
@@ -86,16 +86,17 @@ VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 
 # 6. Conditional Visual Coverage & Regression Diff (iPhone 15 Light · 91 scenarios; ~3 min with up to 3 workers)
 #    Run ONLY when the branch diff matches the `paths:` filter in `.github/workflows/visual-review.yml` (honoring `!` exclusions; single source of truth).
-#    6a. Run `npm run visual:coverage` first so the gallery's ◎ Coverage tab is fresh (`COMPLETE 91/91`) and `selfCheck` passes.
-#    6b. Run `npm run visual:diff`. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
+#    6a. Run `npm run visual:diff -- --with-coverage` (or standalone `npm run visual:coverage` + `npm run visual:diff` when checking standalone HTML coverage).
+#        `--with-coverage` runs a fast minified `rm-build-id` precheck first, captures screenshots & symmetric Before/After V8 + React Fiber coverage from an unminified (`--minify false`, incl. CSS) rebuild inside `freezeClock` (recorded as `captureBundle: "unminified"` in `manifest.json`), uses single-pass Base-ID filtering on identical bundles, and embeds `coverageDelta` in `visual-gallery/manifest.json`. When upgrading Vite, Tailwind, Lightning CSS, or lockfile build tooling, also run plain `npm run visual:diff` to diff the minified production CSS/JS bundle.
+#    6b. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
 #      mode === "diff" && filtered === false && working tree clean
 #      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)
+#      && coverageDelta?.status === "ok"
 #      && the 7-char SHA in parentheses in baseRef (e.g., "origin/main (a862583)")
 #         matches `git merge-base HEAD origin/main | cut -c1-7` (with `origin/main` or `main` ref, never `HEAD^1`).
 #    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
 #    2 = N changed / new-no-baseline / partial base-failed (reviewable), 1 = hard failure / base crash / total base failure.
-npm run visual:coverage
-npm run visual:diff
+npm run visual:diff -- --with-coverage
 ```
 
 After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftover emulator or scanner containers. *(Note: in `git worktree` sandboxes, `git`, `docker`, `security:*`, and multi-browser Playwright runs require host access outside the default read-only sandbox.)*
@@ -129,7 +130,7 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 Present **one concise Pre-Merge Scorecard** covering:
 
 1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts **and a `Duration` column** showing each `npm` step duration + combined total so regressions stand out — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Coverage + Visual Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD capture inspected manually)` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`). Whenever `visual:diff` ran, always print `file:///.../visual-gallery/index.html` inside a fenced `text` code block (1-click copy for the browser address bar; never start a local HTTP server).
-2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Defer / Follow-Up**).
+2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Optional Polish (Non-Blocking)** as numbered `A1…` / `B1…` Markdown tables with `ID | Sev | Finding (Plain English) | Effort | Pros (Do Now) | Cons / Risk (Defer)`, ordered easiest-first in Group B).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
 4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.
 

@@ -23,7 +23,13 @@ export interface JsCoverageEntrySlim {
   }>;
 }
 
-const COVERAGE_RAW_DIR = resolve(process.cwd(), 'coverage-visual', '.raw');
+function getCoverageRawDir(): string {
+  const custom = process.env.VISUAL_COVERAGE_RAW_DIR;
+  if (custom && custom.trim()) {
+    return resolve(process.cwd(), custom.trim());
+  }
+  return resolve(process.cwd(), 'coverage-visual', '.raw');
+}
 
 /**
  * Walks the live React 19 Fiber tree starting from `root.__reactContainer$*.stateNode.current`
@@ -131,9 +137,10 @@ export function writeCoverageRunMeta(
   totalScenarios: number,
   scenarios: ScenarioCoverageMeta[],
 ): void {
-  mkdirSync(COVERAGE_RAW_DIR, { recursive: true });
+  const rawDir = getCoverageRawDir();
+  mkdirSync(rawDir, { recursive: true });
   writeFileSync(
-    resolve(COVERAGE_RAW_DIR, '_meta.json'),
+    resolve(rawDir, '_meta.json'),
     JSON.stringify(
       {
         totalScenarios,
@@ -158,7 +165,8 @@ export function writeScenarioCoverageRaw(
   baseUrl: string,
   failed: boolean,
 ): void {
-  mkdirSync(COVERAGE_RAW_DIR, { recursive: true });
+  const rawDir = getCoverageRawDir();
+  mkdirSync(rawDir, { recursive: true });
   let baseOriginPath = '';
   try {
     const parsed = new URL(baseUrl);
@@ -179,7 +187,7 @@ export function writeScenarioCoverageRaw(
     }));
 
   writeFileSync(
-    resolve(COVERAGE_RAW_DIR, `${meta.id}.json`),
+    resolve(rawDir, `${meta.id}.json`),
     JSON.stringify({
       ...meta,
       failed,

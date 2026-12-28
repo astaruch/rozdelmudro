@@ -50,6 +50,7 @@ function parseArgs(argv) {
   const opts = {
     mode: 'gallery',
     baseRef: '',
+    baseSha: '',
     compareBase: '',
     headSha: '',
     baseLabel: '',
@@ -59,10 +60,15 @@ function parseArgs(argv) {
     scenarios: '',
     flows: '',
     identicalBundle: false,
+    captureBundle: '',
+    coverageSummary: '',
+    coverageDelta: '',
+    coverageHtmlPath: '',
   };
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
     else if (arg.startsWith('--base-ref=')) opts.baseRef = arg.slice('--base-ref='.length);
+    else if (arg.startsWith('--base-sha=')) opts.baseSha = arg.slice('--base-sha='.length);
     else if (arg.startsWith('--compare-base=')) opts.compareBase = arg.slice('--compare-base='.length);
     else if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
     else if (arg.startsWith('--base-label=')) opts.baseLabel = sanitizeLabel(arg.slice('--base-label='.length));
@@ -72,6 +78,16 @@ function parseArgs(argv) {
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else if (arg === '--identical-bundle=1') opts.identicalBundle = true;
+    else if (arg.startsWith('--capture-bundle=')) {
+      const raw = arg.slice('--capture-bundle='.length);
+      opts.captureBundle = raw === 'unminified' ? 'unminified' : 'minified';
+    } else if (arg.startsWith('--coverage-summary=')) {
+      opts.coverageSummary = arg.slice('--coverage-summary='.length);
+    } else if (arg.startsWith('--coverage-delta=')) {
+      opts.coverageDelta = arg.slice('--coverage-delta='.length);
+    } else if (arg.startsWith('--coverage-html-path=')) {
+      opts.coverageHtmlPath = arg.slice('--coverage-html-path='.length);
+    }
   }
   return opts;
 }
@@ -334,14 +350,58 @@ export function loadBaseScenarioIds(compareBase = '', rootDir = ROOT_DIR) {
   };
 }
 
-function loadVisualCoverage(headSha) {
-  if (!existsSync(COVERAGE_SUMMARY_PATH)) return null;
+function loadVisualCoverage(headSha, explicitSummaryPath = '', disableDefaultFallback = false) {
+  if (!explicitSummaryPath && disableDefaultFallback) return null;
+  const summaryPath = explicitSummaryPath
+    ? resolve(ROOT_DIR, explicitSummaryPath)
+    : COVERAGE_SUMMARY_PATH;
+  if (!existsSync(summaryPath)) return null;
   try {
-    const cov = JSON.parse(readFileSync(COVERAGE_SUMMARY_PATH, 'utf8'));
+    const cov = JSON.parse(readFileSync(summaryPath, 'utf8'));
     const isDirty = Boolean(headSha && headSha.endsWith('-dirty'));
     const shaMismatch = Boolean(headSha && cov.headSha && cov.headSha !== headSha);
-    const stale = !cov.complete || shaMismatch || isDirty;
+    // Explicit summary paths come from the same --with-coverage run, so dirty working trees
+    // with matching headSha are fresh (not stale).
+    const stale = !cov.complete || shaMismatch || (!explicitSummaryPath && isDirty);
     return { ...cov, isDirty, shaMismatch, stale };
+  } catch {
+    return null;
+  }
+}
+
+export function loadVisualCoverageDelta(explicitDeltaPath, { baseSha = '', headSha = '' } = {}) {
+  if (!explicitDeltaPath) return null;
+  const deltaPath = resolve(ROOT_DIR, explicitDeltaPath);
+  if (!existsSync(deltaPath)) return null;
+  try {
+    const delta = JSON.parse(readFileSync(deltaPath, 'utf8'));
+    if (!delta || typeof delta !== 'object' || Array.isArray(delta)) return null;
+    const baseMismatch = Boolean(baseSha && delta.baseSha !== baseSha);
+    const headMismatch = Boolean(headSha && delta.headSha !== headSha);
+    if (baseMismatch || headMismatch) {
+      return {
+        schemaVersion: delta.schemaVersion ?? 1,
+        status: 'unavailable',
+        reason: 'coverage delta SHA mismatch (stale)',
+        identicalBundle: false,
+        baseSha: String(delta.baseSha || ''),
+        headSha: String(delta.headSha || ''),
+        baseScenarioCount: 0,
+        headScenarioCount: 0,
+        baseSelfCheckWarnings: 0,
+        removedScenarioIds: [],
+        headline: { before: null, after: null },
+        areas: [],
+        files: [],
+        summaryCounts: {
+          changedFiles: 0,
+          addedFiles: 0,
+          removedFiles: 0,
+          hasCoverageChange: false,
+        },
+      };
+    }
+    return delta;
   } catch {
     return null;
   }
@@ -427,21 +487,29 @@ export function buildHtml(manifest) {
     --subtle: #f8fafc;
     --panel-tint: #eef2f7;
     --border: #cbd5e1;
+    --row-border: #e2e8f0;
     --input-border: #64748b;
     --text: #0f172a;
+    --text-secondary: #334155;
     --muted: #475569;
     --accent: #15803d;
     --accent-hover: #166534;
     --accent-soft: #dcfce7;
     --accent-text: #14532d;
+    --pos-bar: #16a34a;
     --danger: #be123c;
+    --danger-text: #9f1239;
     --danger-soft: #ffe4e6;
     --danger-hover: #fecdd3;
+    --neg-bar: #e11d48;
     --warn: #92400e;
+    --warn-border: #d97706;
     --warn-soft: #fef3c7;
+    --warn-bg: #fffbeb;
     --info: #0369a1;
     --info-soft: #e0f2fe;
     --info-border: #0284c7;
+    --info-text: #0c4a6e;
     --diff-stroke: #dc2626;
     --diff-badge-bg: #b91c1c;
     --diff-insert-stroke: #0369a1;
@@ -641,12 +709,29 @@ export function buildHtml(manifest) {
   .rail-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rail-badges { display: flex; align-items: center; gap: 4px; flex-shrink: 0; font-size: 11px; }
   .count-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     padding: 1px 6px;
     border-radius: 999px;
     background: var(--panel-tint);
     color: var(--muted);
     font-weight: 600;
+    border: 1px solid transparent;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
+  .count-pill.cov-rail-pill {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--muted);
+  }
+  .rail-item.active .count-pill.cov-rail-pill {
+    border-color: var(--info-border);
+    color: var(--info-text);
+  }
+  .cov-rail-pos { color: var(--accent-text); font-weight: 700; }
+  .cov-rail-neg { color: var(--danger); font-weight: 700; }
   .count-pill.flag { background: var(--danger-soft); color: var(--danger); }
   .count-pill.warn { background: var(--warn-soft); color: var(--warn); }
   .count-pill.info { background: var(--info-soft); color: var(--info); }
@@ -671,6 +756,8 @@ export function buildHtml(manifest) {
   }
   .mobile-flow-select {
     flex: 1;
+    min-width: 0;
+    max-width: 100%;
     font-size: 16px;
     padding: 8px 10px;
     border-radius: 8px;
@@ -1429,35 +1516,74 @@ export function buildHtml(manifest) {
     image-rendering: pixelated;
   }
 
-  /* Coverage View */
-  .cov-banner { border: 1px solid #d97706; border-left: 4px solid #b45309; background: #fef3c7; color: #78350f; border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 14px; }
-  .cov-banner.info { border-color: #0284c7; border-left-color: #0369a1; background: #e0f2fe; color: #0c4a6e; }
-  .cov-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .cov-kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-  .cov-kpi-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-  .cov-kpi-val { font-size: 22px; font-weight: 800; margin: 4px 0 2px; color: var(--text); }
-  .cov-kpi-sub { font-size: 11px; color: var(--muted); }
-  .cov-section-title { font-size: 14px; font-weight: 700; margin: 18px 0 8px; }
-  .cov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; margin-bottom: 16px; }
-  .cov-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  .cov-table th { text-align: left; padding: 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: #f8fafc; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .cov-table td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
-  .cov-table tr:last-child td { border-bottom: none; }
-  .cov-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; word-break: break-word; }
-  .cov-file-cell { white-space: nowrap; }
-  .cov-file-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
-  .cov-file-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
-  .cov-num-sub { font-size: 10px; color: var(--muted); }
-  .cov-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
-  .cov-pill.primary { background: #dcfce7; color: #14532d; border-color: #15803d; }
-  .cov-pill.visible-only { background: #e0f2fe; color: #0c4a6e; border-color: #0284c7; }
-  .cov-pill.transit-only { background: #fef3c7; color: #78350f; border-color: #d97706; border-style: dashed; }
-  .cov-pill.uncovered { background: #ffe4e6; color: #9f1239; border-color: #be123c; }
-  .cov-pill.test-compat-shim { background: #e2e8f0; color: #334155; border-color: #64748b; }
-  .cov-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-  .cov-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid #64748b; background: #fff; color: var(--text); cursor: pointer; }
-  .cov-chip:hover { background: #e0f2fe; border-color: #0284c7; }
-  .cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  /* Coverage View (Critique-inspired calm minimalism — silence = unchanged) */
+  .cov-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 14px; }
+  .cov-header-main { min-width: 0; flex: 1 1 260px; }
+  .cov-header h2 { margin: 0; font-size: 18px; font-weight: 800; color: var(--text); }
+  .cov-context-line { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .cov-alert { border: 1px solid var(--warn-border); border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; overflow-wrap: anywhere; }
+  .cov-alert.info { border-color: var(--info-border); border-left-color: var(--info); background: var(--info-soft); color: var(--info-text); }
+  .cov-summary-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  @media (max-width: 820px) { .cov-summary-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .cov-stat { padding: 11px 14px; border-right: 1px solid var(--row-border); border-bottom: 1px solid var(--row-border); margin-right: -1px; margin-bottom: -1px; min-width: 0; }
+  .cov-stat-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); margin-bottom: 3px; }
+  .cov-stat-main { position: relative; display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
+  .cov-stat-main .cov-d-pos, .cov-stat-main .cov-d-neg, .cov-stat-main .cov-d-neutral { font-size: 13px; }
+  .cov-stat-val { font-size: 20px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+  .cov-stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .cov-d-pos { color: var(--accent-text); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cov-d-neg { color: var(--danger); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cov-d-neutral { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cov-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .cov-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+  .cov-sec-title { margin: 0; font-size: 14px; font-weight: 700; color: var(--text); }
+  .cov-sec-legend { font-size: 11.5px; color: var(--muted); }
+  .cov-raw-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; flex-shrink: 0; }
+  .cov-raw-toggle input { width: 15px; height: 15px; accent-color: var(--info); cursor: pointer; }
+  .cov-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; border-bottom: 1px solid var(--border); }
+  .cov-tab { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 7px 11px; font-size: 12.5px; font-weight: 600; color: var(--muted); cursor: pointer; white-space: nowrap; margin-bottom: -1px; border-radius: 4px 4px 0 0; }
+  .cov-tab:hover { color: var(--text); background: var(--panel-tint); }
+  .cov-tab.active { color: var(--info); border-bottom-color: var(--info); font-weight: 700; }
+  .cov-tab-count { font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .cov-table-wrap { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+  .cov-table-wrap:focus-visible { outline: 2px solid var(--info-border); outline-offset: 2px; }
+  .cov-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .cov-table thead th { text-align: left; padding: 8px 11px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); background: var(--subtle); border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .cov-table td, .cov-table tbody th { padding: 7px 11px; border-bottom: 1px solid var(--row-border); vertical-align: middle; }
+  .cov-table tbody th { text-align: left; font-weight: normal; }
+  .cov-table tbody th.cov-file-name { font-weight: 600; }
+  .cov-table .sr-only, .cov-stat-main .sr-only { user-select: none; }
+  .cov-table tbody tr:hover td, .cov-table tbody tr:hover th { background: var(--subtle); }
+  .cov-table tbody tr:last-child td, .cov-table tbody tr:last-child th { border-bottom: none; }
+  .cov-table tr.cov-total-row td, .cov-table tr.cov-total-row th { background: var(--subtle); border-top: 1px solid var(--border); font-weight: 700; }
+  .cov-total-label { font-weight: 700; color: var(--text); white-space: nowrap; }
+  .cov-table tr.cov-row-added td:first-child, .cov-table tr.cov-row-added th:first-child { box-shadow: inset 3px 0 0 var(--pos-bar); }
+  .cov-table tr.cov-row-removed td:first-child, .cov-table tr.cov-row-removed th:first-child { box-shadow: inset 3px 0 0 var(--neg-bar); }
+  .cov-table tr.cov-row-removed .cov-file-name { text-decoration: line-through; color: var(--muted); }
+  .cov-table td.cov-empty-cell { color: var(--muted); padding: 14px 12px; text-align: left; }
+  .cov-empty-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .cov-file-cell { min-width: 180px; }
+  .cov-file-row { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .cov-file-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; }
+  .cov-file-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--muted); margin-top: 1px; white-space: nowrap; }
+  .cov-file-add { font-size: 11px; font-weight: 700; color: var(--accent-text); }
+  .cov-file-rem { font-size: 11px; font-weight: 700; color: var(--danger); }
+  .cov-file-note { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .cov-kind-text { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .cov-st-inline { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+  .cov-st-primary { color: var(--accent-text); font-weight: 600; }
+  .cov-st-visible-only { color: var(--info); font-weight: 600; }
+  .cov-st-transit-only { color: var(--warn); font-weight: 600; }
+  .cov-st-uncovered { color: var(--danger); font-weight: 600; }
+  .cov-st-js-only, .cov-st-test-compat-shim { color: var(--muted); }
+  .cov-st-from { font-size: 11.5px; color: var(--muted); text-decoration: line-through; }
+  .cov-st-arrow { color: var(--muted); margin: 0 4px; }
+  .cov-chips { display: flex; flex-wrap: nowrap; gap: 4px; }
+  .cov-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--input-border); background: var(--surface); color: var(--info); cursor: pointer; font-weight: 600; flex-shrink: 0; }
+  .cov-chip:hover { background: var(--info-soft); border-color: var(--info-border); color: var(--info-text); }
+  .cov-num, .cov-table td.cov-num, .cov-table thead th.cov-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  .cov-val-line { position: relative; display: inline-flex; align-items: baseline; justify-content: flex-end; gap: 6px; }
+  .cov-num-sub { display: block; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 1px; }
 
   @media (pointer: coarse), (max-width: 960px) {
     .btn,
@@ -1472,15 +1598,19 @@ export function buildHtml(manifest) {
     .tag-btn,
     .id-chip,
     .cov-chip,
+    .cov-tab,
+    .cov-raw-toggle,
     .menu-toggle-label,
     .search-input {
       min-height: 44px;
     }
+    .cov-raw-toggle { padding: 6px 0; }
+    .cov-chip { min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
     #btn-more { min-width: 44px; justify-content: center; }
   }
 
   @media (max-width: 960px) {
-    .shell { grid-template-columns: 1fr; }
+    .shell { grid-template-columns: minmax(0, 1fr); }
     .rail { display: none; }
     .mobile-flow-bar { display: flex; }
     .brand-meta { display: none; }
@@ -1504,11 +1634,19 @@ export function buildHtml(manifest) {
     .btn.flag-active,
     .btn.i18n-active,
     .rail-item.active,
+    .cov-tab.active,
     .region-chip.active,
     .tag-btn.selected {
       outline: 2px solid Highlight;
       outline-offset: -2px;
       border-color: Highlight;
+    }
+    .segmented button.active:focus-visible,
+    .btn.active:focus-visible,
+    .rail-item.active:focus-visible,
+    .cov-tab.active:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 2px;
     }
     .progress-fill { background-color: Highlight; }
     .diff-overlay-svg { forced-color-adjust: none; }
@@ -2105,16 +2243,68 @@ export function buildHtml(manifest) {
     showToast('Cleared all verdicts & notes');
   });
 
+  let covSearchAnnounceTimer = null;
+  let lastCovVisibleCount = null;
+  const clearCovSearchAnnounceTimer = () => {
+    if (covSearchAnnounceTimer) {
+      window.clearTimeout(covSearchAnnounceTimer);
+      covSearchAnnounceTimer = null;
+    }
+  };
+  const announceSrLive = (msg) => {
+    const sr = document.getElementById('sr-live');
+    if (!sr) return;
+    sr.textContent = '';
+    sr.textContent = msg;
+  };
+  const setActiveScope = (nextScope) => {
+    const activeEl = document.activeElement;
+    const railSmartEl = document.getElementById('rail-smart');
+    const railFlowsEl = document.getElementById('rail-flows');
+    const wasInRail = Boolean(
+      activeEl &&
+      ((railSmartEl && railSmartEl.contains(activeEl)) || (railFlowsEl && railFlowsEl.contains(activeEl))),
+    );
+    const crossingCoverage =
+      (activeScope === 'smart:coverage') !== (nextScope === 'smart:coverage');
+    activeScope = nextScope;
+    localFilter = 'all';
+    focusedId = null;
+    clearCovSearchAnnounceTimer();
+    if (crossingCoverage && searchQuery) {
+      searchQuery = '';
+      const sEl = document.getElementById('search-input');
+      if (sEl) sEl.value = '';
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    renderAll();
+    if (wasInRail) {
+      const currentRailBtn = document.querySelector('#rail-smart [aria-current="page"], #rail-flows [aria-current="page"]');
+      if (currentRailBtn && typeof currentRailBtn.focus === 'function') currentRailBtn.focus();
+    }
+  };
+
   document.getElementById('search-input').addEventListener('input', (e) => {
     searchQuery = e.target.value;
     renderWorkspace();
+    clearCovSearchAnnounceTimer();
+    if (activeScope === 'smart:coverage' && typeof lastCovVisibleCount === 'number') {
+      covSearchAnnounceTimer = window.setTimeout(() => {
+        covSearchAnnounceTimer = null;
+        if (activeScope !== 'smart:coverage' || typeof lastCovVisibleCount !== 'number') return;
+        const count = lastCovVisibleCount;
+        const trimmed = searchQuery.trim();
+        const msg = trimmed
+          ? count === 0
+            ? 'No matching coverage files'
+            : count + ' matching coverage ' + (count === 1 ? 'file' : 'files')
+          : 'Showing ' + count + ' coverage ' + (count === 1 ? 'file' : 'files');
+        announceSrLive(msg);
+      }, 250);
+    }
   });
   document.getElementById('mobile-flow-select').addEventListener('change', (e) => {
-    activeScope = e.target.value;
-    localFilter = 'all';
-    focusedId = null;
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    renderAll();
+    setActiveScope(e.target.value);
   });
 
   // Build per-image viewBox SVG overlay (hollow Red #dc2626 modified / dashed Ocean Blue #0369a1 inserted/removed)
@@ -2810,11 +3000,7 @@ export function buildHtml(manifest) {
           className: 'rail-item' + (activeScope === key ? ' active' : ''),
           'aria-current': activeScope === key ? 'page' : false,
           onclick: () => {
-            activeScope = key;
-            localFilter = 'all';
-            focusedId = null;
-            window.scrollTo({ top: 0, behavior: 'instant' });
-            renderAll();
+            setActiveScope(key);
           },
         }, [
           el('span', { className: 'rail-title', text: label }),
@@ -2827,10 +3013,84 @@ export function buildHtml(manifest) {
     addSmart('smart:flagged', '⚑ Flagged', flaggedCount, 'flag');
     addSmart('smart:new', '✦ New', newCount, 'info');
     addSmart('smart:issues', '≠ Changed / Warnings', issuesCount, 'warn');
-    const covBadge = MANIFEST.coverage && MANIFEST.coverage.headline
-      ? MANIFEST.coverage.headline.featureVisible + '/' + MANIFEST.coverage.headline.featureTotal
+    const searchInputEl = document.getElementById('search-input');
+    if (searchInputEl) {
+      if (activeScope === 'smart:coverage') {
+        searchInputEl.placeholder = 'Search files...';
+        searchInputEl.setAttribute('aria-label', 'Search coverage files');
+      } else {
+        searchInputEl.placeholder = 'Search screen...';
+        searchInputEl.setAttribute('aria-label', 'Search screens');
+      }
+    }
+
+    const deltaHasUsableAfter =
+      MANIFEST.coverageDelta && MANIFEST.coverageDelta.status !== 'unavailable';
+    const covHeadline =
+      (deltaHasUsableAfter && MANIFEST.coverageDelta.headline && MANIFEST.coverageDelta.headline.after) ||
+      (MANIFEST.coverage && MANIFEST.coverage.headline) ||
+      null;
+    const covBeforeHeadline =
+      MANIFEST.coverageDelta && MANIFEST.coverageDelta.status === 'ok' && MANIFEST.coverageDelta.headline
+        ? MANIFEST.coverageDelta.headline.before
+        : null;
+    const covBaseLabel = covHeadline
+      ? covHeadline.featureVisible + '/' + covHeadline.featureTotal
       : '—';
-    addSmart('smart:coverage', '◎ Coverage', covBadge, '');
+    const covFeatDiff =
+      covHeadline && covBeforeHeadline
+        ? covHeadline.featureVisible - covBeforeHeadline.featureVisible
+        : 0;
+    const covTotalDiff =
+      covHeadline && covBeforeHeadline
+        ? covHeadline.featureTotal - covBeforeHeadline.featureTotal
+        : 0;
+    const covRailChildren = [el('span', { text: covBaseLabel })];
+    let covMobileText = covBaseLabel;
+    if (covFeatDiff > 0) {
+      covRailChildren.push(
+        el('span', { className: 'cov-rail-pos' }, [
+          el('span', { 'aria-hidden': 'true', text: '▲+' + covFeatDiff }),
+          el('span', { className: 'sr-only', text: ' up ' + covFeatDiff }),
+        ]),
+      );
+      covMobileText = covBaseLabel + ' ▲ +' + covFeatDiff;
+    } else if (covFeatDiff < 0) {
+      covRailChildren.push(
+        el('span', { className: 'cov-rail-neg' }, [
+          el('span', { 'aria-hidden': 'true', text: '▼\u2212' + Math.abs(covFeatDiff) }),
+          el('span', { className: 'sr-only', text: ' down ' + Math.abs(covFeatDiff) }),
+        ]),
+      );
+      covMobileText = covBaseLabel + ' ▼ \u2212' + Math.abs(covFeatDiff);
+    } else if (covTotalDiff !== 0) {
+      const totStr = (covTotalDiff > 0 ? '+' : '\u2212') + Math.abs(covTotalDiff) + ' tot';
+      covRailChildren.push(
+        el('span', { className: 'cov-d-neutral' }, [
+          el('span', { 'aria-hidden': 'true', text: totStr }),
+          el('span', {
+            className: 'sr-only',
+            text: (covTotalDiff > 0 ? ' total up ' : ' total down ') + Math.abs(covTotalDiff),
+          }),
+        ]),
+      );
+      covMobileText = covBaseLabel + ' (' + totStr + ')';
+    }
+    railSmart.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'rail-item' + (activeScope === 'smart:coverage' ? ' active' : ''),
+        'aria-current': activeScope === 'smart:coverage' ? 'page' : false,
+        onclick: () => {
+          setActiveScope('smart:coverage');
+        },
+      }, [
+        el('span', { className: 'rail-title', text: '◎ Coverage' }),
+        el('span', { className: 'rail-badges' }, [
+          el('span', { className: 'count-pill cov-rail-pill', style: 'position:relative;' }, covRailChildren),
+        ]),
+      ]),
+    );
 
     const railFlows = document.getElementById('rail-flows');
     railFlows.replaceChildren();
@@ -2839,7 +3099,7 @@ export function buildHtml(manifest) {
     mobileSel.appendChild(el('option', { value: 'smart:flagged', text: '⚑ Flagged (' + flaggedCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:new', text: '✦ New (' + newCount + ')' }));
     mobileSel.appendChild(el('option', { value: 'smart:issues', text: '≠ Changed / Warnings (' + issuesCount + ')' }));
-    mobileSel.appendChild(el('option', { value: 'smart:coverage', text: '◎ Coverage (' + covBadge + ')' }));
+    mobileSel.appendChild(el('option', { value: 'smart:coverage', text: '◎ Coverage (' + covMobileText + ')' }));
 
     for (const fId of orderedFlowIds) {
       const fMeta = flowMap.get(fId);
@@ -2856,11 +3116,7 @@ export function buildHtml(manifest) {
           className: 'rail-item' + (activeScope === key ? ' active' : ''),
           'aria-current': activeScope === key ? 'page' : false,
           onclick: () => {
-            activeScope = key;
-            localFilter = 'all';
-            focusedId = null;
-            window.scrollTo({ top: 0, behavior: 'instant' });
-            renderAll();
+            setActiveScope(key);
           },
         }, [
           el('span', { className: 'rail-title', text: fId + '. ' + title }),
@@ -4343,40 +4599,165 @@ export function buildHtml(manifest) {
     return el('div', { className: 'focus-shell' + (isThreeCol ? ' three-col' : '') }, [spotlight, inspector]);
   };
 
-  let covFilter = 'all';
+  let covFilter = null;
+  let covShowRawCounts = false;
 
-  const formatCovCell = (m) => {
-    if (!m || !m.total) {
-      return el('td', { className: 'cov-num' }, [el('div', { text: '—' }), el('div', { className: 'cov-num-sub', text: '0/0' })]);
+  const fmtCovNum = (n) => Number(n || 0).toLocaleString('en-US');
+
+  // Critique-calm pp delta computed strictly from raw counts; returns null when unchanged or zero-denominator.
+  const calcCovMetricDelta = (before, after, suffix = '') => {
+    if (!before || !after || !(Number(before.total) > 0) || !(Number(after.total) > 0)) return null;
+    const beforePct = (before.covered / before.total) * 100;
+    const afterPct = (after.covered / after.total) * 100;
+    const rawDiffPp = afterPct - beforePct;
+    const countsChanged = before.covered !== after.covered || before.total !== after.total;
+    if (!countsChanged) return null;
+    if (Math.abs(rawDiffPp) < 0.05) {
+      if (rawDiffPp > 0) {
+        return { cls: 'cov-d-pos', symbol: '▲', text: '<0.1' + suffix, sr: 'up less than 0.1 percentage points' };
+      }
+      if (rawDiffPp < 0) {
+        return { cls: 'cov-d-neg', symbol: '▼', text: '<0.1' + suffix, sr: 'down less than 0.1 percentage points' };
+      }
+      return null;
     }
-    return el('td', { className: 'cov-num' }, [
-      el('div', { style: 'font-weight:600;', text: m.pct.toFixed(1) + '%' }),
-      el('div', { className: 'cov-num-sub', text: m.covered + '/' + m.total }),
-    ]);
+    const sign = rawDiffPp > 0 ? '+' : '\u2212';
+    const arrow = rawDiffPp > 0 ? '▲' : '▼';
+    const mag = Math.abs(rawDiffPp).toFixed(1);
+    return {
+      cls: rawDiffPp > 0 ? 'cov-d-pos' : 'cov-d-neg',
+      symbol: arrow,
+      text: sign + mag + suffix,
+      sr: (rawDiffPp > 0 ? 'up ' : 'down ') + mag + ' percentage points',
+    };
   };
 
-  const formatCovMetric = (m) => {
-    if (!m || !m.total) return '— (0/0)';
-    return m.pct.toFixed(1) + '% (' + m.covered + '/' + m.total + ')';
+  // Inverted Uncovered polarity: NO arrows — ✓ −N (fewer uncovered) / ! +N (more uncovered) / null when 0.
+  const calcCovUncoveredDelta = (beforeVal, afterVal) => {
+    if (beforeVal === null || beforeVal === undefined) return null;
+    const d = afterVal - beforeVal;
+    if (d === 0) return null;
+    return d < 0
+      ? { cls: 'cov-d-pos', symbol: '✓', text: '\u2212' + Math.abs(d), sr: 'uncovered down ' + Math.abs(d) }
+      : { cls: 'cov-d-neg', symbol: '!', text: '+' + d, sr: 'uncovered up ' + d };
+  };
+
+  // Neutral file count delta: plain +N / −N (no green/red), null when 0.
+  const calcCovNeutralDelta = (beforeVal, afterVal) => {
+    if (beforeVal === null || beforeVal === undefined) return null;
+    const d = afterVal - beforeVal;
+    if (d === 0) return null;
+    return {
+      cls: 'cov-d-neutral',
+      symbol: '',
+      text: d > 0 ? '+' + d : '\u2212' + Math.abs(d),
+      sr: (d > 0 ? 'plus ' : 'minus ') + Math.abs(d),
+    };
+  };
+
+  // Higher-is-better KPI count delta: ▲ +N / ▼ −N, or neutral +N total / −N total when denominator changed.
+  const calcCovHeadlineDelta = (beforeVal, afterVal, beforeTot, afterTot) => {
+    if (beforeVal === null || beforeVal === undefined) return null;
+    const d = afterVal - beforeVal;
+    if (d > 0) return { cls: 'cov-d-pos', symbol: '▲', text: '+' + d, sr: 'up ' + d };
+    if (d < 0) return { cls: 'cov-d-neg', symbol: '▼', text: '\u2212' + Math.abs(d), sr: 'down ' + Math.abs(d) };
+    if (beforeTot !== null && beforeTot !== undefined && beforeTot !== afterTot) {
+      const td = afterTot - beforeTot;
+      return {
+        cls: 'cov-d-neutral',
+        symbol: '',
+        text: (td > 0 ? '+' : '\u2212') + Math.abs(td) + ' total',
+        sr: (td > 0 ? 'total up ' : 'total down ') + Math.abs(td),
+      };
+    }
+    return null;
+  };
+
+  const renderDeltaSpan = (delta) => {
+    if (!delta) return null;
+    const children = [];
+    if (delta.symbol) {
+      children.push(el('span', { 'aria-hidden': 'true', text: delta.symbol + ' ' }));
+    }
+    children.push(el('span', { 'aria-hidden': delta.sr ? 'true' : false, text: delta.text }));
+    if (delta.sr) {
+      children.push(el('span', { className: 'sr-only', text: ' ' + delta.sr }));
+    }
+    return el('span', { className: delta.cls }, children);
   };
 
   const covStatusMeta = (status) => {
-    if (status === 'primary') return { symbol: '✓', label: 'Primary' };
-    if (status === 'visible-only') return { symbol: '◐', label: 'Visible only' };
-    if (status === 'transit-only') return { symbol: '↦', label: 'Transit only' };
-    if (status === 'test-compat-shim') return { symbol: '○', label: 'Test shim' };
-    return { symbol: '✕', label: 'Uncovered' };
+    if (status === 'primary') return { symbol: '✓', label: 'Primary', cls: 'cov-st-primary' };
+    if (status === 'visible-only') return { symbol: '◐', label: 'Visible', cls: 'cov-st-visible-only' };
+    if (status === 'transit-only') return { symbol: '◔', label: 'Transit', cls: 'cov-st-transit-only' };
+    if (status === 'test-compat-shim') return { symbol: '○', label: 'Test shim', cls: 'cov-st-test-compat-shim' };
+    if (status === 'js-only') return { symbol: '—', label: 'JS only', cls: 'cov-st-js-only' };
+    return { symbol: '○', label: 'Uncovered', cls: 'cov-st-uncovered' };
   };
 
-  const buildFileCell = (fullPath) => {
+  const COV_KIND_LABELS = {
+    feature: 'Feature',
+    ui: 'UI',
+    sync: 'Sync',
+    app: 'App',
+    helper: 'Helper',
+    shim: 'Shim',
+  };
+
+  const buildCovMetricCell = (before, after, comparisonValid) => {
+    if (!after) {
+      const tip = before ? 'Removed (was ' + fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) + ')' : 'Removed';
+      return el('td', { className: 'cov-num', title: tip }, [
+        el('div', { className: 'cov-val-line' }, [
+          el('span', { className: 'cov-d-neutral', text: '—' }),
+        ]),
+        covShowRawCounts && before
+          ? el('span', { className: 'cov-num-sub', text: 'was ' + fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) })
+          : null,
+      ]);
+    }
+    const pct = after.total > 0 ? ((after.covered / after.total) * 100).toFixed(1) + '%' : '—';
+    const delta = comparisonValid ? calcCovMetricDelta(before, after, '') : null;
+    const countsChanged =
+      comparisonValid &&
+      before &&
+      (before.covered !== after.covered || before.total !== after.total);
+    let tooltip = fmtCovNum(after.covered) + ' / ' + fmtCovNum(after.total) + ' (' + pct + ')';
+    if (countsChanged) {
+      const bPct = before.total > 0 ? ((before.covered / before.total) * 100).toFixed(1) + '%' : '—';
+      tooltip =
+        'Before: ' +
+        fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) + ' (' + bPct + ')' +
+        ' → After: ' +
+        fmtCovNum(after.covered) + '/' + fmtCovNum(after.total) + ' (' + pct + ')';
+    }
+    const rawLine = covShowRawCounts
+      ? countsChanged
+        ? fmtCovNum(before.covered) + '/' + fmtCovNum(before.total) + ' → ' + fmtCovNum(after.covered) + '/' + fmtCovNum(after.total)
+        : fmtCovNum(after.covered) + '/' + fmtCovNum(after.total)
+      : null;
+
+    return el('td', { className: 'cov-num', title: tooltip }, [
+      el('div', { className: 'cov-val-line' }, [
+        el('span', { text: pct }),
+        renderDeltaSpan(delta),
+      ]),
+      rawLine ? el('span', { className: 'cov-num-sub', text: rawLine }) : null,
+    ]);
+  };
+
+  const buildFileCell = (fullPath, isNewFile, isRemovedFile, extraNoteNode = null) => {
     const slash = fullPath.lastIndexOf('/');
     const fileName = slash >= 0 ? fullPath.slice(slash + 1) : fullPath;
     const rawDir = slash >= 0 ? fullPath.slice(0, slash) : '';
-    let dirLabel = rawDir ? rawDir + '/' : '';
-    if (rawDir === 'src/components') dirLabel = 'components/';
-    else if (rawDir.startsWith('src/components/')) dirLabel = rawDir.slice('src/components/'.length) + '/';
-    return el('td', { className: 'cov-file-cell', title: fullPath }, [
-      el('div', { className: 'cov-file-name', text: fileName }),
+    const dirLabel = rawDir ? rawDir + '/' : '';
+    return el('th', { scope: 'row', className: 'cov-file-cell', title: fullPath }, [
+      el('div', { className: 'cov-file-row' }, [
+        el('span', { className: 'cov-file-name', text: fileName }),
+        isNewFile ? el('span', { className: 'cov-file-add', text: '+ Added' }) : null,
+        isRemovedFile ? el('span', { className: 'cov-file-rem', text: '\u2212 Removed' }) : null,
+        extraNoteNode,
+      ]),
       dirLabel ? el('div', { className: 'cov-file-dir', text: dirLabel }) : null,
     ]);
   };
@@ -4384,206 +4765,662 @@ export function buildHtml(manifest) {
   const jumpToScenarioFocus = (scenarioRef) => {
     activeScope = 'flow:' + scenarioRef.flow;
     localFilter = 'all';
+    clearCovSearchAnnounceTimer();
+    searchQuery = '';
+    const searchEl = document.getElementById('search-input');
+    if (searchEl) searchEl.value = '';
     viewMode = 'focus';
     focusedId = scenarioRef.id;
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderAll();
+    announceSrLive('Opened screen ' + scenarioRef.id + ': ' + scenarioRef.title);
+    const focusHeading =
+      document.querySelector('#workspace .inspector h3') ||
+      document.querySelector('#workspace h2');
+    if (focusHeading) {
+      if (!focusHeading.hasAttribute('tabindex')) focusHeading.setAttribute('tabindex', '-1');
+      if (typeof focusHeading.focus === 'function') focusHeading.focus();
+    }
   };
 
-  const renderCoverageWorkspace = (ws) => {
+  const renderCoverageWorkspace = (ws, activeFocusKey = null) => {
+    ws.classList.remove('wide-sbs');
     const cov = MANIFEST.coverage;
-    ws.appendChild(el('div', { className: 'flow-header' }, [
-      el('div', {}, [
+    const delta = MANIFEST.coverageDelta || null;
+    const deltaUsable = Boolean(delta && delta.status !== 'unavailable');
+    const comparisonValid = Boolean(delta && delta.status === 'ok');
+    const invalidReason =
+      delta && delta.status !== 'ok'
+        ? delta.reason || 'comparison unavailable'
+        : null;
+    const headlineAfter =
+      (deltaUsable && delta.headline && delta.headline.after) || (cov && cov.headline) || null;
+
+    // Quiet header with inline comparison context + page-wide Show raw counts toggle
+    let contextLine = 'Visible at Capture (React Fiber DOM) is tracked separately from JS Executed (Playwright V8, incl. setup).';
+    if (comparisonValid) {
+      const baseLbl = MANIFEST.baseDisplayLabel || delta.baseSha || 'Before';
+      const headLbl = MANIFEST.headDisplayLabel || delta.headSha || 'After';
+      const changeNote =
+        delta.summaryCounts && !delta.summaryCounts.hasCoverageChange
+          ? ' · No coverage change'
+          : '';
+      if (delta.identicalBundle) {
+        contextLine =
+          'Identical app bundle · Comparing ' +
+          baseLbl +
+          ' (' +
+          delta.baseScenarioCount +
+          ' shared scenarios) → ' +
+          headLbl +
+          ' (' +
+          delta.headScenarioCount +
+          ' scenarios)' +
+          changeNote;
+      } else {
+        contextLine =
+          'Comparing ' +
+          baseLbl +
+          ' (' +
+          delta.baseScenarioCount +
+          ' scenarios) → ' +
+          headLbl +
+          ' (' +
+          delta.headScenarioCount +
+          ' scenarios)' +
+          changeNote;
+      }
+    } else if (invalidReason) {
+      contextLine = headlineAfter
+        ? 'Showing captured After metrics only (no Before delta)'
+        : 'Coverage metrics unavailable for this run';
+    }
+
+    const rawCb = el('input', {
+      type: 'checkbox',
+      'data-focus-key': 'cov-raw-toggle',
+      ...(covShowRawCounts ? { checked: 'checked' } : {}),
+      onchange: (e) => {
+        covShowRawCounts = Boolean(e.target.checked);
+        renderWorkspace();
+      },
+    });
+
+    ws.appendChild(el('div', { className: 'cov-header' }, [
+      el('div', { className: 'cov-header-main' }, [
         el('h2', { text: 'Visual & JS Coverage' }),
-        el('p', {
-          className: 'flow-summary',
-          text: 'Visible at Capture (React Fiber DOM) is tracked strictly separately from JS Executed (Playwright V8, incl. driver setup).',
-        }),
+        el('div', { className: 'cov-context-line', text: contextLine }),
       ]),
+      headlineAfter
+        ? el('label', { className: 'cov-raw-toggle' }, [rawCb, 'Show raw counts'])
+        : null,
     ]));
 
-    if (!cov) {
+    if (!cov && !delta) {
+      lastCovVisibleCount = null;
       ws.appendChild(el('div', {
-        className: 'cov-banner info',
-        text: 'No visual coverage report found yet. Run "npm run visual:coverage" and then "npm run visual:gallery" to populate this panel.',
+        className: 'cov-alert info',
+        role: 'note',
+        text: 'No visual coverage report found yet. Run "npm run visual:diff -- --with-coverage" or "npm run visual:coverage" to populate this panel.',
       }));
       return;
     }
 
-    if (cov.stale || !cov.complete || MANIFEST.filtered) {
+    const buildCovStaleReasons = () => {
+      if (!cov || (!cov.stale && cov.complete && !MANIFEST.filtered)) return [];
       const reasons = [];
       if (MANIFEST.filtered) reasons.push('this gallery is a filtered run (--scenarios/--flows)');
       if (!cov.complete) reasons.push('coverage run was partial (' + cov.capturedCount + '/' + cov.totalScenarios + ' scenarios, failed=' + (cov.failedCount || 0) + ')');
       if (cov.shaMismatch) reasons.push('coverage SHA (' + cov.headSha + ') differs from gallery SHA (' + MANIFEST.headSha + ')');
       if (cov.isDirty) reasons.push('working tree had uncommitted changes (' + MANIFEST.headSha + ')');
+      return reasons;
+    };
+
+    if (delta && delta.status !== 'ok') {
+      const staleFallbackReasons = !deltaUsable ? buildCovStaleReasons() : [];
+      const staleNote =
+        staleFallbackReasons.length > 0
+          ? ' Fallback After summary may also be stale: ' + staleFallbackReasons.join('; ') + '.'
+          : '';
       ws.appendChild(el('div', {
-        className: 'cov-banner',
-        text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
+        className: 'cov-alert',
+        role: 'note',
+        text: '! Comparison unavailable: ' + invalidReason + '. Run full "npm run visual:diff -- --with-coverage" to compute Before vs After deltas.' + staleNote,
       }));
+    } else if (!delta) {
+      const reasons = buildCovStaleReasons();
+      if (reasons.length > 0) {
+        ws.appendChild(el('div', {
+          className: 'cov-alert',
+          role: 'note',
+          text: '! Coverage may be stale or incomplete: ' + reasons.join('; ') + '. Run full "npm run visual:coverage".',
+        }));
+      }
     }
 
-    const totalArea = (cov.areas || []).find((a) => a.area === 'Total (visual scope)');
-    const kpis = el('div', { className: 'cov-kpis' }, [
-      el('div', { className: 'cov-kpi' }, [
-        el('div', { className: 'cov-kpi-label', text: 'Visible at Capture (Features)' }),
-        el('div', { className: 'cov-kpi-val', text: cov.headline.featureVisible + ' / ' + cov.headline.featureTotal }),
-        el('div', { className: 'cov-kpi-sub', text: 'Live non-UI components (excl. test shim)' }),
-      ]),
-      el('div', { className: 'cov-kpi' }, [
-        el('div', { className: 'cov-kpi-label', text: 'Primary Targeted' }),
-        el('div', { className: 'cov-kpi-val', text: cov.headline.featurePrimary + ' / ' + cov.headline.featureTotal }),
-        el('div', { className: 'cov-kpi-sub', text: 'Explicit scenario componentFile targets' }),
-      ]),
-      el('div', { className: 'cov-kpi' }, [
-        el('div', { className: 'cov-kpi-label', text: 'UI Primitives Visible' }),
-        el('div', { className: 'cov-kpi-val', text: cov.headline.uiVisible + ' / ' + cov.headline.uiTotal }),
-        el('div', { className: 'cov-kpi-sub', text: 'src/components/ui/*.tsx' }),
-      ]),
-      el('div', { className: 'cov-kpi' }, [
-        el('div', { className: 'cov-kpi-label', text: 'JS Executed Branches (incl. setup)' }),
-        el('div', { className: 'cov-kpi-val', text: totalArea && totalArea.branches ? totalArea.branches.pct.toFixed(1) + '%' : '—' }),
-        el('div', { className: 'cov-kpi-sub', text: totalArea && totalArea.branches ? totalArea.branches.covered + ' / ' + totalArea.branches.total + ' (separate from capture)' : '' }),
-      ]),
-    ]);
-    ws.appendChild(kpis);
-
-    // Filter pills
-    const filterDefs = [
-      ['all', 'All'],
-      ['uncovered', 'Uncovered'],
-      ['transit-only', 'Transit-Only'],
-      ['visible-only', 'Visible Only'],
-      ['primary', 'Primary'],
-      ['ui', 'UI Primitives'],
-      ['sync', 'Sync & App'],
-    ];
-    const filterGroup = el('div', { className: 'segmented', role: 'group', 'aria-label': 'Filter coverage items' });
-    for (const [key, label] of filterDefs) {
-      filterGroup.appendChild(el('button', {
-        type: 'button',
-        className: covFilter === key ? 'active' : '',
-        'aria-pressed': String(covFilter === key),
-        text: label,
-        onclick: () => { covFilter = key; renderWorkspace(); },
-      }));
+    if (comparisonValid) {
+      const diagNotes = [];
+      const removedScens = Array.isArray(delta.removedScenarioIds) ? delta.removedScenarioIds : [];
+      if (removedScens.length > 0) {
+        const preview = removedScens.slice(0, 8).join(', ');
+        const extra = removedScens.length > 8 ? ', +' + (removedScens.length - 8) + ' more' : '';
+        diagNotes.push(
+          removedScens.length +
+            ' Before ' +
+            (removedScens.length === 1 ? 'scenario' : 'scenarios') +
+            ' excluded (removed/renamed in After: ' +
+            preview +
+            extra +
+            ')',
+        );
+      }
+      const baseWarnCount = Number(delta.baseSelfCheckWarnings || 0);
+      if (baseWarnCount > 0) {
+        diagNotes.push(
+          'Before coverage pass reported ' +
+            baseWarnCount +
+            ' self-check ' +
+            (baseWarnCount === 1 ? 'warning' : 'warnings'),
+        );
+      }
+      if (diagNotes.length > 0) {
+        ws.appendChild(el('div', {
+          className: 'cov-alert info',
+          role: 'note',
+          text: 'Note: ' + diagNotes.join(' · ') + '.',
+        }));
+      }
     }
-    ws.appendChild(el('div', { style: 'margin-bottom:14px;' }, [filterGroup]));
 
-    const q = searchQuery.trim().toLowerCase();
+    if (!headlineAfter) {
+      lastCovVisibleCount = null;
+      return;
+    }
+    const headlineBefore = comparisonValid && delta.headline ? delta.headline.before : null;
 
-    if (covFilter !== 'sync') {
-      const rows = (cov.components || []).filter((c) => {
-        if (q && !c.file.toLowerCase().includes(q)) return false;
-        if (covFilter === 'ui') return c.kind === 'ui';
-        if (covFilter === 'uncovered') return c.status === 'uncovered';
-        if (covFilter === 'transit-only') return c.status === 'transit-only';
-        if (covFilter === 'visible-only') return c.status === 'visible-only';
-        if (covFilter === 'primary') return c.status === 'primary';
-        return true;
-      });
+    const areaRows =
+      deltaUsable && Array.isArray(delta.areas) && delta.areas.length > 0
+        ? delta.areas
+        : ((cov && cov.areas) || []).map((a) => ({
+            area: a.area,
+            filesBefore: null,
+            filesAfter: a.files,
+            linesBefore: null,
+            linesAfter: a.lines,
+            functionsBefore: null,
+            functionsAfter: a.functions,
+            branchesBefore: null,
+            branchesAfter: a.branches,
+            uncoveredBranchesBefore: null,
+            uncoveredBranchesAfter: a.uncoveredBranches,
+          }));
 
-      const table = el('table', { className: 'cov-table' });
-      table.appendChild(el('thead', {}, [
-        el('tr', {}, [
-          el('th', { text: 'Component' }),
-          el('th', { text: 'Status' }),
-          el('th', { text: 'Scenarios' }),
-          el('th', { text: 'Branches', className: 'cov-num' }),
-          el('th', { text: 'Lines', className: 'cov-num' }),
+    const totalArea = areaRows.find((a) => a.area === 'Total (visual scope)') || null;
+
+    const buildStat = (label, valText, statDelta, subText) =>
+      el('div', { className: 'cov-stat' }, [
+        el('div', { className: 'cov-stat-label', text: label }),
+        el('div', { className: 'cov-stat-main' }, [
+          el('span', { className: 'cov-stat-val', text: valText }),
+          renderDeltaSpan(statDelta),
+        ]),
+        subText ? el('div', { className: 'cov-stat-sub', text: subText }) : null,
+      ]);
+
+    const fvDelta = headlineBefore
+      ? calcCovHeadlineDelta(
+          headlineBefore.featureVisible,
+          headlineAfter.featureVisible,
+          headlineBefore.featureTotal,
+          headlineAfter.featureTotal,
+        )
+      : null;
+    const fpDelta = headlineBefore
+      ? calcCovHeadlineDelta(
+          headlineBefore.featurePrimary,
+          headlineAfter.featurePrimary,
+          headlineBefore.featureTotal,
+          headlineAfter.featureTotal,
+        )
+      : null;
+    const uiDelta = headlineBefore
+      ? calcCovHeadlineDelta(
+          headlineBefore.uiVisible,
+          headlineAfter.uiVisible,
+          headlineBefore.uiTotal,
+          headlineAfter.uiTotal,
+        )
+      : null;
+    const brAfter = totalArea ? totalArea.branchesAfter : null;
+    const brBefore = comparisonValid && totalArea ? totalArea.branchesBefore : null;
+    const brDelta = brBefore && brAfter ? calcCovMetricDelta(brBefore, brAfter, ' pp') : null;
+    const brPct =
+      brAfter && brAfter.total > 0
+        ? ((brAfter.covered / brAfter.total) * 100).toFixed(1) + '%'
+        : '—';
+    const brSub =
+      brBefore && brAfter && (brBefore.covered !== brAfter.covered || brBefore.total !== brAfter.total)
+        ? fmtCovNum(brBefore.covered) + '/' + fmtCovNum(brBefore.total) + ' → ' + fmtCovNum(brAfter.covered) + '/' + fmtCovNum(brAfter.total)
+        : brAfter
+          ? fmtCovNum(brAfter.covered) + ' / ' + fmtCovNum(brAfter.total) + ' branches'
+          : '';
+
+    ws.appendChild(el('div', { className: 'cov-summary-bar' }, [
+      buildStat(
+        'Visible Features',
+        headlineAfter.featureVisible + '/' + headlineAfter.featureTotal,
+        fvDelta,
+        fvDelta
+          ? 'Before: ' + headlineBefore.featureVisible + '/' + headlineBefore.featureTotal
+          : 'React Fiber DOM',
+      ),
+      buildStat(
+        'Primary Targeted',
+        headlineAfter.featurePrimary + '/' + headlineAfter.featureTotal,
+        fpDelta,
+        fpDelta
+          ? 'Before: ' + headlineBefore.featurePrimary + '/' + headlineBefore.featureTotal
+          : 'Explicit scenario targets',
+      ),
+      buildStat(
+        'UI Primitives',
+        headlineAfter.uiVisible + '/' + headlineAfter.uiTotal,
+        uiDelta,
+        uiDelta
+          ? 'Before: ' + headlineBefore.uiVisible + '/' + headlineBefore.uiTotal
+          : 'src/components/ui',
+      ),
+      buildStat('JS Branches (V8)', brPct, brDelta, brSub),
+    ]));
+
+    // 1. JS Executed Summary by Area (moved to top of tab!)
+    const areaTable = el('table', { className: 'cov-table' });
+    areaTable.appendChild(el('thead', {}, [
+      el('tr', {}, [
+        el('th', { scope: 'col', text: 'Area' }),
+        el('th', { scope: 'col', text: 'Files', className: 'cov-num' }),
+        el('th', { scope: 'col', text: 'Lines', className: 'cov-num' }),
+        el('th', { scope: 'col', text: 'Functions', className: 'cov-num' }),
+        el('th', { scope: 'col', text: 'Branches', className: 'cov-num' }),
+        el('th', {
+          scope: 'col',
+          text: 'Uncovered',
+          className: 'cov-num',
+          title: 'Uncovered branches (fewer is better: ✓ fewer, ! more)',
+        }),
+      ]),
+    ]));
+    const areaBody = el('tbody');
+    for (const a of areaRows) {
+      const isTotal = a.area === 'Total (visual scope)';
+      const filesDelta = comparisonValid ? calcCovNeutralDelta(a.filesBefore, a.filesAfter) : null;
+      const uncovDelta = comparisonValid
+        ? calcCovUncoveredDelta(a.uncoveredBranchesBefore, a.uncoveredBranchesAfter)
+        : null;
+      const uncovChanged =
+        comparisonValid &&
+        a.uncoveredBranchesBefore !== null &&
+        a.uncoveredBranchesBefore !== undefined &&
+        a.uncoveredBranchesBefore !== a.uncoveredBranchesAfter;
+      const uncovTip = uncovChanged
+        ? 'Uncovered branches: ' + fmtCovNum(a.uncoveredBranchesBefore) + ' → ' + fmtCovNum(a.uncoveredBranchesAfter)
+        : fmtCovNum(a.uncoveredBranchesAfter) + ' uncovered branches';
+
+      areaBody.appendChild(el('tr', { className: isTotal ? 'cov-total-row' : '' }, [
+        el('th', { scope: 'row', className: isTotal ? 'cov-total-label' : 'cov-file-name', text: isTotal ? 'Total' : a.area }),
+        el('td', { className: 'cov-num' }, [
+          el('div', { className: 'cov-val-line' }, [
+            el('span', { text: String(a.filesAfter) }),
+            renderDeltaSpan(filesDelta),
+          ]),
+        ]),
+        buildCovMetricCell(a.linesBefore, a.linesAfter, comparisonValid),
+        buildCovMetricCell(a.functionsBefore, a.functionsAfter, comparisonValid),
+        buildCovMetricCell(a.branchesBefore, a.branchesAfter, comparisonValid),
+        el('td', { className: 'cov-num', title: uncovTip }, [
+          el('div', { className: 'cov-val-line' }, [
+            el('span', { text: fmtCovNum(a.uncoveredBranchesAfter) }),
+            renderDeltaSpan(uncovDelta),
+          ]),
+          covShowRawCounts && uncovChanged
+            ? el('span', { className: 'cov-num-sub', text: 'was ' + fmtCovNum(a.uncoveredBranchesBefore) })
+            : null,
         ]),
       ]));
-      const tbody = el('tbody');
-      if (rows.length === 0) {
-        tbody.appendChild(el('tr', {}, [
-          el('td', { colspan: '5', style: 'color:var(--muted);padding:14px;', text: 'No components match this filter or search.' }),
-        ]));
+    }
+    areaTable.appendChild(areaBody);
+
+    ws.appendChild(el('section', { className: 'cov-section' }, [
+      el('div', { className: 'cov-sec-head' }, [
+        el('h3', { className: 'cov-sec-title', text: 'JS Executed Summary by Area (V8, incl. setup)' }),
+        el('span', {
+          className: 'cov-sec-legend',
+          text: 'Deltas in percentage points (pp) · Uncovered: ✓ fewer, ! more · Unchanged omitted',
+        }),
+      ]),
+      el('div', {
+        className: 'cov-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'JS Executed Summary by Area',
+      }, [areaTable]),
+    ]));
+
+    // 2. Unified File Inventory (all in-scope files in ONE table with Kind column)
+    const headRefMap = new Map();
+    for (const f of (cov && (cov.files || cov.components)) || []) {
+      headRefMap.set(f.file, f);
+    }
+    const buildFallbackUnifiedFiles = () => {
+      if (cov && Array.isArray(cov.files) && cov.files.length > 0) {
+        return cov.files.map((f) => ({
+          file: f.file,
+          kind: f.kind || 'feature',
+          isNewFile: false,
+          isRemovedFile: false,
+          changed: false,
+          prevStatus: null,
+          status: f.status,
+          before: null,
+          after: f.executed,
+        }));
       }
-      for (const c of rows) {
-        const meta = covStatusMeta(c.status);
-        const chips = el('div', { className: 'cov-chips' });
-        const list = c.primaryIn.length > 0 ? c.primaryIn : c.visibleIn;
-        const shown = list.slice(0, 6);
-        for (const ref of shown) {
+      const list = [];
+      const seen = new Set();
+      for (const c of (cov && cov.components) || []) {
+        if (c.kind === 'shim') continue;
+        seen.add(c.file);
+        list.push({
+          file: c.file,
+          kind: c.kind || 'feature',
+          isNewFile: false,
+          isRemovedFile: false,
+          changed: false,
+          prevStatus: null,
+          status: c.status,
+          before: null,
+          after: c.executed,
+        });
+      }
+      for (const m of (cov && cov.monoliths) || []) {
+        if (seen.has(m.file)) continue;
+        seen.add(m.file);
+        list.push({
+          file: m.file,
+          kind: m.file === 'src/App.tsx' ? 'app' : 'sync',
+          isNewFile: false,
+          isRemovedFile: false,
+          changed: false,
+          prevStatus: null,
+          status: 'js-only',
+          before: null,
+          after: m.executed,
+        });
+      }
+      return list.sort((a, b) => a.file.localeCompare(b.file));
+    };
+
+    const inventoryRows =
+      deltaUsable && Array.isArray(delta.files) && delta.files.length > 0
+        ? delta.files
+        : buildFallbackUnifiedFiles();
+
+    const changedCount = inventoryRows.filter((r) => Boolean(r.changed)).length;
+    if (covFilter === null) {
+      covFilter = comparisonValid && changedCount > 0 ? 'changed' : 'all';
+    }
+    if (!comparisonValid && covFilter === 'changed') {
+      covFilter = 'all';
+    }
+
+    const tabCounts = {
+      changed: changedCount,
+      all: inventoryRows.length,
+      uncovered: inventoryRows.filter((r) => r.status === 'uncovered' && !r.isRemovedFile).length,
+      features: inventoryRows.filter((r) => r.kind === 'feature').length,
+      ui: inventoryRows.filter((r) => r.kind === 'ui').length,
+      sync: inventoryRows.filter((r) => r.kind === 'sync' || r.kind === 'app' || r.kind === 'helper').length,
+    };
+
+    const tabDefs = [];
+    if (comparisonValid) tabDefs.push(['changed', 'Changed', tabCounts.changed]);
+    tabDefs.push(
+      ['all', 'All', tabCounts.all],
+      ['uncovered', 'Uncovered', tabCounts.uncovered],
+      ['features', 'Features', tabCounts.features],
+      ['ui', 'UI', tabCounts.ui],
+      ['sync', 'Sync & App', tabCounts.sync],
+    );
+    const tabsEl = el('div', { className: 'cov-tabs', role: 'group', 'aria-label': 'Filter coverage files' });
+    for (const [key, label, cnt] of tabDefs) {
+      tabsEl.appendChild(el('button', {
+        type: 'button',
+        className: 'cov-tab' + (covFilter === key ? ' active' : ''),
+        'aria-pressed': String(covFilter === key),
+        'data-focus-key': 'cov-tab-' + key,
+        onclick: () => {
+          clearCovSearchAnnounceTimer();
+          covFilter = key;
+          renderWorkspace();
+        },
+      }, [
+        el('span', { text: label }),
+        el('span', { className: 'cov-tab-count', text: ' (' + cnt + ')' }),
+      ]));
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const visibleRows = inventoryRows.filter((r) => {
+      const kindLabel = COV_KIND_LABELS[r.kind] || r.kind || '';
+      if (q && !r.file.toLowerCase().includes(q) && !kindLabel.toLowerCase().includes(q)) return false;
+      if (covFilter === 'changed') return Boolean(r.changed);
+      if (covFilter === 'uncovered') return r.status === 'uncovered' && !r.isRemovedFile;
+      if (covFilter === 'features') return r.kind === 'feature';
+      if (covFilter === 'ui') return r.kind === 'ui';
+      if (covFilter === 'sync') return r.kind === 'sync' || r.kind === 'app' || r.kind === 'helper';
+      return true;
+    });
+
+    lastCovVisibleCount = visibleRows.length;
+
+    const invTable = el('table', { className: 'cov-table' });
+    invTable.appendChild(el('thead', {}, [
+      el('tr', {}, [
+        el('th', { scope: 'col', text: 'File' }),
+        el('th', { scope: 'col', text: 'Kind' }),
+        el('th', { scope: 'col', text: 'Status' }),
+        el('th', { scope: 'col', text: 'Scenarios' }),
+        el('th', { scope: 'col', text: 'Branches', className: 'cov-num' }),
+        el('th', { scope: 'col', text: 'Lines', className: 'cov-num' }),
+      ]),
+    ]));
+    const invBody = el('tbody');
+    if (visibleRows.length === 0) {
+      const emptyMsg = q
+        ? 'No files match "' + searchQuery.trim() + '" in this filter.'
+        : covFilter === 'changed' && changedCount === 0
+          ? 'No coverage changes between Before and After.'
+          : 'No files match this filter.';
+      const emptyCellChildren = [el('span', { text: emptyMsg })];
+      if (q) {
+        if (covFilter !== 'all') {
+          const allMatches = inventoryRows.filter((r) => {
+            const kindLabel = COV_KIND_LABELS[r.kind] || r.kind || '';
+            return r.file.toLowerCase().includes(q) || kindLabel.toLowerCase().includes(q);
+          }).length;
+          if (allMatches > 0) {
+            emptyCellChildren.push(
+              el('button', {
+                type: 'button',
+                className: 'btn',
+                text: 'Show ' + allMatches + ' ' + (allMatches === 1 ? 'match' : 'matches') + ' in All',
+                onclick: () => {
+                  clearCovSearchAnnounceTimer();
+                  covFilter = 'all';
+                  renderWorkspace();
+                  const allTab = document.querySelector('[data-focus-key="cov-tab-all"]');
+                  if (allTab && typeof allTab.focus === 'function') allTab.focus();
+                },
+              }),
+            );
+          }
+        }
+        emptyCellChildren.push(
+          el('button', {
+            type: 'button',
+            className: 'btn',
+            text: 'Clear search',
+            onclick: () => {
+              clearCovSearchAnnounceTimer();
+              searchQuery = '';
+              const sEl = document.getElementById('search-input');
+              if (sEl) sEl.value = '';
+              renderWorkspace();
+              if (sEl && typeof sEl.focus === 'function') sEl.focus();
+            },
+          }),
+        );
+      } else if (covFilter === 'changed' && changedCount === 0 && inventoryRows.length > 0) {
+        emptyCellChildren.push(
+          el('button', {
+            type: 'button',
+            className: 'btn',
+            text: 'Show all files',
+            onclick: () => {
+              clearCovSearchAnnounceTimer();
+              covFilter = 'all';
+              renderWorkspace();
+              const allTab = document.querySelector('[data-focus-key="cov-tab-all"]');
+              if (allTab && typeof allTab.focus === 'function') allTab.focus();
+            },
+          }),
+        );
+      }
+      invBody.appendChild(el('tr', {}, [
+        el('td', {
+          colspan: '6',
+          className: 'cov-empty-cell',
+        }, [el('div', { className: 'cov-empty-row' }, emptyCellChildren)]),
+      ]));
+    }
+    for (const r of visibleRows) {
+      const headRef = headRefMap.get(r.file);
+      const primaryIn = (headRef && headRef.primaryIn) || [];
+      const visibleIn = (headRef && headRef.visibleIn) || [];
+      const scenList = primaryIn.length > 0 ? primaryIn : visibleIn;
+
+      const chips = el('div', { className: 'cov-chips' });
+      const shown = scenList.slice(0, 5);
+      for (const ref of shown) {
+        if (scenarioById.has(ref.id)) {
           chips.appendChild(el('button', {
             type: 'button',
             className: 'cov-chip',
             title: 'Open ' + ref.id + ' in Focus mode: ' + ref.title,
+            'aria-label': 'Open screen ' + ref.id + ': ' + ref.title,
             text: ref.id,
             onclick: () => jumpToScenarioFocus(ref),
           }));
+        } else {
+          chips.appendChild(el('span', {
+            className: 'cov-chip',
+            'aria-disabled': 'true',
+            style: 'opacity:0.65;cursor:default;',
+            title: ref.id + ' not included in this filtered gallery',
+            text: ref.id,
+          }));
         }
-        if (list.length > 6) {
-          chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);align-self:center;', text: '+' + (list.length - 6) + ' more' }));
-        }
-        if (list.length === 0) {
-          chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);', text: '—' }));
-        }
+      }
+      if (scenList.length > 5) {
+        chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);align-self:center;', text: '+' + (scenList.length - 5) }));
+      }
+      if (scenList.length === 0) {
+        chips.appendChild(el('span', { style: 'font-size:12px;color:var(--muted);', text: '—' }));
+      }
 
-        tbody.appendChild(el('tr', {}, [
-          buildFileCell(c.file),
-          el('td', {}, [el('span', { className: 'cov-pill ' + c.status, text: meta.symbol + ' ' + meta.label })]),
-          el('td', {}, [chips]),
-          formatCovCell(c.executed && c.executed.branches),
-          formatCovCell(c.executed && c.executed.lines),
+      const statusNodes = [];
+      const statusChanged = Boolean(comparisonValid && r.prevStatus && r.prevStatus !== r.status && !r.isNewFile);
+      if (r.isRemovedFile) {
+        statusNodes.push(el('span', { className: 'cov-st-inline cov-st-uncovered', text: '\u2212 Removed' }));
+      } else {
+        const meta = covStatusMeta(r.status);
+        if (statusChanged) {
+          const prevMeta = covStatusMeta(r.prevStatus);
+          statusNodes.push(el('span', { className: 'cov-st-from', text: prevMeta.label }));
+          statusNodes.push(el('span', { className: 'cov-st-arrow', 'aria-hidden': 'true', text: '→' }));
+          statusNodes.push(el('span', { className: 'sr-only', text: ' changed to ' }));
+        }
+        statusNodes.push(el('span', { className: 'cov-st-inline ' + meta.cls }, [
+          el('span', { 'aria-hidden': 'true', text: meta.symbol }),
+          el('span', { text: meta.label }),
         ]));
       }
-      table.appendChild(tbody);
-      ws.appendChild(el('div', { className: 'cov-table-wrap' }, [table]));
-    }
 
-    // Area & Monolith summary tables
-    ws.appendChild(el('h3', { className: 'cov-section-title', text: 'JS Executed Summary by Area (V8, incl. driver setup)' }));
-    const areaTable = el('table', { className: 'cov-table' });
-    areaTable.appendChild(el('thead', {}, [
-      el('tr', {}, [
-        el('th', { text: 'Area' }),
-        el('th', { text: 'Files', className: 'cov-num' }),
-        el('th', { text: 'Lines', className: 'cov-num' }),
-        el('th', { text: 'Functions', className: 'cov-num' }),
-        el('th', { text: 'Branches', className: 'cov-num' }),
-        el('th', { text: 'Uncovered', className: 'cov-num' }),
-      ]),
-    ]));
-    const areaBody = el('tbody');
-    for (const a of (cov.areas || [])) {
-      areaBody.appendChild(el('tr', {}, [
-        el('td', { className: 'cov-file', text: a.area }),
-        el('td', { className: 'cov-num', text: String(a.files) }),
-        el('td', { className: 'cov-num', text: formatCovMetric(a.lines) }),
-        el('td', { className: 'cov-num', text: formatCovMetric(a.functions) }),
-        el('td', { className: 'cov-num', text: formatCovMetric(a.branches) }),
-        el('td', { className: 'cov-num', text: String(a.uncoveredBranches) }),
+      let extraFileNoteNode = null;
+      if (comparisonValid && r.changed && !r.isNewFile && !r.isRemovedFile && !statusChanged) {
+        const brD = calcCovMetricDelta(r.before && r.before.branches, r.after && r.after.branches, '');
+        const lnD = calcCovMetricDelta(r.before && r.before.lines, r.after && r.after.lines, '');
+        if (!brD && !lnD) {
+          const fnD = calcCovMetricDelta(r.before && r.before.functions, r.after && r.after.functions, '');
+          extraFileNoteNode = fnD
+            ? el('span', { className: 'cov-file-note', style: 'position:relative;' }, [
+                el('span', { 'aria-hidden': 'true', text: '(functions ' + fnD.symbol + ' ' + fnD.text + ' pp)' }),
+                el('span', { className: 'sr-only', text: ' functions ' + fnD.sr }),
+              ])
+            : el('span', { className: 'cov-file-note', text: '(counts changed)' });
+        }
+      }
+
+      invBody.appendChild(el('tr', {
+        className: r.isNewFile ? 'cov-row-added' : r.isRemovedFile ? 'cov-row-removed' : '',
+      }, [
+        buildFileCell(r.file, r.isNewFile, r.isRemovedFile, extraFileNoteNode),
+        el('td', {}, [el('span', { className: 'cov-kind-text', text: COV_KIND_LABELS[r.kind] || r.kind })]),
+        el('td', {}, statusNodes),
+        el('td', {}, [chips]),
+        buildCovMetricCell(r.before && r.before.branches, r.after && r.after.branches, comparisonValid),
+        buildCovMetricCell(r.before && r.before.lines, r.after && r.after.lines, comparisonValid),
       ]));
     }
-    areaTable.appendChild(areaBody);
-    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [areaTable]));
+    invTable.appendChild(invBody);
 
-    ws.appendChild(el('h3', { className: 'cov-section-title', text: 'Core Monoliths (Sync & App)' }));
-    const monoTable = el('table', { className: 'cov-table' });
-    monoTable.appendChild(el('thead', {}, [
-      el('tr', {}, [
-        el('th', { text: 'File' }),
-        el('th', { text: 'Lines', className: 'cov-num' }),
-        el('th', { text: 'Functions', className: 'cov-num' }),
-        el('th', { text: 'Branches', className: 'cov-num' }),
+    const activeCount = inventoryRows.filter((r) => !r.isRemovedFile).length;
+    const removedCount = inventoryRows.length - activeCount;
+    const invHeading =
+      removedCount > 0
+        ? 'Component & File Inventory (' + activeCount + ' in-scope, ' + removedCount + ' removed)'
+        : 'Component & File Inventory (' + inventoryRows.length + ' in-scope files)';
+
+    ws.appendChild(el('section', { className: 'cov-section' }, [
+      el('div', { className: 'cov-sec-head' }, [
+        el('h3', { className: 'cov-sec-title', text: invHeading }),
       ]),
+      tabsEl,
+      el('div', {
+        className: 'cov-table-wrap',
+        tabindex: '0',
+        role: 'region',
+        'aria-label': 'Component and File Inventory',
+      }, [invTable]),
     ]));
-    const monoBody = el('tbody');
-    for (const m of (cov.monoliths || []).filter((x) => !q || x.file.toLowerCase().includes(q))) {
-      monoBody.appendChild(el('tr', {}, [
-        buildFileCell(m.file),
-        formatCovCell(m.executed && m.executed.lines),
-        formatCovCell(m.executed && m.executed.functions),
-        formatCovCell(m.executed && m.executed.branches),
-      ]));
-    }
-    monoTable.appendChild(monoBody);
-    ws.appendChild(el('div', { className: 'cov-table-wrap' }, [monoTable]));
 
+    const covFooterText =
+      MANIFEST.coverageHtmlPath === null
+        ? 'Vitest V8 HTML report: coverage/index.html (Visual V8 HTML report omitted on this run)'
+        : 'Full HTML reports (never merged — different transforms): Visual V8 → ' +
+          (MANIFEST.coverageHtmlPath || 'coverage-visual/html/index.html') +
+          ' · Vitest V8 → coverage/index.html';
     ws.appendChild(el('p', {
       className: 'flow-summary',
-      text: 'Full HTML reports (never merged — different transforms): Visual V8 → coverage-visual/html/index.html · Vitest V8 → coverage/index.html',
+      text: covFooterText,
     }));
+
+    if (activeFocusKey) {
+      const restored = ws.querySelector('[data-focus-key="' + escSel(activeFocusKey) + '"]');
+      if (restored && !restored.disabled && typeof restored.focus === 'function') {
+        restored.focus();
+      }
+    }
   };
 
   const renderWorkspace = () => {
@@ -4596,7 +5433,7 @@ export function buildHtml(manifest) {
     ws.replaceChildren();
 
     if (activeScope === 'smart:coverage') {
-      renderCoverageWorkspace(ws);
+      renderCoverageWorkspace(ws, activeFocusKey);
       return;
     }
 
@@ -5004,7 +5841,18 @@ function main() {
     consoleErrorTotal: scenarios.reduce((acc, s) => acc + (s.metrics?.consoleErrors?.length || 0), 0),
   };
 
-  const coverage = loadVisualCoverage(opts.headSha);
+  const coverage = loadVisualCoverage(
+    opts.headSha,
+    opts.coverageSummary,
+    Boolean(opts.coverageDelta && !opts.coverageSummary),
+  );
+  const extractedBaseSha =
+    opts.baseSha ||
+    (opts.baseRef.match(/\(([0-9a-fA-F]{7,40})\)/)?.[1] || '');
+  const coverageDelta = loadVisualCoverageDelta(opts.coverageDelta, {
+    baseSha: extractedBaseSha,
+    headSha: opts.headSha,
+  });
 
   const fallbackBaseLabel = opts.baseRef
     ? sanitizeLabel(
@@ -5021,12 +5869,23 @@ function main() {
       )
     : '';
 
+  const resolvedCoverageHtmlPath =
+    opts.coverageHtmlPath === 'none'
+      ? null
+      : opts.coverageHtmlPath
+        ? opts.coverageHtmlPath
+        : coverage
+          ? 'coverage-visual/html/index.html'
+          : null;
+
   const manifest = {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     mode: opts.mode,
     filtered: isFiltered,
     identicalBundle: Boolean(opts.identicalBundle),
+    captureBundle: opts.captureBundle || 'minified',
+    coverageHtmlPath: resolvedCoverageHtmlPath,
     baseRef: opts.baseRef,
     baseDisplayLabel: opts.baseLabel || fallbackBaseLabel,
     newBaseRef: baseScenarioInfo.baseRef,
@@ -5038,6 +5897,7 @@ function main() {
     theme: 'light',
     summary,
     coverage,
+    coverageDelta,
     flows,
     scenarios,
   };

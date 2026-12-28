@@ -13,8 +13,16 @@ import {
   extractScenarioIdsFromSource,
   formatFeedbackRegionsLine,
   loadBaseScenarioIds,
+  loadVisualCoverageDelta,
   validateSafeImageSrc,
 } from '../../scripts/generate-visual-gallery.mjs';
+import {
+  buildVisualSummaryMarkdown,
+  detectHasCoverageChange,
+  safeScenarioId,
+  safeSourcePath,
+  safeTextLabel,
+} from '../../scripts/write-visual-summary.mjs';
 import {
   acquireRunLock,
   collectBaseStatus,
@@ -699,12 +707,15 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(childKeys(topLevel('on'))).toEqual(['pull_request']);
     expect(childKeys(topLevel('jobs'))).toEqual(['visual']);
     expect(topLevel('permissions').trim()).toBe('contents: read');
-    expect(code).not.toMatch(/\bwrite\b|\bsecrets\b|continue-on-error|^\s*ref\s*:/m);
+    expect(code).not.toMatch(/:\s*["']?write\b|\bwrite-all\b|\bsecrets\b|continue-on-error|^\s*ref\s*:|["']permissions["']\s*:/m);
     expect(code).toMatch(/^\s*persist-credentials: false$/m);
     expect(code).toMatch(/^\s*fetch-depth: 2$/m);
+    expect(code).toMatch(/^\s*timeout-minutes: 20$/m);
+    expect(code).toMatch(/^\s*timeout-minutes: 14$/m);
     expect(code).toMatch(
-      /^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1 --base-label=main --head-label="\$HEAD_LABEL"$/m,
+      /^\s*node scripts\/run-visual-diff\.mjs --mode=diff --base=HEAD\^1 --base-label=main --head-label="\$HEAD_LABEL" --with-coverage --no-html$/m,
     );
+    expect(code).toMatch(/^\s*run: node scripts\/write-visual-summary\.mjs$/m);
     expect(rawYml.split('${{')).toHaveLength(5);
     expect(Array.from(rawYml.matchAll(/\$\{\{\s*(.+?)\s*\}\}/g)).map((m) => m[1])).toEqual([
       'github.event.pull_request.number',
@@ -712,12 +723,14 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
       'steps.visual_diff.outputs.exit_code',
       'github.event.pull_request.head.sha',
     ]);
-    // Every script spawned/imported by run-visual-diff.mjs or generate-visual-gallery.mjs must be in paths: and pre-merge-gate routing table
+    // Every script spawned/imported by run-visual-diff.mjs, generate-visual-gallery.mjs, or visual-review.yml must be in paths: and pre-merge-gate routing table
     expect(onBlock).toContain("'scripts/run-visual-diff.mjs'");
     expect(onBlock).toContain("'scripts/generate-visual-gallery.mjs'");
     expect(onBlock).toContain("'scripts/visual-diff-regions.mjs'");
     expect(onBlock).toContain("'scripts/build-visual-coverage.mjs'");
+    expect(onBlock).toContain("'scripts/write-visual-summary.mjs'");
     const preMergeSkill = readFileSync(resolve(process.cwd(), '.agents/skills/pre-merge-gate/SKILL.md'), 'utf8');
+    expect(preMergeSkill).toContain('scripts/write-visual-summary.mjs');
     const runDiffSrc = readFileSync(resolve(process.cwd(), 'scripts/run-visual-diff.mjs'), 'utf8');
     const gallerySrc = readFileSync(resolve(process.cwd(), 'scripts/generate-visual-gallery.mjs'), 'utf8');
     for (const m of (runDiffSrc + '\n' + gallerySrc).matchAll(/['"]\.?\/?(?:scripts\/)?([a-z0-9-]+\.mjs)['"]/gi)) {
@@ -735,8 +748,11 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     expect(code).toContain(
       '(s.axeTotal > 0 || s.overflowTotal > 0 || s.consoleErrorTotal > 0 || s.baseCrashed === true) ? "true" : "false"',
     );
+    expect(code).toMatch(
+      /^ {8}if: "!cancelled\(\) && steps\.visual_diff\.outputs\.exit_code != '' && \(steps\.visual_diff\.outputs\.exit_code != '0' \|\| steps\.visual_diff\.outputs\.has_findings == 'true' \|\| steps\.visual_diff\.outputs\.has_coverage_change == 'true'\)"$/m,
+    );
     expect(code).toMatch(/^ {8}if: '!cancelled\(\)'$/m);
-    expect(code).toMatch(/^ {8}if: "!cancelled\(\) && steps\.visual_diff\.outputs\.exit_code != ''/m);
+    expect(code).toMatch(/\buses["']?\s*:/g);
     expect(code.match(/\buses["']?\s*:/g)).toHaveLength(3);
 
     // 7. No quoted "uses": bypasses and every uses: pinned to a 40-char commit SHA.
@@ -1643,5 +1659,620 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       document.body.style.overflow = '';
       localStorage.clear();
     }
+  });
+
+  it('sanitizes CI step summary output, renders Critique-calm coverage deltas, and validates stale delta SHAs', () => {
+    expect(safeScenarioId('E03<script>|`\n')).toBe('E03script');
+    expect(safeSourcePath('src/components/Foo.tsx|`<img onerror=1>')).toBe('src/components/Foo.tsximgonerror1');
+    expect(safeTextLabel('reason `with` | pipes [link](https://x) ![img](y) <tag>\nnext')).toBe(
+      'reason with pipes link(https://x) img(y) tag next',
+    );
+    expect(buildVisualSummaryMarkdown(null, { diffExit: 1, prHeadSha: 'abcdef12' })).toContain(
+      'No manifest generated (exit code: `1`).',
+    );
+    expect(buildVisualSummaryMarkdown(undefined, { diffExit: 2, prHeadSha: 'bad' })).toContain(
+      'Manifest unreadable (exit code: `2`).',
+    );
+
+    const manifest = {
+      identicalBundle: false,
+      summary: { total: 91, same: 90, changed: 1, newNoBaseline: 0, baseFailed: 0, failed: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+      scenarios: [{ id: 'E03', diffStatus: 'changed', metrics: { axeViolations: 0, overflowPx: 0, consoleErrors: [] } }],
+      coverageDelta: {
+        status: 'ok',
+        baseSha: '1111111',
+        headSha: '2222222',
+        headline: {
+          before: { featureVisible: 42, featurePrimary: 39, featureTotal: 44, uiVisible: 12, uiTotal: 12 },
+          after: { featureVisible: 43, featurePrimary: 40, featureTotal: 44, uiVisible: 12, uiTotal: 12 },
+        },
+        areas: [
+          {
+            area: 'src/components',
+            filesBefore: 46,
+            filesAfter: 47,
+            linesBefore: { covered: 2700, total: 4800 },
+            linesAfter: { covered: 2780, total: 4850 },
+            functionsBefore: { covered: 580, total: 1000 },
+            functionsAfter: { covered: 580, total: 1000 },
+            branchesBefore: { covered: 2200, total: 5700 },
+            branchesAfter: { covered: 2260, total: 5700 },
+            uncoveredBranchesBefore: 3500,
+            uncoveredBranchesAfter: 3440,
+          },
+          {
+            area: 'Total (visual scope)',
+            filesBefore: 68,
+            filesAfter: 69,
+            linesBefore: { covered: 6200, total: 13900 },
+            linesAfter: { covered: 6280, total: 13950 },
+            functionsBefore: { covered: 1200, total: 2380 },
+            functionsAfter: { covered: 1200, total: 2380 },
+            branchesBefore: { covered: 4500, total: 14200 },
+            branchesAfter: { covered: 4560, total: 14200 },
+            uncoveredBranchesBefore: 9700,
+            uncoveredBranchesAfter: 9640,
+          },
+        ],
+        files: [
+          { file: 'src/components/FxBanner.tsx', isNewFile: true, isRemovedFile: false, changed: true },
+          { file: 'src/components/Unused.tsx', isNewFile: false, isRemovedFile: false, changed: false },
+        ],
+        summaryCounts: { changedFiles: 1, addedFiles: 1, removedFiles: 0, hasCoverageChange: true },
+      },
+    };
+
+    expect(detectHasCoverageChange(manifest)).toBe(true);
+    const md = buildVisualSummaryMarkdown(manifest, { diffExit: 2, prHeadSha: 'abcdef1234567890' });
+    expect(md).toContain('### Visual Review (iPhone 15 · Light · `abcdef123456`)');
+    expect(md).toContain('**Visible Features:** 43/44 (▲ +1)');
+    expect(md).toContain('**UI Primitives:** 12/12');
+    expect(md).toContain('✓ −60');
+    expect(md).toContain('`src/components/FxBanner.tsx` (+added)');
+    // Zero-delta silence: unchanged functions/UI emit zero "= 0.0" or "= 0" clutter
+    expect(md).not.toContain('= 0.0');
+    expect(md).not.toContain('= 0');
+
+    // Partial delta renders explicit unavailable note without faking 0.0 pp
+    const partialMd = buildVisualSummaryMarkdown(
+      {
+        ...manifest,
+        coverageDelta: {
+          status: 'partial',
+          reason: 'filtered run (--scenarios=E03)',
+          headline: { before: null, after: manifest.coverageDelta.headline.after },
+          areas: [],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      { diffExit: 0, prHeadSha: 'abcdef12' },
+    );
+    expect(partialMd).toContain('Coverage comparison unavailable:');
+    expect(partialMd).toContain('filtered run (--scenarios=E03)');
+
+    // loadVisualCoverageDelta rejects stale cross-branch or empty SHA mismatches and clears stale payloads
+    const tmp = mkdtempSync(join(tmpdir(), 'rm-cov-delta-'));
+    try {
+      const p = join(tmp, 'delta.json');
+      writeFileSync(
+        p,
+        JSON.stringify({
+          status: 'ok',
+          baseSha: '1111111',
+          headSha: '2222222',
+          headline: { before: { featureVisible: 1 }, after: { featureVisible: 2 } },
+          areas: [{ area: 'Total (visual scope)', filesAfter: 69 }],
+          files: [{ file: 'src/App.tsx', changed: true }],
+          summaryCounts: { changedFiles: 1, addedFiles: 0, removedFiles: 0, hasCoverageChange: true },
+        }),
+        'utf8',
+      );
+      const stale = loadVisualCoverageDelta(p, { baseSha: '9999999', headSha: '2222222' });
+      expect(stale?.status).toBe('unavailable');
+      expect(stale?.reason).toContain('SHA mismatch');
+      expect(stale?.headline).toEqual({ before: null, after: null });
+      expect(stale?.areas).toEqual([]);
+      expect(stale?.files).toEqual([]);
+      expect(stale?.baseSelfCheckWarnings).toBe(0);
+      expect(stale?.removedScenarioIds).toEqual([]);
+      const pEmpty = join(tmp, 'delta-empty-sha.json');
+      writeFileSync(
+        pEmpty,
+        JSON.stringify({ status: 'ok', baseSha: '', headSha: '2222222', headline: { before: {}, after: {} }, areas: [], files: [] }),
+        'utf8',
+      );
+      const emptyPayloadSha = loadVisualCoverageDelta(pEmpty, { baseSha: '1111111', headSha: '2222222' });
+      expect(emptyPayloadSha?.status).toBe('unavailable');
+      expect(emptyPayloadSha?.reason).toContain('SHA mismatch');
+      const fresh = loadVisualCoverageDelta(p, { baseSha: '1111111', headSha: '2222222' });
+      expect(fresh?.status).toBe('ok');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Zero-denominator metrics never emit false -100.0 / +75.0 deltas; Base diagnostics are surfaced
+    const diagMd = buildVisualSummaryMarkdown(
+      {
+        summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, failed: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+        captureBundle: 'unminified',
+        scenarios: [],
+        coverageDelta: {
+          status: 'ok',
+          identicalBundle: false,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseSelfCheckWarnings: 2,
+          removedScenarioIds: ['E05', 'M09'],
+          headline: {
+            before: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+            after: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+          },
+          areas: [
+            {
+              area: 'src/components',
+              filesBefore: 1,
+              filesAfter: 1,
+              linesBefore: { covered: 0, total: 0 },
+              linesAfter: { covered: 3, total: 4 },
+              functionsBefore: { covered: 2, total: 2 },
+              functionsAfter: { covered: 0, total: 0 },
+              branchesBefore: { covered: 1, total: 2 },
+              branchesAfter: { covered: 1, total: 2 },
+              uncoveredBranchesBefore: 1,
+              uncoveredBranchesAfter: 1,
+            },
+          ],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      { diffExit: '0', prHeadSha: '2222222' },
+    );
+    expect(diagMd).toContain('Before scenarios excluded (2 removed/renamed in After):** `E05`, `M09`');
+    expect(diagMd).toContain('Before self-check warnings:** 2');
+    expect(diagMd).toContain('Capture bundle: unminified JS & CSS');
+    expect(diagMd).not.toContain('+75.0');
+    expect(diagMd).not.toContain('−100.0');
+    expect(diagMd).toContain('| `src/components` | 1 | 75.0% | — | 50.0% | 1 |');
+  });
+
+  it('renders Critique-calm Coverage Delta workspace in jsdom with zero-delta silence, moved-up Area table, unified Files tabs, and partial fallback', () => {
+    const manifest = {
+      schemaVersion: 2,
+      mode: 'diff',
+      filtered: false,
+      identicalBundle: false,
+      baseRef: 'origin/main (1111111)',
+      baseDisplayLabel: 'main · 1111111',
+      newBaseRef: 'origin/main (1111111)',
+      headSha: '2222222',
+      headDisplayLabel: 'PR · 2222222',
+      baseBuildId: 'base-build',
+      headBuildId: 'head-build',
+      viewport: '393x852',
+      theme: 'light',
+      summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, baseCrashed: false, failed: 0, captured: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+      coverage: {
+        headSha: '2222222',
+        complete: true,
+        capturedCount: 91,
+        totalScenarios: 91,
+        headline: { featureVisible: 43, featurePrimary: 40, featureTotal: 44, uiVisible: 12, uiTotal: 12 },
+        areas: [],
+        files: [
+          {
+            file: 'src/components/ExpensesView.tsx',
+            kind: 'feature',
+            status: 'primary',
+            primaryIn: [
+              { id: 'E03', flow: 1, flowTitle: 'Expenses', title: 'Feed' },
+              { id: 'Z99', flow: 9, flowTitle: 'FilteredOut', title: 'Not in manifest' },
+            ],
+            visibleIn: [],
+            executed: { lines: { covered: 60, total: 100, pct: 60 }, functions: { covered: 6, total: 10, pct: 60 }, branches: { covered: 30, total: 50, pct: 60 } },
+          },
+        ],
+      },
+      coverageDelta: {
+        status: 'ok',
+        reason: '',
+        identicalBundle: false,
+        baseSha: '1111111',
+        headSha: '2222222',
+        baseScenarioCount: 91,
+        headScenarioCount: 92,
+        headline: {
+          before: { featureVisible: 42, featurePrimary: 39, featureTotal: 44, uiVisible: 12, uiTotal: 12 },
+          after: { featureVisible: 43, featurePrimary: 40, featureTotal: 44, uiVisible: 12, uiTotal: 12 },
+        },
+        areas: [
+          {
+            area: 'src/components',
+            filesBefore: 46,
+            filesAfter: 47,
+            linesBefore: { covered: 2700, total: 4800 },
+            linesAfter: { covered: 2780, total: 4850 },
+            functionsBefore: { covered: 580, total: 1000 },
+            functionsAfter: { covered: 580, total: 1000 },
+            branchesBefore: { covered: 2200, total: 5700 },
+            branchesAfter: { covered: 2260, total: 5700 },
+            uncoveredBranchesBefore: 3500,
+            uncoveredBranchesAfter: 3440,
+          },
+          {
+            area: 'Total (visual scope)',
+            filesBefore: 68,
+            filesAfter: 69,
+            linesBefore: { covered: 6200, total: 13900 },
+            linesAfter: { covered: 6280, total: 13950 },
+            functionsBefore: { covered: 1200, total: 2380 },
+            functionsAfter: { covered: 1200, total: 2380 },
+            branchesBefore: { covered: 4500, total: 14200 },
+            branchesAfter: { covered: 4560, total: 14200 },
+            uncoveredBranchesBefore: 9700,
+            uncoveredBranchesAfter: 9640,
+          },
+        ],
+        files: [
+          {
+            file: 'src/components/ExpensesView.tsx',
+            kind: 'feature',
+            isNewFile: false,
+            isRemovedFile: false,
+            changed: true,
+            prevStatus: 'visible-only',
+            status: 'primary',
+            before: { lines: { covered: 50, total: 100 }, functions: { covered: 5, total: 10 }, branches: { covered: 25, total: 50 } },
+            after: { lines: { covered: 60, total: 100 }, functions: { covered: 6, total: 10 }, branches: { covered: 30, total: 50 } },
+          },
+          {
+            file: 'src/sync/SyncContext.tsx',
+            kind: 'sync',
+            isNewFile: false,
+            isRemovedFile: false,
+            changed: false,
+            prevStatus: 'js-only',
+            status: 'js-only',
+            before: { lines: { covered: 100, total: 200 }, functions: { covered: 10, total: 20 }, branches: { covered: 50, total: 100 } },
+            after: { lines: { covered: 100, total: 200 }, functions: { covered: 10, total: 20 }, branches: { covered: 50, total: 100 } },
+          },
+        ],
+        summaryCounts: { changedFiles: 1, addedFiles: 0, removedFiles: 0, hasCoverageChange: true },
+      },
+      flows: [{ id: 1, slug: 'expenses', title: '1. Expenses', summary: 'Expenses flow' }],
+      scenarios: [
+        {
+          id: 'E03',
+          order: 0,
+          flow: 1,
+          flowTitle: '1. Expenses',
+          title: 'Expenses Feed',
+          shortLabel: 'Feed',
+          summary: 'Feed screen',
+          nodeKind: 'screen',
+          next: [],
+          diffStatus: 'same',
+          diffPixels: 0,
+          isNew: false,
+          imagePath: 'images/E03.png',
+          captures: [{ kind: 'primary', label: 'Screen', base: null, head: 'images/E03.png', diff: null, diffPixels: 0, diffRegions: [], omittedRegionCount: 0, layoutShift: null }],
+          metrics: { axeViolations: 0, overflowPx: 0, maxRightOverflowPx: 0, consoleErrors: [] },
+        },
+      ],
+    };
+
+    const html = buildHtml(manifest);
+    const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(bodyMatch && scriptMatch).toBeTruthy();
+
+    const origScrollTo = window.scrollTo;
+    window.scrollTo = () => {};
+    localStorage.clear();
+    document.body.innerHTML = bodyMatch![1]!;
+    try {
+      new Script(scriptMatch![1]!).runInThisContext();
+
+      // Sidebar rail & mobile <select> mirror visible-feature delta
+      const railButtons = [...document.querySelectorAll<HTMLButtonElement>('#rail-smart .rail-item')];
+      const covRailBtn = railButtons.find((b) => b.textContent?.includes('◎ Coverage'))!;
+      expect(covRailBtn.textContent).toContain('43/44');
+      expect(covRailBtn.textContent).toContain('▲+1');
+      const mobileOpt = [...document.querySelectorAll<HTMLOptionElement>('#mobile-flow-select option')].find(
+        (o) => o.value === 'smart:coverage',
+      )!;
+      expect(mobileOpt.textContent).toContain('43/44 ▲ +1');
+
+      // Open ◎ Coverage tab from focused rail button: focus stays on active rail button (A3)
+      covRailBtn.focus();
+      covRailBtn.click();
+      expect(document.activeElement?.getAttribute('aria-current')).toBe('page');
+      const ws = document.getElementById('workspace')!;
+      const wsText = ws.textContent || '';
+
+      // Forced-colors active focus-visible rule is present (A2) and renderDeltaSpan SR spans include leading space (A1)
+      expect(html).toContain('.cov-tab.active:focus-visible');
+      const srDeltaSpans = [...ws.querySelectorAll('.cov-stat-main .sr-only, .cov-val-line .sr-only')];
+      expect(srDeltaSpans.length).toBeGreaterThan(0);
+      expect(srDeltaSpans.every((s) => (s.textContent || '').startsWith(' '))).toBe(true);
+
+      // Zero-delta silence: zero "= 0.0" or "= 0" clutter; no warning alert on valid comparison
+      expect(wsText).not.toContain('= 0.0');
+      expect(wsText).not.toContain('= 0');
+      expect(ws.querySelector('.cov-alert')).toBeNull();
+
+      // Area summary appears BEFORE Component & File Inventory
+      const headings = [...ws.querySelectorAll('h3.cov-sec-title')].map((h) => h.textContent || '');
+      expect(headings[0]).toContain('JS Executed Summary by Area');
+      expect(headings[1]).toContain('Component & File Inventory');
+
+      // CVD-safe non-color cues: ▲ on gain, ✓ −60 (no arrows) on Uncovered
+      expect(wsText).toContain('✓ −60');
+      expect(wsText).toContain('▲ +1');
+
+      // Default filter is Changed (1) (using role="group" + aria-pressed, space before count)
+      const tabsWrap = ws.querySelector('.cov-tabs')!;
+      expect(tabsWrap.getAttribute('role')).toBe('group');
+      const activeTab = ws.querySelector<HTMLButtonElement>('.cov-tab.active')!;
+      expect(activeTab.getAttribute('aria-pressed')).toBe('true');
+      expect(activeTab.textContent).toBe('Changed (1)');
+      expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('ExpensesView.tsx');
+      expect(ws.querySelectorAll('.cov-table')[1]!.textContent).not.toContain('SyncContext.tsx');
+      // Search placeholder switches to file search inside Coverage; searching unchanged file on Changed tab offers "Show 1 match in All" (A4)
+      const searchEl = document.getElementById('search-input') as HTMLInputElement;
+      expect(searchEl.placeholder).toBe('Search files...');
+      searchEl.value = 'SyncContext';
+      searchEl.dispatchEvent(new Event('input'));
+      const showInAllBtn = [...ws.querySelectorAll<HTMLButtonElement>('.cov-empty-row button')].find(
+        (b) => b.textContent === 'Show 1 match in All',
+      )!;
+      expect(showInAllBtn).toBeTruthy();
+      showInAllBtn.click();
+      expect(searchEl.value).toBe('SyncContext');
+      expect(document.activeElement?.getAttribute('data-focus-key')).toBe('cov-tab-all');
+      expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('SyncContext.tsx');
+
+      // Switch back to Changed (1), test unmatched search & Clear search focus return
+      ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-changed"]')!.click();
+      searchEl.value = 'NonExistentFile';
+      searchEl.dispatchEvent(new Event('input'));
+      expect(ws.textContent).toContain('No files match "NonExistentFile"');
+      expect(ws.textContent).not.toContain('No coverage changes between Before and After.');
+      const clearSearchBtn = ws.querySelector<HTMLButtonElement>('td button')!;
+      expect(clearSearchBtn.textContent).toBe('Clear search');
+      expect(clearSearchBtn.className).toBe('btn');
+      clearSearchBtn.click();
+      expect(document.activeElement).toBe(searchEl);
+      searchEl.value = 'Expenses';
+      searchEl.dispatchEvent(new Event('input'));
+      const chip = ws.querySelector<HTMLButtonElement>('button.cov-chip')!;
+      expect(chip.getAttribute('aria-label')).toContain('Open screen E03');
+      // Absent scenario in filtered gallery renders as non-interactive span (A3)
+      const missingChip = ws.querySelector<HTMLSpanElement>('span.cov-chip[aria-disabled="true"]')!;
+      expect(missingChip.textContent).toBe('Z99');
+      chip.click();
+      expect(searchEl.value).toBe('');
+      expect(document.querySelector('.inspector h3')?.textContent).toBe('Expenses Feed');
+      // Chip jump moves focus into Focus inspector heading and announces via #sr-live (A3)
+      expect(document.activeElement).toBe(document.querySelector('.inspector h3'));
+      expect(document.getElementById('sr-live')?.textContent).toContain('Opened screen E03');
+
+      // Leaving Coverage via rail also clears cross-domain searchQuery; table uses scope=col & scope=row
+      covRailBtn.click();
+      expect(ws.querySelectorAll('thead th[scope="col"]').length).toBe(12);
+      expect(ws.querySelectorAll('tbody th[scope="row"]').length).toBeGreaterThanOrEqual(3);
+      searchEl.value = 'Expenses';
+      searchEl.dispatchEvent(new Event('input'));
+      document.querySelector<HTMLButtonElement>('#rail-flows .rail-item')!.click();
+      expect(searchEl.value).toBe('');
+
+      // Return to Coverage, switch to All (2) and toggle Show raw counts
+      covRailBtn.click();
+      ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-all"]')!.click();
+      expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('SyncContext.tsx');
+      const rawCb = ws.querySelector<HTMLInputElement>('[data-focus-key="cov-raw-toggle"]')!;
+      rawCb.checked = true;
+      rawCb.dispatchEvent(new Event('change'));
+      expect(ws.textContent).toContain('2,700/4,800 → 2,780/4,850');
+      // Table scrollers are keyboard-focusable regions
+      const tableWraps = [...ws.querySelectorAll('.cov-table-wrap')];
+      expect(tableWraps.every((w) => w.getAttribute('tabindex') === '0' && w.getAttribute('role') === 'region')).toBe(true);
+    } finally {
+      window.scrollTo = origScrollTo;
+      document.body.innerHTML = '';
+      localStorage.clear();
+    }
+  });
+
+  it('handles unavailable headlineAfter, Changed(0) Show all files CTA, zero-denominator guard, and Base diagnostics in jsdom', () => {
+    const baseManifest = {
+      schemaVersion: 2,
+      mode: 'diff',
+      filtered: false,
+      identicalBundle: false,
+      baseRef: 'origin/main (1111111)',
+      baseDisplayLabel: 'main · 1111111',
+      newBaseRef: 'origin/main (1111111)',
+      headSha: '2222222',
+      headDisplayLabel: 'PR · 2222222',
+      baseBuildId: 'base-build',
+      headBuildId: 'head-build',
+      viewport: '393x852',
+      theme: 'light',
+      summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, baseCrashed: false, failed: 0, captured: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+      flows: [{ id: 1, slug: 'expenses', title: '1. Expenses', summary: 'Expenses flow' }],
+      scenarios: [
+        {
+          id: 'E03',
+          order: 0,
+          flow: 1,
+          flowTitle: '1. Expenses',
+          title: 'Expenses Feed',
+          shortLabel: 'Feed',
+          summary: 'Feed screen',
+          nodeKind: 'screen',
+          next: [],
+          diffStatus: 'same',
+          diffPixels: 0,
+          isNew: false,
+          imagePath: 'images/E03.png',
+          captures: [{ kind: 'primary', label: 'Screen', base: null, head: 'images/E03.png', diff: null, diffPixels: 0, diffRegions: [], omittedRegionCount: 0, layoutShift: null }],
+          metrics: { axeViolations: 0, overflowPx: 0, maxRightOverflowPx: 0, consoleErrors: [] },
+        },
+      ],
+    };
+
+    const runInDom = (manifest: Record<string, unknown>, fn: (ws: HTMLElement) => void) => {
+      const html = buildHtml(manifest);
+      const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+      const bodyMatch = html.match(/<body>([\s\S]*?)<script>/);
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      expect(styleMatch && bodyMatch && scriptMatch).toBeTruthy();
+      const origScrollTo = window.scrollTo;
+      window.scrollTo = () => {};
+      localStorage.clear();
+      const styleEl = document.createElement('style');
+      styleEl.textContent = styleMatch![1]!;
+      document.head.appendChild(styleEl);
+      document.body.innerHTML = bodyMatch![1]!;
+      try {
+        new Script(scriptMatch![1]!).runInThisContext();
+        const covBtn = [...document.querySelectorAll<HTMLButtonElement>('#rail-smart .rail-item')].find((b) =>
+          b.textContent?.includes('◎ Coverage'),
+        )!;
+        covBtn.click();
+        fn(document.getElementById('workspace')!);
+      } finally {
+        styleEl.remove();
+        window.scrollTo = origScrollTo;
+        document.body.innerHTML = '';
+        localStorage.clear();
+      }
+    };
+
+    // Case 1: unavailable delta + no cov => hides Show raw counts and never falsely claims After metrics are shown
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageDelta: {
+          status: 'unavailable',
+          reason: 'SHA mismatch',
+          headline: { before: null, after: null },
+          areas: [],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.querySelector('.cov-raw-toggle')).toBeNull();
+        expect(ws.querySelector('.cov-context-line')?.textContent).toBe(
+          'Coverage metrics unavailable for this run',
+        );
+      },
+    );
+
+    // Case 2: Changed(0) Show all files CTA, zero-denominator guard, dynamic coverageHtmlPath, and Base diagnostics note
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageHtmlPath: 'coverage-visual/diff/head-out/html/index.html',
+        coverageDelta: {
+          status: 'ok',
+          reason: '',
+          identicalBundle: false,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseScenarioCount: 90,
+          headScenarioCount: 90,
+          baseSelfCheckWarnings: 1,
+          removedScenarioIds: ['E05'],
+          headline: {
+            before: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+            after: { featureVisible: 10, featurePrimary: 10, featureTotal: 10, uiVisible: 5, uiTotal: 5 },
+          },
+          areas: [
+            {
+              area: 'Total (visual scope)',
+              filesBefore: 1,
+              filesAfter: 1,
+              linesBefore: { covered: 0, total: 0 },
+              linesAfter: { covered: 3, total: 4 },
+              functionsBefore: { covered: 1, total: 1 },
+              functionsAfter: { covered: 0, total: 0 },
+              branchesBefore: { covered: 1, total: 2 },
+              branchesAfter: { covered: 1, total: 2 },
+              uncoveredBranchesBefore: 1,
+              uncoveredBranchesAfter: 1,
+            },
+          ],
+          files: [
+            {
+              file: 'src/App.tsx',
+              kind: 'app',
+              isNewFile: false,
+              isRemovedFile: false,
+              changed: false,
+              prevStatus: 'js-only',
+              status: 'js-only',
+              before: { lines: { covered: 0, total: 0 }, functions: { covered: 1, total: 1 }, branches: { covered: 1, total: 2 } },
+              after: { lines: { covered: 3, total: 4 }, functions: { covered: 0, total: 0 }, branches: { covered: 1, total: 2 } },
+            },
+          ],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.textContent).toContain('1 Before scenario excluded (removed/renamed in After: E05)');
+        expect(ws.textContent).toContain('Before coverage pass reported 1 self-check warning');
+        expect(ws.textContent).toContain('Visual V8 → coverage-visual/diff/head-out/html/index.html');
+        expect(ws.textContent).not.toContain('+75.0');
+        expect(ws.textContent).not.toContain('−100.0');
+        // Computed-CSS regression guards: numeric cells stay right-aligned and thead keeps its divider
+        const numCell = ws.querySelector<HTMLElement>('.cov-table td.cov-num')!;
+        expect(window.getComputedStyle(numCell).textAlign).toBe('right');
+        const headTh = ws.querySelector<HTMLElement>('.cov-table thead th')!;
+        expect(window.getComputedStyle(headTh).borderBottomStyle).not.toBe('none');
+        ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-changed"]')!.click();
+        const emptyCell = ws.querySelector<HTMLElement>('.cov-table td.cov-empty-cell')!;
+        expect(window.getComputedStyle(emptyCell).paddingTop).toBe('14px');
+        const showAllBtn = ws.querySelector<HTMLButtonElement>('.cov-empty-row button')!;
+        expect(showAllBtn.textContent).toBe('Show all files');
+        showAllBtn.click();
+        expect(document.activeElement?.getAttribute('data-focus-key')).toBe('cov-tab-all');
+        expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('App.tsx');
+      },
+    );
+
+    // Case 3: coverageHtmlPath: null (--no-html) omits stale Visual V8 path from footer
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageHtmlPath: null,
+        coverageDelta: {
+          status: 'ok',
+          reason: '',
+          identicalBundle: true,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseScenarioCount: 1,
+          headScenarioCount: 1,
+          headline: {
+            before: { featureVisible: 1, featurePrimary: 1, featureTotal: 1, uiVisible: 1, uiTotal: 1 },
+            after: { featureVisible: 1, featurePrimary: 1, featureTotal: 1, uiVisible: 1, uiTotal: 1 },
+          },
+          areas: [],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.textContent).toContain('Visual V8 HTML report omitted on this run');
+        expect(ws.textContent).not.toContain('coverage-visual/html/index.html');
+      },
+    );
   });
 });

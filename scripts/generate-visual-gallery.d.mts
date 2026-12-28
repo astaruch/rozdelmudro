@@ -42,6 +42,10 @@ export function extractScenarioIdsFromSource(source: string): Set<string>;
 export function computeScenarioIsNew(scenarioId: string, baseIds: Set<string> | null): boolean;
 export function classifyScenarioDiffStatus(input: ClassifyDiffStatusInput): ScenarioDiffStatus;
 export function loadBaseScenarioIds(compareBase?: string, rootDir?: string): BaseScenarioIdsResult;
+export function loadVisualCoverageDelta(
+  explicitDeltaPath: string,
+  opts?: { baseSha?: string; headSha?: string },
+): Record<string, unknown> | null;
 export function validateSafeImageSrc(src: unknown): boolean;
 export function formatFeedbackRegionsLine(
   regions: ReadonlyArray<DiffRegion>,

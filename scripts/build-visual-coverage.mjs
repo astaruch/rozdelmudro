@@ -73,6 +73,15 @@ export function getComponentKind(relPath) {
   return 'feature';
 }
 
+export function getFileKind(relPath) {
+  if (relPath === 'src/App.tsx') return 'app';
+  if (relPath.startsWith('src/sync/')) return 'sync';
+  if (TEST_COMPAT_SHIM_FILES.has(relPath)) return 'shim';
+  if (relPath.startsWith('src/components/ui/') && relPath.endsWith('.tsx')) return 'ui';
+  if (relPath.startsWith('src/components/') && relPath.endsWith('.tsx')) return 'feature';
+  return 'helper';
+}
+
 export function mapVisibleNamesToFiles(visibleNames, nameToFile) {
   const files = new Set();
   for (const name of visibleNames || []) {
@@ -112,6 +121,81 @@ function normalizeExecuted(summary) {
     lines: finalizeMetric({ covered: summary.lines.covered, total: summary.lines.total }),
     functions: finalizeMetric({ covered: summary.functions.covered, total: summary.functions.total }),
     branches: finalizeMetric({ covered: summary.branches.covered, total: summary.branches.total }),
+  };
+}
+
+function isWholeScriptRange(fn, codeLength) {
+  if (!fn || fn.functionName !== '' || !Array.isArray(fn.ranges) || fn.ranges.length === 0) {
+    return false;
+  }
+  const outer = fn.ranges[0];
+  return outer && outer.startOffset === 0 && outer.endOffset >= codeLength - 1;
+}
+
+/**
+ * Sanitizes a V8 `ScriptCoverage.functions` array before `ast-v8-to-istanbul` conversion so
+ * records with `isBlockCoverage === false` never inflate untaken branches/lines inside a function.
+ * Returns `blockFunctions` (safe for statements/lines/functions/branches) and an optional
+ * `nonBlockFunctionOnly` list (for merging function-entry hits `f` only, with `s` and `b` zeroed).
+ */
+export function sanitizeV8ScriptFunctions(functions, codeLength = Number.POSITIVE_INFINITY) {
+  if (!Array.isArray(functions) || functions.length === 0) {
+    return { blockFunctions: [], nonBlockFunctionOnly: null, sanitizedNonBlockCount: 0 };
+  }
+
+  let sanitizedNonBlockCount = 0;
+  let hasNonBlockFnHit = false;
+  const blockFunctions = functions.map((fn) => {
+    if (!fn || fn.isBlockCoverage !== false || !Array.isArray(fn.ranges)) return fn;
+    const hasPositive = fn.ranges.some((r) => r && r.count > 0);
+    if (!hasPositive) return fn;
+    sanitizedNonBlockCount += 1;
+    if (!isWholeScriptRange(fn, codeLength)) {
+      hasNonBlockFnHit = true;
+    }
+    return {
+      ...fn,
+      ranges: fn.ranges.map((r) => (r && r.count > 0 ? { ...r, count: 0 } : r)),
+    };
+  });
+
+  if (!hasNonBlockFnHit) {
+    return { blockFunctions, nonBlockFunctionOnly: null, sanitizedNonBlockCount };
+  }
+
+  const nonBlockFunctionOnly = functions.map((fn) => {
+    if (!fn || !Array.isArray(fn.ranges)) return fn;
+    const keepPositive =
+      fn.isBlockCoverage === false &&
+      !isWholeScriptRange(fn, codeLength) &&
+      fn.ranges.some((r) => r && r.count > 0);
+    if (keepPositive) return fn;
+    return {
+      ...fn,
+      ranges: fn.ranges.map((r) => (r && r.count > 0 ? { ...r, count: 0 } : r)),
+    };
+  });
+
+  return { blockFunctions, nonBlockFunctionOnly, sanitizedNonBlockCount };
+}
+
+/**
+ * Returns a shallow clone of an Istanbul `FileCoverageData` object with all statement (`s`)
+ * and branch (`b`) hit counts zeroed while preserving function hits (`f`).
+ */
+export function stripStatementsAndBranches(fileCov) {
+  const zeroS = {};
+  for (const key of Object.keys(fileCov.s || {})) {
+    zeroS[key] = 0;
+  }
+  const zeroB = {};
+  for (const [key, counts] of Object.entries(fileCov.b || {})) {
+    zeroB[key] = Array.isArray(counts) ? counts.map(() => 0) : [];
+  }
+  return {
+    ...fileCov,
+    s: zeroS,
+    b: zeroB,
   };
 }
 
@@ -170,7 +254,7 @@ export function buildAreaSummary(fileEntries) {
   }));
 }
 
-function normalizeMappedFilePath(rawPath, rootDir) {
+export function normalizeMappedFilePath(rawPath, rootDir) {
   let clean = rawPath;
   if (clean.startsWith('file://')) {
     clean = fileURLToPath(clean);
@@ -180,13 +264,290 @@ function normalizeMappedFilePath(rawPath, rootDir) {
     clean = clean.slice(0, qIdx);
   }
   const cleanPosix = toPosix(clean);
+  if (cleanPosix.startsWith('node_modules/') || cleanPosix.includes('/node_modules/')) {
+    return null;
+  }
   const rel = toPosix(relative(rootDir, cleanPosix));
   if (!rel.startsWith('..') && !rel.startsWith('/')) {
     return rel;
   }
-  const idx = cleanPosix.indexOf('/src/');
+  const idx = cleanPosix.lastIndexOf('/src/');
   if (idx >= 0) return cleanPosix.slice(idx + 1);
   return null;
+}
+
+/**
+ * Converts a single chunk's V8 `FunctionCoverage[]` into Istanbul coverage data.
+ * Clones `ast` via `structuredClone` on every call because `ast-v8-to-istanbul` tracks
+ * visited `LogicalExpression` nodes in a module-global `WeakSet` — reusing the same AST
+ * reference skips every `&&`/`||`/`??` branch on calls 2..N.
+ */
+export async function convertChunkCoverage({ code, sourceMap, ast, jsPath, functions }) {
+  return astV8ToIstanbul({
+    code,
+    sourceMap,
+    coverage: {
+      url: pathToFileURL(jsPath).href,
+      functions,
+    },
+    ast: structuredClone(ast),
+  });
+}
+
+function slimMetricPair(m) {
+  if (!m) return { covered: 0, total: 0 };
+  return { covered: Number(m.covered) || 0, total: Number(m.total) || 0 };
+}
+
+function slimExecuted(executed) {
+  return {
+    lines: slimMetricPair(executed?.lines),
+    functions: slimMetricPair(executed?.functions),
+    branches: slimMetricPair(executed?.branches),
+  };
+}
+
+function metricPairDiffers(a, b) {
+  if (!a && !b) return false;
+  if (!a || !b) return true;
+  return a.covered !== b.covered || a.total !== b.total;
+}
+
+function executedDiffers(a, b) {
+  if (!a && !b) return false;
+  if (!a || !b) return true;
+  return (
+    metricPairDiffers(a.lines, b.lines) ||
+    metricPairDiffers(a.functions, b.functions) ||
+    metricPairDiffers(a.branches, b.branches)
+  );
+}
+
+function normalizeSummaryFiles(summary) {
+  if (!summary) return [];
+  if (Array.isArray(summary.files) && summary.files.length > 0) {
+    return summary.files;
+  }
+  const map = new Map();
+  for (const c of summary.components || []) {
+    if (c.kind === 'shim' || TEST_COMPAT_SHIM_FILES.has(c.file)) continue;
+    map.set(c.file, {
+      file: c.file,
+      kind: getFileKind(c.file),
+      status: c.status,
+      executed: c.executed || emptyTotals(),
+    });
+  }
+  for (const m of summary.monoliths || []) {
+    if (!map.has(m.file)) {
+      map.set(m.file, {
+        file: m.file,
+        kind: getFileKind(m.file),
+        status: 'js-only',
+        executed: m.executed || emptyTotals(),
+      });
+    }
+  }
+  return [...map.values()].sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/**
+ * Computes a compact Before-vs-After visual coverage delta payload.
+ * Strips duplicated `primaryIn`/`visibleIn` arrays (kept solely on HEAD summary)
+ * and validates completeness so partial/filtered runs never emit fake `0.0 pp` deltas.
+ */
+export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
+  const baseSha = opts.baseSha || baseSummary?.headSha || '';
+  const headSha = opts.headSha || headSummary?.headSha || '';
+  const identicalBundle = Boolean(opts.identicalBundle);
+  const filtered = Boolean(opts.filtered || headSummary?.filtered || baseSummary?.filtered);
+  const filterReason = opts.filterReason || 'filtered run (--scenarios/--flows)';
+  const removedScenarioIds = Array.isArray(opts.removedScenarioIds)
+    ? [...new Set(opts.removedScenarioIds.map((id) => String(id || '').trim()).filter(Boolean))].sort(
+        (a, b) => a.localeCompare(b),
+      )
+    : [];
+  const baseSelfCheckWarnings = Array.isArray(baseSummary?.selfCheckFailures)
+    ? baseSummary.selfCheckFailures.length
+    : 0;
+
+  if (!headSummary) {
+    return {
+      schemaVersion: 1,
+      status: 'unavailable',
+      reason: opts.reason || 'after coverage unavailable',
+      identicalBundle,
+      baseSha,
+      headSha,
+      baseScenarioCount: baseSummary?.capturedCount ?? 0,
+      headScenarioCount: 0,
+      baseSelfCheckWarnings,
+      removedScenarioIds,
+      headline: { before: null, after: null },
+      areas: [],
+      files: [],
+      summaryCounts: {
+        changedFiles: 0,
+        addedFiles: 0,
+        removedFiles: 0,
+        hasCoverageChange: false,
+      },
+    };
+  }
+
+  let status = 'ok';
+  let reason = opts.reason || '';
+  if (filtered) {
+    status = 'partial';
+    reason = filterReason;
+  } else if (!headSummary.complete) {
+    status = 'partial';
+    reason =
+      headSummary.failedCount > 0
+        ? `after pass had ${headSummary.failedCount} failed scenario(s)`
+        : !headSummary.selfCheckPassed
+          ? `after self-check failed (${headSummary.selfCheckFailures?.length ?? 0})`
+          : `after capture incomplete (${headSummary.capturedCount}/${headSummary.totalScenarios})`;
+  } else if (!baseSummary) {
+    status = 'partial';
+    reason = reason || 'before coverage unavailable';
+  } else if (baseSummary.failedCount > 0) {
+    status = 'partial';
+    reason = `before pass had ${baseSummary.failedCount} failed scenario(s)`;
+  } else if (
+    !(baseSummary.capturedCount > 0) ||
+    (baseSummary.totalScenarios > 0 && baseSummary.capturedCount !== baseSummary.totalScenarios)
+  ) {
+    status = 'partial';
+    reason = `before capture incomplete (${baseSummary.capturedCount}/${baseSummary.totalScenarios})`;
+  } else if (!Array.isArray(baseSummary.areas) || baseSummary.areas.length === 0) {
+    status = 'partial';
+    reason = 'before coverage had no mapped sources';
+  }
+
+  const comparable = status === 'ok';
+  const baseAreaMap = new Map((baseSummary?.areas || []).map((a) => [a.area, a]));
+  let areaChanged = false;
+  const areas = (headSummary.areas || []).map((ha) => {
+    const ba = comparable ? baseAreaMap.get(ha.area) || null : null;
+    const linesAfter = slimMetricPair(ha.lines);
+    const functionsAfter = slimMetricPair(ha.functions);
+    const branchesAfter = slimMetricPair(ha.branches);
+    const linesBefore = ba ? slimMetricPair(ba.lines) : null;
+    const functionsBefore = ba ? slimMetricPair(ba.functions) : null;
+    const branchesBefore = ba ? slimMetricPair(ba.branches) : null;
+    const uncoveredBranchesAfter =
+      typeof ha.uncoveredBranches === 'number'
+        ? ha.uncoveredBranches
+        : branchesAfter.total - branchesAfter.covered;
+    const uncoveredBranchesBefore = ba
+      ? typeof ba.uncoveredBranches === 'number'
+        ? ba.uncoveredBranches
+        : branchesBefore.total - branchesBefore.covered
+      : null;
+
+    if (
+      comparable &&
+      ba &&
+      (ba.files !== ha.files ||
+        metricPairDiffers(linesBefore, linesAfter) ||
+        metricPairDiffers(functionsBefore, functionsAfter) ||
+        metricPairDiffers(branchesBefore, branchesAfter))
+    ) {
+      areaChanged = true;
+    }
+
+    return {
+      area: ha.area,
+      filesBefore: ba ? ba.files : null,
+      filesAfter: ha.files,
+      linesBefore,
+      linesAfter,
+      functionsBefore,
+      functionsAfter,
+      branchesBefore,
+      branchesAfter,
+      uncoveredBranchesBefore,
+      uncoveredBranchesAfter,
+    };
+  });
+
+  const headFiles = normalizeSummaryFiles(headSummary);
+  const baseFiles = comparable ? normalizeSummaryFiles(baseSummary) : [];
+  const headFileMap = new Map(headFiles.map((f) => [f.file, f]));
+  const baseFileMap = new Map(baseFiles.map((f) => [f.file, f]));
+  const allFileKeys = [...new Set([...headFileMap.keys(), ...baseFileMap.keys()])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+
+  let changedFiles = 0;
+  let addedFiles = 0;
+  let removedFiles = 0;
+  const files = allFileKeys.map((fileKey) => {
+    const bf = baseFileMap.get(fileKey) || null;
+    const hf = headFileMap.get(fileKey) || null;
+    const isNewFile = comparable && !bf && Boolean(hf);
+    const isRemovedFile = comparable && Boolean(bf) && !hf;
+    const before = bf ? slimExecuted(bf.executed) : null;
+    const after = hf ? slimExecuted(hf.executed) : null;
+    const prevStatus = bf ? bf.status : null;
+    const curStatus = hf ? hf.status : bf ? bf.status : 'uncovered';
+    const changed =
+      comparable &&
+      (isNewFile || isRemovedFile || prevStatus !== curStatus || executedDiffers(before, after));
+
+    if (isNewFile) addedFiles += 1;
+    if (isRemovedFile) removedFiles += 1;
+    if (changed) changedFiles += 1;
+
+    return {
+      file: fileKey,
+      kind: hf?.kind || bf?.kind || getFileKind(fileKey),
+      isNewFile,
+      isRemovedFile,
+      changed,
+      prevStatus,
+      status: curStatus,
+      before,
+      after,
+    };
+  });
+
+  const beforeHeadline = comparable && baseSummary?.headline ? { ...baseSummary.headline } : null;
+  const afterHeadline = headSummary.headline ? { ...headSummary.headline } : null;
+  const headlineChanged =
+    comparable &&
+    Boolean(beforeHeadline && afterHeadline) &&
+    (beforeHeadline.featureVisible !== afterHeadline.featureVisible ||
+      beforeHeadline.featurePrimary !== afterHeadline.featurePrimary ||
+      beforeHeadline.featureTotal !== afterHeadline.featureTotal ||
+      beforeHeadline.uiVisible !== afterHeadline.uiVisible ||
+      beforeHeadline.uiTotal !== afterHeadline.uiTotal);
+
+  return {
+    schemaVersion: 1,
+    status,
+    reason,
+    identicalBundle,
+    baseSha,
+    headSha,
+    baseScenarioCount: baseSummary?.capturedCount ?? 0,
+    headScenarioCount: headSummary.capturedCount ?? 0,
+    baseSelfCheckWarnings,
+    removedScenarioIds,
+    headline: {
+      before: beforeHeadline,
+      after: afterHeadline,
+    },
+    areas,
+    files,
+    summaryCounts: {
+      changedFiles,
+      addedFiles,
+      removedFiles,
+      hasCoverageChange: comparable && (changedFiles > 0 || headlineChanged || areaChanged),
+    },
+  };
 }
 
 function isInVisualCoverageScope(relPath) {
@@ -233,16 +594,49 @@ function hasFilterTokens(raw) {
 }
 
 function parseArgs(argv) {
-  const opts = { headSha: '', scenarios: '', flows: '', playwrightExit: 0 };
+  const opts = {
+    headSha: '',
+    scenarios: '',
+    flows: '',
+    playwrightExit: 0,
+    sourceRoot: '',
+    distDir: '',
+    rawDir: '',
+    outDir: '',
+    noHtml: false,
+    allowSelfCheckFail: false,
+    ignorePlaywrightExit: false,
+    filterScenarioIds: '',
+    expectedTotalScenarios: null,
+  };
   for (const arg of argv) {
     if (arg.startsWith('--head-sha=')) opts.headSha = arg.slice('--head-sha='.length);
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else if (arg.startsWith('--playwright-exit=')) {
       opts.playwrightExit = Number(arg.slice('--playwright-exit='.length)) || 0;
+    } else if (arg.startsWith('--source-root=')) {
+      opts.sourceRoot = arg.slice('--source-root='.length);
+    } else if (arg.startsWith('--dist-dir=')) {
+      opts.distDir = arg.slice('--dist-dir='.length);
+    } else if (arg.startsWith('--raw-dir=')) {
+      opts.rawDir = arg.slice('--raw-dir='.length);
+    } else if (arg.startsWith('--out-dir=')) {
+      opts.outDir = arg.slice('--out-dir='.length);
+    } else if (arg === '--no-html') {
+      opts.noHtml = true;
+    } else if (arg === '--allow-self-check-fail') {
+      opts.allowSelfCheckFail = true;
+    } else if (arg === '--ignore-playwright-exit') {
+      opts.ignorePlaywrightExit = true;
+    } else if (arg.startsWith('--filter-scenario-ids=')) {
+      opts.filterScenarioIds = arg.slice('--filter-scenario-ids='.length);
+    } else if (arg.startsWith('--expected-total-scenarios=')) {
+      const n = Number(arg.slice('--expected-total-scenarios='.length));
+      if (Number.isFinite(n) && n >= 0) opts.expectedTotalScenarios = n;
     } else {
       throw new Error(
-        `Unknown argument: ${arg}. Allowed: --head-sha=, --scenarios=, --flows=, --playwright-exit=`,
+        `Unknown argument: ${arg}. Allowed: --head-sha=, --scenarios=, --flows=, --playwright-exit=, --source-root=, --dist-dir=, --raw-dir=, --out-dir=, --no-html, --allow-self-check-fail, --ignore-playwright-exit, --filter-scenario-ids=, --expected-total-scenarios=`,
       );
     }
   }
@@ -256,10 +650,11 @@ function formatMetricCell(m) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const rootDir = process.cwd();
-  const distDir = resolve(rootDir, 'dist-visual-coverage');
-  const covDir = resolve(rootDir, 'coverage-visual');
-  const rawDir = resolve(covDir, '.raw');
+  const cwd = process.cwd();
+  const rootDir = opts.sourceRoot ? resolve(cwd, opts.sourceRoot) : cwd;
+  const distDir = opts.distDir ? resolve(cwd, opts.distDir) : resolve(cwd, 'dist-visual-coverage');
+  const covDir = opts.outDir ? resolve(cwd, opts.outDir) : resolve(cwd, 'coverage-visual');
+  const rawDir = opts.rawDir ? resolve(cwd, opts.rawDir) : resolve(covDir, '.raw');
   const htmlDir = resolve(covDir, 'html');
 
   if (!existsSync(rawDir)) {
@@ -272,10 +667,16 @@ async function main() {
     ? JSON.parse(readFileSync(metaPath, 'utf8'))
     : { totalScenarios: 0, activeScenarios: 0, scenarios: [] };
 
+  const filterSet = hasFilterTokens(opts.filterScenarioIds)
+    ? new Set(opts.filterScenarioIds.split(',').map((s) => s.trim()).filter(Boolean))
+    : null;
+
   const rawFiles = readdirSync(rawDir)
     .filter((f) => f.endsWith('.json') && f !== '_meta.json')
     .sort();
-  const scenarioRecords = rawFiles.map((f) => JSON.parse(readFileSync(resolve(rawDir, f), 'utf8')));
+  const scenarioRecords = rawFiles
+    .map((f) => JSON.parse(readFileSync(resolve(rawDir, f), 'utf8')))
+    .filter((rec) => !filterSet || filterSet.has(rec.id));
 
   const { componentFiles, nameToFile } = buildComponentExportMap(rootDir);
 
@@ -345,18 +746,21 @@ async function main() {
 
   // Convert V8 coverage per scenario and merge into one Istanbul CoverageMap
   const mergedMap = createCoverageMap({});
+  let sanitizedNonBlockEntries = 0;
   for (const rec of scenarioRecords) {
     for (const script of rec.jsCoverage || []) {
       const chunk = await loadChunk(script.url);
       if (!chunk) continue;
-      const converted = await astV8ToIstanbul({
+      const { blockFunctions, nonBlockFunctionOnly, sanitizedNonBlockCount } =
+        sanitizeV8ScriptFunctions(script.functions, chunk.code.length);
+      sanitizedNonBlockEntries += sanitizedNonBlockCount;
+
+      const converted = await convertChunkCoverage({
         code: chunk.code,
         sourceMap: chunk.sourceMap,
-        coverage: {
-          url: pathToFileURL(chunk.jsPath).href,
-          functions: script.functions,
-        },
         ast: chunk.ast,
+        jsPath: chunk.jsPath,
+        functions: blockFunctions,
       });
 
       for (const [rawFile, fileCov] of Object.entries(converted)) {
@@ -370,17 +774,41 @@ async function main() {
           },
         });
       }
+
+      if (nonBlockFunctionOnly) {
+        const fnOnlyConverted = await convertChunkCoverage({
+          code: chunk.code,
+          sourceMap: chunk.sourceMap,
+          ast: chunk.ast,
+          jsPath: chunk.jsPath,
+          functions: nonBlockFunctionOnly,
+        });
+        for (const [rawFile, fileCov] of Object.entries(fnOnlyConverted)) {
+          const rel = normalizeMappedFilePath(rawFile, rootDir);
+          if (!isInVisualCoverageScope(rel)) continue;
+          const abs = resolve(rootDir, rel);
+          mergedMap.merge({
+            [abs]: {
+              ...stripStatementsAndBranches(fileCov),
+              path: abs,
+            },
+          });
+        }
+      }
     }
   }
 
-  // Write HTML report using @vitest/istanbul-lib-report
-  mkdirSync(htmlDir, { recursive: true });
-  const context = createContext({
-    dir: htmlDir,
-    defaultSummarizer: 'nested',
-    coverageMap: mergedMap,
-  });
-  createReport('html').execute(context);
+  // Write HTML report using @vitest/istanbul-lib-report (unless --no-html)
+  mkdirSync(covDir, { recursive: true });
+  if (!opts.noHtml) {
+    mkdirSync(htmlDir, { recursive: true });
+    const context = createContext({
+      dir: htmlDir,
+      defaultSummarizer: 'nested',
+      coverageMap: mergedMap,
+    });
+    createReport('html').execute(context);
+  }
 
   // Extract per-file summaries keyed by workspace-relative POSIX path
   const executedByFile = new Map();
@@ -410,6 +838,35 @@ async function main() {
     };
   });
 
+  const componentByFile = new Map(components.map((c) => [c.file, c]));
+  const allInScopeFiles = [
+    ...new Set([
+      ...componentFiles.filter((f) => !TEST_COMPAT_SHIM_FILES.has(f)),
+      ...executedByFile.keys(),
+    ]),
+  ].sort((a, b) => a.localeCompare(b));
+  const files = allInScopeFiles.map((file) => {
+    const comp = componentByFile.get(file);
+    if (comp) {
+      return {
+        file,
+        kind: getFileKind(file),
+        status: comp.status,
+        primaryIn: comp.primaryIn,
+        visibleIn: comp.visibleIn,
+        executed: comp.executed,
+      };
+    }
+    return {
+      file,
+      kind: getFileKind(file),
+      status: 'js-only',
+      primaryIn: [],
+      visibleIn: [],
+      executed: executedByFile.get(file) || emptyTotals(),
+    };
+  });
+
   const liveFeatures = components.filter((c) => c.kind === 'feature');
   const uiItems = components.filter((c) => c.kind === 'ui');
   const headline = {
@@ -430,12 +887,15 @@ async function main() {
   const failedCount = scenarioRecords.filter((r) => r.failed).length;
   const selfCheckPassed = selfCheckFailures.length === 0;
   const hasMappedCoverage = executedByFile.size > 0;
+  const expectedTotal =
+    opts.expectedTotalScenarios !== null ? opts.expectedTotalScenarios : runMeta.totalScenarios;
+  const playwrightOk = opts.ignorePlaywrightExit || opts.playwrightExit === 0;
   const complete =
     !filtered &&
-    opts.playwrightExit === 0 &&
+    playwrightOk &&
     failedCount === 0 &&
-    runMeta.totalScenarios > 0 &&
-    scenarioRecords.length === runMeta.totalScenarios &&
+    expectedTotal > 0 &&
+    scenarioRecords.length === expectedTotal &&
     hasMappedCoverage &&
     selfCheckPassed;
 
@@ -446,12 +906,14 @@ async function main() {
     complete,
     filtered,
     capturedCount: scenarioRecords.length,
-    totalScenarios: runMeta.totalScenarios,
+    totalScenarios: expectedTotal,
     failedCount,
+    sanitizedNonBlockEntries,
     selfCheckPassed,
     selfCheckFailures,
     headline,
     areas,
+    files,
     components,
     monoliths,
   };
@@ -464,7 +926,7 @@ async function main() {
   );
   console.log(`- UI primitives visible at capture: **${headline.uiVisible} / ${headline.uiTotal}**`);
   console.log(
-    `- Run status: ${complete ? 'COMPLETE' : 'PARTIAL'} (${scenarioRecords.length}/${runMeta.totalScenarios} scenarios, failed=${failedCount}, filtered=${filtered}, selfCheck=${selfCheckPassed ? 'PASS' : 'FAIL'})`,
+    `- Run status: ${complete ? 'COMPLETE' : 'PARTIAL'} (${scenarioRecords.length}/${expectedTotal} scenarios, failed=${failedCount}, filtered=${filtered}, selfCheck=${selfCheckPassed ? 'PASS' : 'FAIL'})`,
   );
 
   console.log('\n| Area (JS Executed, incl. setup) | Files | Lines | Functions | Branches | Uncovered Branches |');
@@ -486,7 +948,7 @@ async function main() {
   const missingSuffix =
     missingMapFiles.length > 0 ? ` (${missingMapFiles.join(', ')})` : '';
   console.log(
-    `[visual-coverage] Chunks: kept=${keptChunks}, vendorSkipped=${vendorSkippedChunks}, missingMap=${missingMapFiles.length}${missingSuffix}`,
+    `[visual-coverage] Chunks: kept=${keptChunks}, vendorSkipped=${vendorSkippedChunks}, missingMap=${missingMapFiles.length}${missingSuffix}, sanitizedNonBlock=${sanitizedNonBlockEntries}`,
   );
   console.log('');
 
@@ -502,11 +964,17 @@ async function main() {
   }
 
   if (!selfCheckPassed) {
-    console.error('[visual-coverage] SELF-CHECK FAILED — scenario componentFile missing from visible DOM:');
-    for (const f of selfCheckFailures) {
-      console.error(`  - ${f.id}: expected ${f.expected} (detected ${f.detectedCount} files)`);
+    if (opts.allowSelfCheckFail) {
+      console.warn(
+        `[visual-coverage] WARNING (non-fatal): ${selfCheckFailures.length} self-check failure(s) recorded.`,
+      );
+    } else {
+      console.error('[visual-coverage] SELF-CHECK FAILED — scenario componentFile missing from visible DOM:');
+      for (const f of selfCheckFailures) {
+        console.error(`  - ${f.id}: expected ${f.expected} (detected ${f.detectedCount} files)`);
+      }
+      process.exit(1);
     }
-    process.exit(1);
   }
 }
 
