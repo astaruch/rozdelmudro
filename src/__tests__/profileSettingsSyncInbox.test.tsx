@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { AppHeader } from '../components/home/AppHeader';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
 import { ProfileIdentityCard } from '../components/account/ProfileIdentityCard';
 import { PushAndInstallCard } from '../components/account/PushAndInstallCard';
@@ -2170,5 +2171,53 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       resolveMerge();
     });
     expect(confirmLogoutBtn).not.toBeDisabled();
+  });
+
+  it('disables Account header back, inbox, admin, and profile switcher buttons while accountBackDisabled is true (B3)', () => {
+    const baseProps = {
+      route: 'account' as const,
+      activeScreenKind: 'account' as const,
+      showAdminNav: true,
+      adminPendingCount: 2,
+      accountBackDisabled: true,
+      brandTitle: 'RozdelMúdro',
+      hasPendingInvite: false,
+      activeTrip: null,
+      isReadOnlyDemo: false,
+      isAsyncBusy: false,
+      totalInboxBadgeCount: 1,
+      inboxAriaLabel: 'Inbox',
+      profileVisibleLabel: 'Profile',
+      profileAriaLabel: 'Profile',
+      isEmailUnverified: false,
+      homeHeadingRef: { current: null },
+      onCloseAccount: () => undefined,
+      onNavigateHome: () => undefined,
+      onOpenInboxModal: () => undefined,
+      onOpenAccount: () => undefined,
+      onOpenAdmin: () => undefined,
+      onSelectTripTab: () => undefined,
+      onStartAddExpense: () => undefined,
+    };
+
+    const { rerender } = render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <AppHeader {...baseProps} accountSubView="profile" />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('account-back-btn')).toBeDisabled();
+    expect(screen.getByTestId('header-inbox-btn')).toBeDisabled();
+    expect(screen.getByTestId('header-admin-btn')).toBeDisabled();
+
+    rerender(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <AppHeader {...baseProps} accountSubView="admin" />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('account-switch-to-profile-btn')).toBeDisabled();
   });
 });

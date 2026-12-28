@@ -124,21 +124,24 @@ function HeaderInboxBellButton({
   testId,
   badgeCount,
   ariaLabel,
+  disabled = false,
   onClick,
 }: {
   testId: string;
   badgeCount: number;
   ariaLabel: string;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       data-testid={testId}
       aria-label={ariaLabel}
       title={ariaLabel}
       onClick={onClick}
-      className="relative inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 h-11 rounded border border-[var(--rm-header-border)] hover:bg-[var(--rm-header-hover)] shrink-0 cursor-pointer"
+      className="relative inline-flex items-center justify-center min-h-[44px] min-w-[44px] w-11 h-11 rounded border border-[var(--rm-header-border)] enabled:hover:bg-[var(--rm-header-hover)] enabled:cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
     >
       <svg
         viewBox="0 0 24 24"
@@ -172,6 +175,7 @@ function HeaderAdminButton({
   ariaLabel,
   pendingCount,
   labelClassName,
+  disabled = false,
   className = '',
   onClick,
 }: {
@@ -180,6 +184,7 @@ function HeaderAdminButton({
   ariaLabel: string;
   pendingCount: number;
   labelClassName: string;
+  disabled?: boolean;
   className?: string;
   onClick: () => void;
 }) {
@@ -187,6 +192,7 @@ function HeaderAdminButton({
     <Button
       variant="headerOutline"
       size="xs"
+      disabled={disabled}
       data-testid={testId}
       aria-label={ariaLabel}
       title={ariaLabel}
@@ -347,12 +353,14 @@ export function AppHeader({
               testId="header-inbox-btn"
               badgeCount={totalInboxBadgeCount}
               ariaLabel={inboxAriaLabel}
+              disabled={accountBackDisabled}
               onClick={onOpenInboxModal}
             />
             {accountSubView === 'admin' ? (
               <Button
                 variant="headerOutline"
                 size="xs"
+                disabled={accountBackDisabled}
                 data-testid="account-switch-to-profile-btn"
                 aria-label={profileAriaLabel}
                 title={profileAriaLabel}
@@ -372,6 +380,7 @@ export function AppHeader({
                 ariaLabel={adminAriaLabel}
                 pendingCount={adminPendingCount}
                 labelClassName="hidden sm:inline"
+                disabled={accountBackDisabled}
                 onClick={onOpenAdmin}
               />
             ) : null}
