@@ -4,8 +4,8 @@ import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
 import { AlertTriangleIcon, Button, LogOutIcon } from '../ui';
 
 export interface WipeSessionConfirmProps {
-  /** Accessible label fallback for the confirmation region */
-  ariaLabel: string;
+  /** Optional fallback accessible label (unused when visible prompt `aria-labelledby` is active) */
+  ariaLabel?: string;
   /** Visual tone when no warning conditions exist (defaults to `'warning'` for device wipe) */
   tone?: 'neutral' | 'warning';
   /** Primary prompt shown when there are no queued offline edits or conflicts */
@@ -59,7 +59,6 @@ export interface WipeSessionConfirmProps {
  * sequences never accidentally trigger a session teardown.
  */
 export function WipeSessionConfirm({
-  ariaLabel,
   tone = 'warning',
   cleanPrompt,
   cleanBody,
@@ -103,12 +102,29 @@ export function WipeSessionConfirm({
     cancelBtnRef.current?.focus();
   }, []);
 
+  const prevTotalQueuedCountRef = useRef<number>(totalQueuedCount);
+  useEffect(() => {
+    if (prevTotalQueuedCountRef.current > 0 && totalQueuedCount === 0) {
+      cancelBtnRef.current?.focus();
+    }
+    prevTotalQueuedCountRef.current = totalQueuedCount;
+  }, [totalQueuedCount]);
+
+  const prevHasUnsavedDraftRef = useRef<boolean>(hasUnsavedDraft);
+  useEffect(() => {
+    if (!prevHasUnsavedDraftRef.current && hasUnsavedDraft) {
+      cancelBtnRef.current?.focus();
+    }
+    prevHasUnsavedDraftRef.current = hasUnsavedDraft;
+  }, [hasUnsavedDraft]);
+
   const hasDirtyOutbox = totalQueuedCount > 0 || totalConflictsCount > 0;
   const hasPendingMerge = pendingMergeCount > 0;
   const hasAnyDiscardRisk = hasDirtyOutbox || hasUnsavedDraft || hasPendingMerge;
-  const showCleanOfflineNote = !isOnline && showOfflineNoteWhenClean && totalQueuedCount === 0;
+  const showLogoutOfflineNote = !isOnline && showOfflineNoteWhenClean;
+  const showQueuedOfflineHint = !isOnline && !showOfflineNoteWhenClean && totalQueuedCount > 0;
   const isWarningBox =
-    tone === 'warning' || hasAnyDiscardRisk || showCleanOfflineNote;
+    tone === 'warning' || hasAnyDiscardRisk || showLogoutOfflineNote;
   const resolvedDirtyConfirmLabel = dirtyConfirmLabel ?? uxs.wipeConfirmForceDiscardBtn;
   const resolvedConfirmBusyLabel = confirmBusyLabel ?? uxs.busyClearingLabel;
 
@@ -118,8 +134,8 @@ export function WipeSessionConfirm({
       pushEnabledNote ||
       hasUnsavedDraft ||
       hasPendingMerge ||
-      (totalQueuedCount > 0 && !isOnline) ||
-      showCleanOfflineNote,
+      showQueuedOfflineHint ||
+      showLogoutOfflineNote,
   );
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -133,7 +149,6 @@ export function WipeSessionConfirm({
     <div
       role="region"
       aria-labelledby={promptId}
-      aria-label={ariaLabel}
       data-testid={boxTestId}
       onKeyDown={handleKeyDown}
       className={
@@ -206,7 +221,7 @@ export function WipeSessionConfirm({
             </p>
           )}
 
-          {totalQueuedCount > 0 && !isOnline && (
+          {showQueuedOfflineHint && (
             <p
               data-testid={offlineHintTestId}
               className="text-xs break-words [overflow-wrap:anywhere]"
@@ -215,7 +230,7 @@ export function WipeSessionConfirm({
             </p>
           )}
 
-          {showCleanOfflineNote && (
+          {showLogoutOfflineNote && (
             <p
               data-testid={offlineHintTestId}
               className="text-xs font-medium break-words [overflow-wrap:anywhere]"
@@ -273,7 +288,7 @@ export function WipeSessionConfirm({
           variant="secondary"
           size="sm"
           disabled={wipeBusy}
-          aria-describedby={hasBodyText ? bodyId : undefined}
+          aria-describedby={hasBodyText ? `${promptId} ${bodyId}` : promptId}
           data-testid={cancelTestId}
           onClick={onCancel}
         >

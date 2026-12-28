@@ -430,6 +430,7 @@ export interface UxLayerDictionary {
   logoutConfirmTitle: (email: string) => string;
   logoutConfirmTitleNoEmail: string;
   logoutConfirmBody: string;
+  logoutConfirmDirtyBody: string;
   logoutPushOffNote: string;
   logoutOfflineNote: string;
   logoutUnsavedDraftNote: string;
@@ -1022,9 +1023,11 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   logoutConfirmTitleNoEmail: 'Odhlásiť sa z účtu?',
   logoutConfirmBody:
     'Vaše výlety zostanú uložené vo vašom účte. Jazyk a farebný režim na tomto zariadení zostanú zachované.',
+  logoutConfirmDirtyBody:
+    'Synchronizované výlety zostanú vo vašom účte, ale neodoslané zmeny na tomto zariadení sa stratia.',
   logoutPushOffNote: 'Upozornenia na tomto zariadení sa vypnú.',
   logoutOfflineNote: 'Ste offline. Na opätovné prihlásenie budete potrebovať pripojenie.',
-  logoutUnsavedDraftNote: 'Máte rozpísaný neuložený formulár. Odhlásením ho zahodíte.',
+  logoutUnsavedDraftNote: 'Máte rozpísaný neuložený formulár — pokračovaním ho zahodíte.',
   logoutPendingMergeNote: (count) =>
     count === 1
       ? 'Máte 1 výlet z režimu hosťa, ktorý ešte nie je prepojený s účtom. Odhlásením ho zahodíte.'
@@ -1644,9 +1647,11 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   logoutConfirmTitleNoEmail: 'Odhlásit se z účtu?',
   logoutConfirmBody:
     'Vaše výlety zůstanou uložené ve vašem účtu. Jazyk a barevný režim na tomto zařízení zůstanou zachovány.',
+  logoutConfirmDirtyBody:
+    'Synchronizované výlety zůstanou ve vašem účtu, ale neodeslané změny na tomto zařízení se ztratí.',
   logoutPushOffNote: 'Upozornění na tomto zařízení se vypnou.',
   logoutOfflineNote: 'Jste offline. K opětovnému přihlášení budete potřebovat připojení.',
-  logoutUnsavedDraftNote: 'Máte rozepsaný neuložený formulář. Odhlášením ho zahodíte.',
+  logoutUnsavedDraftNote: 'Máte rozepsaný neuložený formulář — pokračováním jej zahodíte.',
   logoutPendingMergeNote: (count) =>
     count === 1
       ? 'Máte 1 výlet z režimu hosta, který ještě není propojený s účtem. Odhlášením ho zahodíte.'
@@ -2244,9 +2249,11 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   logoutConfirmTitleNoEmail: `${GLOSSARY.en.logOut}?`,
   logoutConfirmBody:
     'Your trips stay safely in your account. Language and theme stay as set on this device.',
+  logoutConfirmDirtyBody:
+    'Synced trips stay in your account, but unsent changes on this device will be lost.',
   logoutPushOffNote: 'Notifications on this device will be turned off.',
   logoutOfflineNote: 'You’re offline. You’ll need an internet connection to log in again.',
-  logoutUnsavedDraftNote: 'You have an unsaved draft. Logging out will discard it.',
+  logoutUnsavedDraftNote: 'You have an unsaved draft — continuing will discard it.',
   logoutPendingMergeNote: (count) =>
     count === 1
       ? '1 guest trip on this device is not attached to your account yet. Logging out will discard it.'

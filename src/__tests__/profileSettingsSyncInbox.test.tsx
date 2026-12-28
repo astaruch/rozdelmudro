@@ -3,9 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { AppHeader } from '../components/home/AppHeader';
+import { DeviceSafetyCard } from '../components/account/DeviceSafetyCard';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
 import { ProfileIdentityCard } from '../components/account/ProfileIdentityCard';
 import { PushAndInstallCard } from '../components/account/PushAndInstallCard';
+import { WipeSessionConfirm } from '../components/account/WipeSessionConfirm';
 import { FeatureFlagsProvider, writeSessionFlagOverrides } from '../flags';
 import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 import type { Expense } from '../domain/types';
@@ -2093,6 +2095,9 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       <ThemeProvider initialTheme="light">
         <I18nProvider initialLocale="en">
           <ProfileIdentityCard
+            cardRef={{ current: null }}
+            installBrandName="RozdelMúdro"
+            isNewTripGateOrigin={false}
             account={{
               uid: 'uid_merge_race',
               isAnonymous: false,
@@ -2104,12 +2109,12 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
             sessionMode="signedIn"
             supportsAccountLinking
             pendingAnonymousTransfer={{
-              prevAnonUid: 'uid_anon_prev',
+              prevUid: 'uid_anon_prev',
               prevIdToken: 'tok_valid',
               capturedAtMs: Date.now(),
               isTokenExpired: false,
               guestTrips: [
-                { tripId: 'trip_g1', tripName: 'Guest Trip 1', memberId: 'm1', memberNickname: 'A' },
+                { tripId: 'trip_g1', tripName: 'Guest Trip 1', myNickname: 'A' },
               ],
             }}
             showEmailForm={false}
@@ -2219,5 +2224,103 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       </ThemeProvider>,
     );
     expect(screen.getByTestId('account-switch-to-profile-btn')).toBeDisabled();
+  });
+
+  it('hardens WipeSessionConfirm ARIA, offline dirty copy, focus recovery, and DeviceSafetyCard confirm-time draft check (B1/B2/B4/B5)', async () => {
+    const baseConfirmProps = {
+      tone: 'neutral' as const,
+      cleanPrompt: 'Log out of user@example.com?',
+      cleanBody: 'Your trips stay safely in your account.',
+      dirtyConsequenceNote: 'Synced trips stay in your account, but unsent changes on this device will be lost.',
+      cleanConfirmLabel: 'Log out',
+      dirtyConfirmLabel: 'Discard & log out',
+      showOfflineNoteWhenClean: true,
+      isOnline: false,
+      isSyncing: false,
+      wipeBusy: false,
+      totalQueuedCount: 2,
+      totalConflictsCount: 0,
+      hasUnsavedDraft: false,
+      onSyncNow: async () => undefined,
+      onOpenConflictModal: () => undefined,
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    };
+
+    const { rerender } = render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <WipeSessionConfirm {...baseConfirmProps} />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const box = screen.getByTestId('wipe-confirm-box');
+    // B2: region uses aria-labelledby without redundant aria-label
+    expect(box.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(box.getAttribute('aria-label')).toBeNull();
+    // B2: Cancel aria-describedby includes both prompt and body IDs
+    const cancelBtn = screen.getByTestId('cancel-wipe-device-btn');
+    const describedIds = (cancelBtn.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+    expect(describedIds).toHaveLength(2);
+    // B4: dirty consequence note warns unsent changes will be lost
+    expect(screen.getByTestId('wipe-dirty-consequence-note')).toHaveTextContent(
+      'unsent changes on this device will be lost',
+    );
+    // B5: offline dirty logout shows logoutOfflineNote (never misleading auto-send suffix)
+    const offlineHint = screen.getByTestId('wipe-offline-queued-hint');
+    expect(offlineHint).toHaveTextContent('internet connection to log in again');
+    expect(offlineHint.textContent).not.toMatch(/automatically/i);
+
+    // B4: when queued edits finish draining (2 -> 0), focus returns to Cancel
+    const confirmBtn = screen.getByTestId('confirm-wipe-device-btn');
+    confirmBtn.focus();
+    expect(document.activeElement).toBe(confirmBtn);
+    rerender(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <WipeSessionConfirm {...baseConfirmProps} isOnline totalQueuedCount={0} />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // B1: DeviceSafetyCard re-checks checkHasUnsavedDraft at confirm time and shows action-neutral draft note
+    cleanup();
+    let dirtyDraft = false;
+    const wipeSpy = vi.fn(async () => ({ fullyCleared: true, remainingDbNames: [] }));
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <DeviceSafetyCard
+            uid="uid_guest_b1"
+            isAnonymous
+            supportsAccountLinking
+            isOnline
+            isSyncing={false}
+            totalQueuedCount={0}
+            totalConflictsCount={0}
+            checkHasUnsavedDraft={() => dirtyDraft}
+            onSyncNow={async () => undefined}
+            onOpenConflictModal={() => undefined}
+            onWipeDeviceAndSignOut={wipeSpy}
+            onWipeAttempted={() => undefined}
+            onWipeCompleted={() => undefined}
+          />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('wipe-device-cache'));
+    expect(screen.queryByTestId('wipe-unsaved-draft-note')).toBeNull();
+    // User dirties a form while confirm box is open -> first Confirm upgrades box instead of wiping
+    dirtyDraft = true;
+    fireEvent.click(screen.getByTestId('confirm-wipe-device-btn'));
+    expect(wipeSpy).not.toHaveBeenCalled();
+    const draftNote = await screen.findByTestId('wipe-unsaved-draft-note');
+    expect(draftNote).toHaveTextContent('You have an unsaved draft — continuing will discard it.');
+    expect(draftNote.textContent).not.toMatch(/Logging out/i);
+    // Focus moved safely back to Cancel on draft upgrade
+    expect(document.activeElement).toBe(screen.getByTestId('cancel-wipe-device-btn'));
   });
 });

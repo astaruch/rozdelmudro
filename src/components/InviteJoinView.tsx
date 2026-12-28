@@ -1147,6 +1147,7 @@ export function InviteJoinView({
             isSignedInAccount ? obs.switchAccountConfirmBtn : obs.switchGuestConfirmBtn
           }
           dirtyConfirmLabel={uxs.wipeConfirmForceDiscardBtn}
+          confirmBusyLabel={isSignedInAccount ? uxs.busyLoggingOutLabel : uxs.busyClearingLabel}
           isOnline={isOnline}
           isSyncing={isSyncing}
           wipeBusy={switchWipeBusy}

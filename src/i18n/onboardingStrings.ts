@@ -578,7 +578,7 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   logoutPartialNotice:
     'You’re logged out, but some data is still on this device. Close other tabs or windows with this app and try again.',
   logoutNotFinishedNotice:
-    'Log out didn’t finish. Close other tabs or windows with this app and try again.',
+    'We couldn’t finish logging you out. Close other tabs or windows with this app and try again.',
   continueAsGuestBtn: GLOSSARY.en.continueAsGuest,
   compareOptionsBtn: 'Compare options',
   compareTitle: 'Guest, PIN, or Account?',

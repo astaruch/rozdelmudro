@@ -84,6 +84,13 @@ export function DeviceSafetyCard({
 
   async function handleConfirmWipeDevice() {
     if (wipeInFlightRef.current || wipeBusy || isUpdatingApp) return;
+    if (confirmWipeOpen) {
+      const dirtyNow = Boolean(checkHasUnsavedDraft?.());
+      if (dirtyNow && !wipeHasDraft) {
+        setWipeHasDraft(true);
+        return;
+      }
+    }
     wipeInFlightRef.current = true;
     setWipeBusy(true);
     setWipeError(null);

@@ -149,6 +149,12 @@ export function ProfileIdentityCard({
   }, [confirmLogOutOpen]);
 
   useEffect(() => {
+    if (confirmLogOutOpen && !isDisplayNameDirty && logOutHasDraft) {
+      setLogOutHasDraft(Boolean(checkHasUnsavedDraft?.()));
+    }
+  }, [checkHasUnsavedDraft, confirmLogOutOpen, isDisplayNameDirty, logOutHasDraft]);
+
+  useEffect(() => {
     const uidChanged = prevAccountUidRef.current !== account.uid;
     prevAccountUidRef.current = account.uid;
     if (uidChanged || !isDisplayNameDirtyRef.current) {
@@ -460,7 +466,7 @@ export function ProfileIdentityCard({
               }
               cleanBody={uxs.logoutConfirmBody}
               pushEnabledNote={pushEnabled ? uxs.logoutPushOffNote : null}
-              dirtyConsequenceNote={uxs.logoutConfirmBody}
+              dirtyConsequenceNote={uxs.logoutConfirmDirtyBody}
               cleanConfirmLabel={uxs.logOutBtn}
               dirtyConfirmLabel={uxs.logoutConfirmDiscardBtn}
               confirmBusyLabel={uxs.busyLoggingOutLabel}
