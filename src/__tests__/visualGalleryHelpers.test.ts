@@ -1863,7 +1863,10 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
             file: 'src/components/ExpensesView.tsx',
             kind: 'feature',
             status: 'primary',
-            primaryIn: [{ id: 'E03', flow: 1, flowTitle: 'Expenses', title: 'Feed' }],
+            primaryIn: [
+              { id: 'E03', flow: 1, flowTitle: 'Expenses', title: 'Feed' },
+              { id: 'Z99', flow: 9, flowTitle: 'FilteredOut', title: 'Not in manifest' },
+            ],
             visibleIn: [],
             executed: { lines: { covered: 60, total: 100, pct: 60 }, functions: { covered: 6, total: 10, pct: 60 }, branches: { covered: 30, total: 50, pct: 60 } },
           },
@@ -1979,10 +1982,18 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       )!;
       expect(mobileOpt.textContent).toContain('43/44 ▲ +1');
 
-      // Open ◎ Coverage tab
+      // Open ◎ Coverage tab from focused rail button: focus stays on active rail button (A3)
+      covRailBtn.focus();
       covRailBtn.click();
+      expect(document.activeElement?.getAttribute('aria-current')).toBe('page');
       const ws = document.getElementById('workspace')!;
       const wsText = ws.textContent || '';
+
+      // Forced-colors active focus-visible rule is present (A2) and renderDeltaSpan SR spans include leading space (A1)
+      expect(html).toContain('.cov-tab.active:focus-visible');
+      const srDeltaSpans = [...ws.querySelectorAll('.cov-stat-main .sr-only, .cov-val-line .sr-only')];
+      expect(srDeltaSpans.length).toBeGreaterThan(0);
+      expect(srDeltaSpans.every((s) => (s.textContent || '').startsWith(' '))).toBe(true);
 
       // Zero-delta silence: zero "= 0.0" or "= 0" clutter; no warning alert on valid comparison
       expect(wsText).not.toContain('= 0.0');
@@ -2006,14 +2017,26 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       expect(activeTab.textContent).toBe('Changed (1)');
       expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('ExpensesView.tsx');
       expect(ws.querySelectorAll('.cov-table')[1]!.textContent).not.toContain('SyncContext.tsx');
-      // Search placeholder switches to file search inside Coverage, and unmatched search never falsely says "No coverage changes"
+      // Search placeholder switches to file search inside Coverage; searching unchanged file on Changed tab offers "Show 1 match in All" (A4)
       const searchEl = document.getElementById('search-input') as HTMLInputElement;
       expect(searchEl.placeholder).toBe('Search files...');
+      searchEl.value = 'SyncContext';
+      searchEl.dispatchEvent(new Event('input'));
+      const showInAllBtn = [...ws.querySelectorAll<HTMLButtonElement>('.cov-empty-row button')].find(
+        (b) => b.textContent === 'Show 1 match in All',
+      )!;
+      expect(showInAllBtn).toBeTruthy();
+      showInAllBtn.click();
+      expect(searchEl.value).toBe('SyncContext');
+      expect(document.activeElement?.getAttribute('data-focus-key')).toBe('cov-tab-all');
+      expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('SyncContext.tsx');
+
+      // Switch back to Changed (1), test unmatched search & Clear search focus return
+      ws.querySelector<HTMLButtonElement>('[data-focus-key="cov-tab-changed"]')!.click();
       searchEl.value = 'NonExistentFile';
       searchEl.dispatchEvent(new Event('input'));
       expect(ws.textContent).toContain('No files match "NonExistentFile"');
       expect(ws.textContent).not.toContain('No coverage changes between Before and After.');
-      // Clicking Clear search restores Changed (1) with .btn affordance and returns focus to #search-input
       const clearSearchBtn = ws.querySelector<HTMLButtonElement>('td button')!;
       expect(clearSearchBtn.textContent).toBe('Clear search');
       expect(clearSearchBtn.className).toBe('btn');
@@ -2021,11 +2044,17 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       expect(document.activeElement).toBe(searchEl);
       searchEl.value = 'Expenses';
       searchEl.dispatchEvent(new Event('input'));
-      const chip = ws.querySelector<HTMLButtonElement>('.cov-chip')!;
+      const chip = ws.querySelector<HTMLButtonElement>('button.cov-chip')!;
       expect(chip.getAttribute('aria-label')).toContain('Open screen E03');
+      // Absent scenario in filtered gallery renders as non-interactive span (A3)
+      const missingChip = ws.querySelector<HTMLSpanElement>('span.cov-chip[aria-disabled="true"]')!;
+      expect(missingChip.textContent).toBe('Z99');
       chip.click();
       expect(searchEl.value).toBe('');
       expect(document.querySelector('.inspector h3')?.textContent).toBe('Expenses Feed');
+      // Chip jump moves focus into Focus inspector heading and announces via #sr-live (A3)
+      expect(document.activeElement).toBe(document.querySelector('.inspector h3'));
+      expect(document.getElementById('sr-live')?.textContent).toContain('Opened screen E03');
 
       // Leaving Coverage via rail also clears cross-domain searchQuery; table uses scope=col & scope=row
       covRailBtn.click();

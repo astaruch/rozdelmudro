@@ -1634,6 +1634,13 @@ export function buildHtml(manifest) {
       outline-offset: -2px;
       border-color: Highlight;
     }
+    .segmented button.active:focus-visible,
+    .btn.active:focus-visible,
+    .rail-item.active:focus-visible,
+    .cov-tab.active:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 2px;
+    }
     .progress-fill { background-color: Highlight; }
     .diff-overlay-svg { forced-color-adjust: none; }
   }
@@ -2244,6 +2251,13 @@ export function buildHtml(manifest) {
     sr.textContent = msg;
   };
   const setActiveScope = (nextScope) => {
+    const activeEl = document.activeElement;
+    const railSmartEl = document.getElementById('rail-smart');
+    const railFlowsEl = document.getElementById('rail-flows');
+    const wasInRail = Boolean(
+      activeEl &&
+      ((railSmartEl && railSmartEl.contains(activeEl)) || (railFlowsEl && railFlowsEl.contains(activeEl))),
+    );
     const crossingCoverage =
       (activeScope === 'smart:coverage') !== (nextScope === 'smart:coverage');
     activeScope = nextScope;
@@ -2257,6 +2271,10 @@ export function buildHtml(manifest) {
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderAll();
+    if (wasInRail) {
+      const currentRailBtn = document.querySelector('#rail-smart [aria-current="page"], #rail-flows [aria-current="page"]');
+      if (currentRailBtn && typeof currentRailBtn.focus === 'function') currentRailBtn.focus();
+    }
   };
 
   document.getElementById('search-input').addEventListener('input', (e) => {
@@ -4656,7 +4674,7 @@ export function buildHtml(manifest) {
     }
     children.push(el('span', { 'aria-hidden': delta.sr ? 'true' : false, text: delta.text }));
     if (delta.sr) {
-      children.push(el('span', { className: 'sr-only', text: delta.sr }));
+      children.push(el('span', { className: 'sr-only', text: ' ' + delta.sr }));
     }
     return el('span', { className: delta.cls }, children);
   };
@@ -4748,6 +4766,14 @@ export function buildHtml(manifest) {
     focusedId = scenarioRef.id;
     window.scrollTo({ top: 0, behavior: 'instant' });
     renderAll();
+    announceSrLive('Opened screen ' + scenarioRef.id + ': ' + scenarioRef.title);
+    const focusHeading =
+      document.querySelector('#workspace .inspector h3') ||
+      document.querySelector('#workspace h2');
+    if (focusHeading) {
+      if (!focusHeading.hasAttribute('tabindex')) focusHeading.setAttribute('tabindex', '-1');
+      if (typeof focusHeading.focus === 'function') focusHeading.focus();
+    }
   };
 
   const renderCoverageWorkspace = (ws, activeFocusKey = null) => {
@@ -5210,6 +5236,28 @@ export function buildHtml(manifest) {
           : 'No files match this filter.';
       const emptyCellChildren = [el('span', { text: emptyMsg })];
       if (q) {
+        if (covFilter !== 'all') {
+          const allMatches = inventoryRows.filter((r) => {
+            const kindLabel = COV_KIND_LABELS[r.kind] || r.kind || '';
+            return r.file.toLowerCase().includes(q) || kindLabel.toLowerCase().includes(q);
+          }).length;
+          if (allMatches > 0) {
+            emptyCellChildren.push(
+              el('button', {
+                type: 'button',
+                className: 'btn',
+                text: 'Show ' + allMatches + ' ' + (allMatches === 1 ? 'match' : 'matches') + ' in All',
+                onclick: () => {
+                  clearCovSearchAnnounceTimer();
+                  covFilter = 'all';
+                  renderWorkspace();
+                  const allTab = document.querySelector('[data-focus-key="cov-tab-all"]');
+                  if (allTab && typeof allTab.focus === 'function') allTab.focus();
+                },
+              }),
+            );
+          }
+        }
         emptyCellChildren.push(
           el('button', {
             type: 'button',
@@ -5257,14 +5305,24 @@ export function buildHtml(manifest) {
       const chips = el('div', { className: 'cov-chips' });
       const shown = scenList.slice(0, 5);
       for (const ref of shown) {
-        chips.appendChild(el('button', {
-          type: 'button',
-          className: 'cov-chip',
-          title: 'Open ' + ref.id + ' in Focus mode: ' + ref.title,
-          'aria-label': 'Open screen ' + ref.id + ': ' + ref.title,
-          text: ref.id,
-          onclick: () => jumpToScenarioFocus(ref),
-        }));
+        if (scenarioById.has(ref.id)) {
+          chips.appendChild(el('button', {
+            type: 'button',
+            className: 'cov-chip',
+            title: 'Open ' + ref.id + ' in Focus mode: ' + ref.title,
+            'aria-label': 'Open screen ' + ref.id + ': ' + ref.title,
+            text: ref.id,
+            onclick: () => jumpToScenarioFocus(ref),
+          }));
+        } else {
+          chips.appendChild(el('span', {
+            className: 'cov-chip',
+            'aria-disabled': 'true',
+            style: 'opacity:0.65;cursor:default;',
+            title: ref.id + ' not included in this filtered gallery',
+            text: ref.id,
+          }));
+        }
       }
       if (scenList.length > 5) {
         chips.appendChild(el('span', { style: 'font-size:11px;color:var(--muted);align-self:center;', text: '+' + (scenList.length - 5) }));
