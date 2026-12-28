@@ -7189,11 +7189,11 @@ export function SyncProvider({
           : null;
 
       // Cross-tab safety (F-02): if this tab is already in post-wipe no-session state (e.g. a
-      // stale Retry / Clear button) and another tab has since signed in as a new account, abort
-      // without broadcasting `rm-wipe` and adopt the live session instead of wiping the other tab.
+      // stale Retry / Clear button — including on an invite-preserving account switch) and
+      // another tab has since signed in as a new account, abort without broadcasting `rm-wipe`
+      // and adopt the live session instead of wiping the other tab.
       if (
         wipedSessionRef.current &&
-        !inviteSnap &&
         repository.mode === 'firebase' &&
         typeof repository.hasPersistedSignedInSession === 'function' &&
         repository.hasPersistedSignedInSession()
@@ -7201,6 +7201,17 @@ export function SyncProvider({
         setLastTeardown(null);
         updatePreserveRemoteConfigOnNoSession(false);
         updateWipedSession(false);
+        if (inviteSnap) {
+          setPendingInvite((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  accountSwitchError: null,
+                  accountSwitchPartialWipe: false,
+                }
+              : null,
+          );
+        }
         setAuthSubEpoch((n) => n + 1);
         void refreshAll().catch(() => undefined);
         return { fullyCleared: false, remainingDbNames: [] };

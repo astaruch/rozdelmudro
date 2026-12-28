@@ -2964,4 +2964,63 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(probe.holder.current?.pendingInvite).toBeNull();
     probe.unmount();
   });
+
+  it('enforces cross-tab F-02 stale Retry guard on invite-preserving account switches without wiping the new session', async () => {
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_invite_f02_a' });
+    const created = await baseRepo.createTrip({
+      name: 'F-02 Invite Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Partner A',
+      initialMemberNames: ['Partner B'],
+    });
+    let persistedSignedIn = false;
+    const wipeCalls: Array<{ mode?: string }> = [];
+    const firebaseRepo: TripRepository = {
+      ...baseRepo,
+      mode: 'firebase',
+      hasPersistedSignedInSession: () => persistedSignedIn,
+      wipeAndSignOut: vi.fn(async (opts) => {
+        wipeCalls.push({ mode: opts?.mode });
+        return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+      }),
+    };
+
+    const probe = renderSyncProbe(firebaseRepo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    await act(async () => {
+      await probe.holder.current!.openInviteFromLink(
+        `https://astaruch.github.io/rozdelmudro/#/t/${created.trip.id}?k=${created.inviteSecret}`,
+      );
+    });
+    await waitFor(() => {
+      expect(probe.holder.current?.pendingInvite?.preview?.tripName).toBe('F-02 Invite Trip');
+    });
+
+    // First D6-A invite switch ends in partial wipe
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+    expect(wipeCalls).toHaveLength(1);
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchPartialWipe).toBe(true);
+
+    // Partner B signs in on another tab -> Retry in Tab 1 MUST abort without calling wipeAndSignOut()
+    persistedSignedIn = true;
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+    expect(wipeCalls).toHaveLength(1);
+    expect(probe.holder.current?.isWipedSession).toBe(false);
+    expect(probe.holder.current?.pendingInvite?.tripId).toBe(created.trip.id);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchPartialWipe).toBe(false);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchError).toBeNull();
+    probe.unmount();
+  });
 });
