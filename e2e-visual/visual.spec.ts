@@ -72,6 +72,7 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
           rawCovEntries = await page.coverage.stopJSCoverage();
         } catch (err) {
           covFailed = true;
+          await page.coverage.stopJSCoverage().catch(() => {});
           rawCovEntries = [];
           if (!nonFatalCoverage) throw err;
           console.warn(`[visual-coverage] non-fatal snapshot error (${scenario.id}):`, err);
@@ -79,7 +80,7 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
       };
 
       let writeErrAfterFinally: unknown = null;
-      try {
+      const runScenario = async () => {
         if (visualMode === 'coverage') {
           await installDeterministicEnvironment(page);
           await scenario.run(page);
@@ -224,6 +225,10 @@ test.describe('Visual Scenarios (iPhone 15 · Light)', () => {
             animations: 'disabled',
           });
         }
+      };
+
+      try {
+        await runScenario();
       } catch (err) {
         covFailed = true;
         throw err;

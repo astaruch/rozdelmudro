@@ -362,6 +362,12 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
   const identicalBundle = Boolean(opts.identicalBundle);
   const filtered = Boolean(opts.filtered || headSummary?.filtered || baseSummary?.filtered);
   const filterReason = opts.filterReason || 'filtered run (--scenarios/--flows)';
+  const removedScenarioIds = Array.isArray(opts.removedScenarioIds)
+    ? opts.removedScenarioIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b))
+    : [];
 
   if (!headSummary) {
     return {
@@ -374,6 +380,7 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
       baseScenarioCount: baseSummary?.capturedCount ?? 0,
       headScenarioCount: 0,
       baseSelfCheckWarnings: baseSummary?.selfCheckFailures?.length ?? 0,
+      removedScenarioIds,
       headline: { before: null, after: null },
       areas: [],
       files: [],
@@ -525,6 +532,7 @@ export function computeCoverageDelta(baseSummary, headSummary, opts = {}) {
     baseScenarioCount: baseSummary?.capturedCount ?? 0,
     headScenarioCount: headSummary.capturedCount ?? 0,
     baseSelfCheckWarnings: baseSummary?.selfCheckFailures?.length ?? 0,
+    removedScenarioIds,
     headline: {
       before: beforeHeadline,
       after: afterHeadline,

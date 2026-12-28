@@ -504,5 +504,55 @@ describe('build-visual-coverage helpers', () => {
     const missingHead = computeCoverageDelta(null, null, { reason: 'builder crashed' });
     expect(missingHead.status).toBe('unavailable');
     expect(missingHead.reason).toBe('builder crashed');
+    expect(missingHead.removedScenarioIds).toEqual([]);
+
+    // Base removed/renamed scenarios & base self-check warnings are preserved on delta
+    const withBaseDiagnostics = computeCoverageDelta(
+      {
+        headSha: 'a1',
+        complete: false,
+        selfCheckPassed: false,
+        selfCheckFailures: [{ id: 'E01' }, { id: 'E02' }],
+        capturedCount: 90,
+        totalScenarios: 90,
+        failedCount: 0,
+        areas: [
+          {
+            area: 'src/components',
+            files: 1,
+            lines: { covered: 10, total: 10 },
+            functions: { covered: 1, total: 1 },
+            branches: { covered: 2, total: 2 },
+            uncoveredBranches: 0,
+          },
+        ],
+        files: [],
+        headline: {},
+      },
+      {
+        headSha: 'b2',
+        complete: true,
+        selfCheckPassed: true,
+        capturedCount: 90,
+        totalScenarios: 90,
+        failedCount: 0,
+        areas: [
+          {
+            area: 'src/components',
+            files: 1,
+            lines: { covered: 10, total: 10 },
+            functions: { covered: 1, total: 1 },
+            branches: { covered: 2, total: 2 },
+            uncoveredBranches: 0,
+          },
+        ],
+        files: [],
+        headline: {},
+      },
+      { removedScenarioIds: ['M09', 'E05'] },
+    );
+    expect(withBaseDiagnostics.status).toBe('ok');
+    expect(withBaseDiagnostics.baseSelfCheckWarnings).toBe(2);
+    expect(withBaseDiagnostics.removedScenarioIds).toEqual(['E05', 'M09']);
   });
 });

@@ -70,6 +70,7 @@ export interface CoverageDeltaPayload {
   baseScenarioCount: number;
   headScenarioCount: number;
   baseSelfCheckWarnings: number;
+  removedScenarioIds: string[];
   headline: {
     before: Record<string, number> | null;
     after: Record<string, number> | null;
@@ -101,6 +102,7 @@ export function computeCoverageDelta(
     filtered?: boolean;
     filterReason?: string;
     reason?: string;
+    removedScenarioIds?: readonly string[];
   },
 ): CoverageDeltaPayload;
 

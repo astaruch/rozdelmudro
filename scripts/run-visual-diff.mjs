@@ -1028,11 +1028,12 @@ async function main() {
 
           let baseSummary = null;
           let baseUnavailableReason = '';
+          let removedBaseIds = [];
           if (!isFiltered && headSummary) {
             const baseScenarioIds = loadBaseScenarioIds(baseTmpDir);
             const headScenarioIdSet = new Set(loadBaseScenarioIds(ROOT_DIR));
             const commonBaseIds = baseScenarioIds.filter((id) => headScenarioIdSet.has(id));
-            const removedBaseIds = baseScenarioIds.filter((id) => !headScenarioIdSet.has(id));
+            removedBaseIds = baseScenarioIds.filter((id) => !headScenarioIdSet.has(id));
             if (removedBaseIds.length > 0) {
               console.log(
                 `[visual] Base scenario intersection: ${commonBaseIds.length}/${baseScenarioIds.length} shared (${removedBaseIds.length} removed/renamed on HEAD: ${removedBaseIds.join(', ')})`,
@@ -1074,6 +1075,7 @@ async function main() {
             identicalBundle,
             filtered: isFiltered,
             filterReason,
+            removedScenarioIds: removedBaseIds,
             reason: !headSummary
               ? `after coverage builder exited ${headCovExit}`
               : baseUnavailableReason,
@@ -1093,13 +1095,20 @@ async function main() {
             identicalBundle,
             reason: `coverage error: ${reason.slice(0, 120)}`,
           });
-          mkdirSync(COVERAGE_DIFF_DIR, { recursive: true });
-          writeFileSync(
-            COVERAGE_DIFF_DELTA_JSON,
-            `${JSON.stringify(fallbackDelta, null, 2)}\n`,
-            'utf8',
-          );
-          diffCoverageDeltaPath = COVERAGE_DIFF_DELTA_JSON;
+          try {
+            mkdirSync(COVERAGE_DIFF_DIR, { recursive: true });
+            writeFileSync(
+              COVERAGE_DIFF_DELTA_JSON,
+              `${JSON.stringify(fallbackDelta, null, 2)}\n`,
+              'utf8',
+            );
+            diffCoverageDeltaPath = COVERAGE_DIFF_DELTA_JSON;
+          } catch (fallbackWriteErr) {
+            diffCoverageDeltaPath = '';
+            console.warn(
+              `[visual] WARNING (non-fatal): failed to write fallback coverage delta.json: ${fallbackWriteErr instanceof Error ? fallbackWriteErr.message : String(fallbackWriteErr)}`,
+            );
+          }
         }
       }
     }
