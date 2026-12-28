@@ -87,6 +87,7 @@ import {
   type TripRepository,
   type TripVersionProbeResult,
   type TripWorkspace,
+  type WipeAndSignOutOptions,
 } from './types';
 
 export const LOCAL_STORE_DB_NAME = 'rozdelmudro_local_store';
@@ -4257,9 +4258,9 @@ export function createLocalRepository(options: LocalRepositoryOptions = {}): Tri
       return { results };
     },
 
-    async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {
+    async wipeAndSignOut(options?: WipeAndSignOutOptions): Promise<WipeAllLocalDataResult> {
       await closeLocalRepositoryDb({ preserveSimulatedCloudAuth: true });
-      return wipeAllLocalData();
+      return wipeAllLocalData(options?.mode ? { mode: options.mode } : undefined);
     },
   };
 }

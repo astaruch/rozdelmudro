@@ -318,6 +318,7 @@ export interface UxLayerDictionary {
   wipeBlockedDbsLabel: string;
   inviteSwitchContinueBtn: string;
   busyClearingLabel: string;
+  busyLoggingOutLabel: string;
 
   adminPanelHeading: (count: number) => string;
   adminPanelDesc: string;
@@ -425,6 +426,16 @@ export interface UxLayerDictionary {
   walletConfirmClearBtn: string;
 
   pushAdvancedDisclosureSummary: string;
+  logOutBtn: string;
+  logoutConfirmTitle: (email: string) => string;
+  logoutConfirmTitleNoEmail: string;
+  logoutConfirmBody: string;
+  logoutConfirmDirtyBody: string;
+  logoutPushOffNote: string;
+  logoutOfflineNote: string;
+  logoutUnsavedDraftNote: string;
+  logoutPendingMergeNote: (count: number) => string;
+  logoutConfirmDiscardBtn: string;
   wipeSignedInBtn: string;
   wipeGuestBtn: string;
   wipeConfirmSignedInCleanPrompt: string;
@@ -562,9 +573,9 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowNoticeKeepOnBtn: 'Nechať snežiť',
   snowTurnedOffAnnouncement: 'Sneženie je vypnuté.',
   snowKeptOnAnnouncement: 'Sneženie zostáva zapnuté.',
-  accountSyncSafetyHeading: 'Bezpečnosť zariadenia',
+  accountSyncSafetyHeading: 'Dáta v tomto zariadení',
   deviceSafetyIntroDesc:
-    'Na požičanom alebo zdieľanom zariadení môžete kedykoľvek bezpečne vymazať lokálnu vyrovnávaciu pamäť tejto aplikácie.',
+    'Aplikáciu používate bez účtu, takže prístup k výletom je uložený len v tomto zariadení.',
   authTablistAriaLabel: 'Prihlásenie alebo vytvorenie používateľského účtu',
 
   roleAdminBadge: 'Ste správca tohto výletu',
@@ -873,6 +884,7 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   wipeBlockedDbsLabel: 'Nevymazané lokálne databázy',
   inviteSwitchContinueBtn: 'Pokračovať aj tak',
   busyClearingLabel: 'Vymazávam…',
+  busyLoggingOutLabel: 'Odhlasujem…',
 
   adminPanelHeading: (count) => `Schvaľovanie nových výletov (${count})`,
   adminPanelDesc:
@@ -1006,7 +1018,24 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   walletConfirmClearBtn: 'Potvrdiť vymazanie údajov',
 
   pushAdvancedDisclosureSummary: 'Náhľad zamknutej obrazovky a kategórie upozornení',
-  wipeSignedInBtn: 'Odhlásiť sa a vymazať dáta z tohto zariadenia',
+  logOutBtn: GLOSSARY.sk.logOut,
+  logoutConfirmTitle: (email) => `Odhlásiť sa z účtu ${email}?`,
+  logoutConfirmTitleNoEmail: 'Odhlásiť sa z účtu?',
+  logoutConfirmBody:
+    'Vaše výlety zostanú uložené vo vašom účte. Jazyk a farebný režim na tomto zariadení zostanú zachované.',
+  logoutConfirmDirtyBody:
+    'Synchronizované výlety zostanú vo vašom účte, ale neodoslané zmeny na tomto zariadení sa stratia.',
+  logoutPushOffNote: 'Upozornenia na tomto zariadení sa vypnú.',
+  logoutOfflineNote: 'Ste offline. Na opätovné prihlásenie budete potrebovať pripojenie.',
+  logoutUnsavedDraftNote: 'Máte rozpísaný neuložený formulár — pokračovaním ho zahodíte.',
+  logoutPendingMergeNote: (count) =>
+    count === 1
+      ? 'Máte 1 výlet z režimu hosťa, ktorý ešte nie je prepojený s účtom. Odhlásením ho zahodíte.'
+      : count >= 2 && count <= 4
+        ? `Máte ${count} výlety z režimu hosťa, ktoré ešte nie sú prepojené s účtom. Odhlásením ich zahodíte.`
+        : `Máte ${count} výletov z režimu hosťa, ktoré ešte nie sú prepojené s účtom. Odhlásením ich zahodíte.`,
+  logoutConfirmDiscardBtn: 'Zahodiť a odhlásiť sa',
+  wipeSignedInBtn: `${GLOSSARY.sk.logOut} a vymazať dáta z tohto zariadenia`,
   wipeGuestBtn: 'Vymazať lokálne dáta z tohto zariadenia',
   wipeConfirmSignedInCleanPrompt:
     'Odhlási vás a vymaže údaje z tohto zariadenia. Synchronizované výlety zostanú vo vašom používateľskom účte; neodoslané zmeny sa stratia.',
@@ -1168,9 +1197,9 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowNoticeKeepOnBtn: 'Nechat sněžit',
   snowTurnedOffAnnouncement: 'Sněžení je vypnuté.',
   snowKeptOnAnnouncement: 'Sněžení zůstává zapnuté.',
-  accountSyncSafetyHeading: 'Bezpečnost zařízení',
+  accountSyncSafetyHeading: 'Data v tomto zařízení',
   deviceSafetyIntroDesc:
-    'Na půjčeném nebo sdíleném zařízení můžete kdykoli bezpečně vymazat místní mezipaměť této aplikace.',
+    'Aplikaci používáte bez účtu, takže přístup k výletům je uložený jen v tomto zařízení.',
   authTablistAriaLabel: 'Přihlášení nebo vytvoření uživatelského účtu',
 
   roleAdminBadge: 'Jste správce tohoto výletu',
@@ -1479,6 +1508,7 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   wipeBlockedDbsLabel: 'Nevymazané lokální databáze',
   inviteSwitchContinueBtn: 'Pokračovat i tak',
   busyClearingLabel: 'Mažu…',
+  busyLoggingOutLabel: 'Odhlašuji…',
 
   adminPanelHeading: (count) => `Schvalování nových výletů (${count})`,
   adminPanelDesc:
@@ -1612,7 +1642,24 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   walletConfirmClearBtn: 'Potvrdit smazání údajů',
 
   pushAdvancedDisclosureSummary: 'Náhled zamčené obrazovky a kategorie upozornění',
-  wipeSignedInBtn: 'Odhlásit se a smazat data z tohoto zařízení',
+  logOutBtn: GLOSSARY.cs.logOut,
+  logoutConfirmTitle: (email) => `Odhlásit se z účtu ${email}?`,
+  logoutConfirmTitleNoEmail: 'Odhlásit se z účtu?',
+  logoutConfirmBody:
+    'Vaše výlety zůstanou uložené ve vašem účtu. Jazyk a barevný režim na tomto zařízení zůstanou zachovány.',
+  logoutConfirmDirtyBody:
+    'Synchronizované výlety zůstanou ve vašem účtu, ale neodeslané změny na tomto zařízení se ztratí.',
+  logoutPushOffNote: 'Upozornění na tomto zařízení se vypnou.',
+  logoutOfflineNote: 'Jste offline. K opětovnému přihlášení budete potřebovat připojení.',
+  logoutUnsavedDraftNote: 'Máte rozepsaný neuložený formulář — pokračováním jej zahodíte.',
+  logoutPendingMergeNote: (count) =>
+    count === 1
+      ? 'Máte 1 výlet z režimu hosta, který ještě není propojený s účtem. Odhlášením ho zahodíte.'
+      : count >= 2 && count <= 4
+        ? `Máte ${count} výlety z režimu hosta, které ještě nejsou propojené s účtem. Odhlášením je zahodíte.`
+        : `Máte ${count} výletů z režimu hosta, které ještě nejsou propojené s účtem. Odhlášením je zahodíte.`,
+  logoutConfirmDiscardBtn: 'Zahodit a odhlásit se',
+  wipeSignedInBtn: `${GLOSSARY.cs.logOut} a smazat data z tohoto zařízení`,
   wipeGuestBtn: 'Smazat lokální data z tohoto zařízení',
   wipeConfirmSignedInCleanPrompt:
     'Odhlásí vás a vymaže data z tohoto zařízení. Synchronizované výlety zůstanou ve vašem uživatelském účtu; neodeslané změny se ztratí.',
@@ -1768,9 +1815,9 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   snowNoticeKeepOnBtn: 'Keep it snowing',
   snowTurnedOffAnnouncement: 'Snow is off.',
   snowKeptOnAnnouncement: 'Snow stays on.',
-  accountSyncSafetyHeading: 'Device Safety',
+  accountSyncSafetyHeading: 'Data on this device',
   deviceSafetyIntroDesc:
-    'On a borrowed or shared device, you can safely clear this app’s local cache anytime.',
+    'You’re using the app without an account, so access to your trips is stored only on this device.',
   authTablistAriaLabel: `${GLOSSARY.en.logIn} or ${GLOSSARY.en.signUp.toLowerCase()}`,
 
   roleAdminBadge: 'You are a Trip Admin',
@@ -2068,6 +2115,7 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   wipeBlockedDbsLabel: 'Local databases not fully cleared',
   inviteSwitchContinueBtn: 'Continue anyway',
   busyClearingLabel: 'Clearing…',
+  busyLoggingOutLabel: 'Logging out…',
 
   adminPanelHeading: (count) => `Pending Trip Approvals (${count})`,
   adminPanelDesc:
@@ -2196,6 +2244,21 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   walletConfirmClearBtn: 'Confirm clear details',
 
   pushAdvancedDisclosureSummary: 'Lock-screen preview & notification categories',
+  logOutBtn: GLOSSARY.en.logOut,
+  logoutConfirmTitle: (email) => `${GLOSSARY.en.logOut} of ${email}?`,
+  logoutConfirmTitleNoEmail: `${GLOSSARY.en.logOut}?`,
+  logoutConfirmBody:
+    'Your trips stay safely in your account. Language and theme stay as set on this device.',
+  logoutConfirmDirtyBody:
+    'Synced trips stay in your account, but unsent changes on this device will be lost.',
+  logoutPushOffNote: 'Notifications on this device will be turned off.',
+  logoutOfflineNote: 'You’re offline. You’ll need an internet connection to log in again.',
+  logoutUnsavedDraftNote: 'You have an unsaved draft — continuing will discard it.',
+  logoutPendingMergeNote: (count) =>
+    count === 1
+      ? '1 guest trip on this device is not attached to your account yet. Logging out will discard it.'
+      : `${count} guest trips on this device are not attached to your account yet. Logging out will discard them.`,
+  logoutConfirmDiscardBtn: 'Discard & log out',
   wipeSignedInBtn: `${GLOSSARY.en.logOut} & clear data on this device`,
   wipeGuestBtn: 'Clear local data on this device',
   wipeConfirmSignedInCleanPrompt:

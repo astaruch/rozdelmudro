@@ -40,6 +40,7 @@ export {
   ErrorCircleIcon,
   InfoCircleIcon,
   LockIcon,
+  LogOutIcon,
   PlusIcon,
   RefreshIcon,
   ShareIcon,

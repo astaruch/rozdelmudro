@@ -342,19 +342,26 @@ test.describe('Phase 5 — Push Notification Settings, PWA Install Banner & Zero
     await expect(page.getByTestId('wallet-payment-summary')).toBeVisible();
     await expect(page.getByTestId('copy-saved-iban-btn')).toBeVisible();
 
-    await page.getByTestId('wipe-device-cache').click();
-    await expect(page.getByTestId('wipe-confirm-box')).toBeVisible();
-    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Wipe (344x882 Light)');
-    await assertWcagAA(page, 'Wallet Summary & 2-Step Wipe (344x882 Light)');
+    await expect(page.getByTestId('wipe-device-cache')).toHaveCount(0);
+    await page.getByTestId('profile-logout-btn').click();
+    await expect(page.getByTestId('profile-logout-confirm-box')).toBeVisible();
+    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Log Out (344x882 Light)');
+    await assertWcagAA(page, 'Wallet Summary & 2-Step Log Out (344x882 Light)');
 
     // Audit Dark mode across 344x882 and 1920x1080
     await page.getByTestId('theme-btn-dark').click();
-    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Wipe (344x882 Dark)');
-    await assertWcagAA(page, 'Wallet Summary & 2-Step Wipe (344x882 Dark)');
+    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Log Out (344x882 Dark)');
+    await assertWcagAA(page, 'Wallet Summary & 2-Step Log Out (344x882 Dark)');
 
     await page.setViewportSize({ width: 1920, height: 1080 });
-    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Wipe (1920x1080 Dark)');
-    await assertWcagAA(page, 'Wallet Summary & 2-Step Wipe (1920x1080 Dark)');
+    await assertNoOverflowAndTouchTargets(page, 'Wallet Summary & 2-Step Log Out (1920x1080 Dark)');
+    await assertWcagAA(page, 'Wallet Summary & 2-Step Log Out (1920x1080 Dark)');
+
+    // Confirm Log out preserves dark theme & language on this device
+    await page.getByTestId('confirm-profile-logout-btn').click();
+    await expect(page.getByTestId('profile-logout-confirm-box')).toHaveCount(0);
+    const savedTheme = await page.evaluate(() => window.localStorage.getItem('rm_theme'));
+    expect(savedTheme).toBe('dark');
   });
 
   test('verifies bundled dist/sw.js contains zero external http:// or https:// importScripts', async () => {

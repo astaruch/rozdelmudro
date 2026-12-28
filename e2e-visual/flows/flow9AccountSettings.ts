@@ -63,7 +63,7 @@ export const FLOW_9_SCENARIOS: VisualScenario[] = [
     shortLabel: 'Unverified email',
     summary: 'Profile identity card after linking email from the New Trip gate before verification.',
     nodeKind: 'state',
-    next: [{ to: 'A03', label: 'Setup wallet', kind: 'primary' }],
+    next: [{ to: 'A03', label: 'Setup wallet', kind: 'primary' }, { to: 'A08', label: 'Log out', kind: 'branch' }],
     phase: 'P2',
     componentFile: 'src/components/account/ProfileIdentityCard.tsx',
     routeHint: '#/account (unverified)',
@@ -181,12 +181,12 @@ export const FLOW_9_SCENARIOS: VisualScenario[] = [
     id: 'A07',
     flow: 9,
     flowTitle: FLOW_TITLE,
-    title: 'Device safety & diagnostics',
+    title: 'About & technical diagnostics',
     shortLabel: 'Diagnostics',
-    summary: 'Expanded technical diagnostics showing deterministic app version and account ID.',
+    summary: 'Expanded technical diagnostics inside About showing deterministic app version and account ID.',
     nodeKind: 'state',
     phase: 'P2',
-    componentFile: 'src/components/account/DeviceSafetyCard.tsx',
+    componentFile: 'src/components/AccountSettingsView.tsx',
     routeHint: '#/account (diagnostics)',
     captureMode: 'fullPage',
     run: async (page) => {
@@ -198,6 +198,33 @@ export const FLOW_9_SCENARIOS: VisualScenario[] = [
       await expect(page.getByTestId('app-version-row')).toBeVisible();
       await normalizeAppVersionRowForVisual(page);
       await expect(page.getByTestId('account-uid-row')).toBeVisible();
+    },
+  },
+  {
+    id: 'A08',
+    flow: 9,
+    flowTitle: FLOW_TITLE,
+    title: 'Signed-in Log out confirmation',
+    shortLabel: 'Log out confirm',
+    summary: 'Calm neutral 2-step Log out confirmation inside ProfileIdentityCard for a signed-in account.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/account/ProfileIdentityCard.tsx',
+    routeHint: '#/account (log out confirm)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await enableApprovalGateAsAdmin(page, 'uid_visual_admin');
+      await gotoApp(page);
+      await page.getByTestId('header-account-btn').click();
+      await expect(page.getByTestId('account-settings-view')).toBeVisible();
+      await page.getByTestId('open-signin-form-btn').click();
+      await page.getByTestId('auth-tab-create').click();
+      await page.getByTestId('account-email-input').fill('martin@example.com');
+      await page.getByTestId('account-password-input').fill('velmi-bezpecne-heslo-14');
+      await page.getByTestId('auth-email-submit-btn').click();
+      await expect(page.getByTestId('profile-logout-btn')).toBeVisible();
+      await page.getByTestId('profile-logout-btn').click();
+      await expect(page.getByTestId('profile-logout-confirm-box')).toBeVisible();
     },
   },
 ];

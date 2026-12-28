@@ -2,8 +2,12 @@ import 'fake-indexeddb/auto';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { AppHeader } from '../components/home/AppHeader';
+import { DeviceSafetyCard } from '../components/account/DeviceSafetyCard';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
+import { ProfileIdentityCard } from '../components/account/ProfileIdentityCard';
 import { PushAndInstallCard } from '../components/account/PushAndInstallCard';
+import { WipeSessionConfirm } from '../components/account/WipeSessionConfirm';
 import { FeatureFlagsProvider, writeSessionFlagOverrides } from '../flags';
 import { makeRemoteFeatureFlagsConfig } from './helpers/featureFlagFixtures';
 import type { Expense } from '../domain/types';
@@ -1283,42 +1287,145 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
     expect(await screen.findByTestId('account-transient-email')).toHaveTextContent(
       'test@example.com',
     );
-    fireEvent.click(screen.getByTestId('wipe-device-cache'));
-    fireEvent.click(await screen.findByTestId('confirm-wipe-device-btn'));
+    // Signed-in users get dedicated Log out in ProfileIdentityCard (no redundant Device Safety card)
+    expect(screen.queryByTestId('wipe-device-cache')).not.toBeInTheDocument();
+    expect(screen.getByTestId('account-diagnostics-disclosure')).toBeInTheDocument();
 
-    expect(await screen.findByTestId('wipe-partial-warning')).toBeInTheDocument();
-    expect(screen.getByTestId('wipe-partial-retry-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('wipe-remaining-dbs-row')).toHaveTextContent(
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(await screen.findByTestId('profile-logout-confirm-box')).toHaveTextContent(
+      'Log out of test@example.com?',
+    );
+    fireEvent.click(screen.getByTestId('confirm-profile-logout-btn'));
+
+    // Signed-in partial-wipe recovery surfaces cleanly on W1 with diagnostics + Retry
+    expect(await screen.findByTestId('welcome-landing-view')).toBeInTheDocument();
+    expect(await screen.findByTestId('landing-partial-teardown-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-partial-teardown-retry-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-partial-teardown-diagnostics')).toHaveTextContent(
       'firestore/[DEFAULT]/demo-rozdelmudro/main',
     );
 
-    // F-3: Clicking Retry disables the sibling wipe-device-cache button while busy
-    fireEvent.click(screen.getByTestId('wipe-partial-retry-btn'));
+    // Clicking Retry disables Continue as guest / auth submit while teardown retry is in flight
+    fireEvent.click(screen.getByTestId('landing-partial-teardown-retry-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('wipe-device-cache')).toBeDisabled();
+      expect(screen.getByTestId('continue-as-guest-btn')).toBeDisabled();
     });
     const finishRetry = releaseRetryWipe as (() => void) | null;
     finishRetry?.();
     await waitFor(() => {
-      expect(screen.getByTestId('wipe-device-cache')).not.toBeDisabled();
+      expect(screen.getByTestId('continue-as-guest-btn')).not.toBeDisabled();
     });
 
-    // F-1: User B signs in right above on ProfileIdentityCard -> stale warning, Retry & diagnostics must clear
-    fireEvent.click(await screen.findByTestId('open-signin-form-btn'));
-    fireEvent.change(await screen.findByTestId('account-email-input'), {
-      target: { value: 'user@example.com' },
-    });
-    fireEvent.change(screen.getByTestId('account-password-input'), {
-      target: { value: 'valid-passphrase-14' },
-    });
+    // User B signs in right on W1 -> stale warning, Retry & diagnostics must clear
+    const emailInput = screen.getByLabelText(/email/i, { selector: 'input' });
+    const passwordInput = screen.getByLabelText(/password/i, { selector: 'input' });
+    fireEvent.change(emailInput, { target: { value: 'user@example.com' } });
+    fireEvent.change(passwordInput, { target: { value: 'valid-passphrase-14' } });
     fireEvent.click(screen.getByTestId('auth-email-submit-btn'));
 
     await waitFor(() => {
-      expect(screen.queryByTestId('wipe-partial-warning')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('wipe-partial-retry-btn')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('wipe-remaining-dbs-row')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('landing-partial-teardown-warning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('landing-partial-teardown-retry-btn')).not.toBeInTheDocument();
     });
     expect(wipeCalls).toBe(2);
+  });
+
+  it('Profile Log out shows push-off note, warns on unsaved form drafts & offline, preserves UI prefs, and completes A->B switch cleanly', async () => {
+    window.localStorage.setItem('rm_theme', 'dark');
+    window.localStorage.setItem('rm_locale', 'en');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+    window.localStorage.setItem('rm_pwa_install_dismissed', '1');
+
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_partner_a' });
+    let activeUser: 'a' | 'b' | null = 'a';
+    const wipeModes: Array<string | undefined> = [];
+    const repo: TripRepository = {
+      ...baseRepo,
+      mode: 'firebase',
+      getCurrentUid: () => (activeUser === 'a' ? 'uid_partner_a' : activeUser === 'b' ? 'uid_partner_b' : ''),
+      getAccountStatus: async () => ({
+        uid: activeUser === 'a' ? 'uid_partner_a' : 'uid_partner_b',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: activeUser === 'a' ? 'Partner A' : 'Partner B',
+        email: activeUser === 'a' ? 'partner.a@example.com' : 'partner.b@example.com',
+        emailVerified: true,
+      }),
+      getPushStatus: async () => ({ enabled: true, token: 'tok_synth', slotId: 'slot_1' }),
+      signInEmailAccount: async () => {
+        activeUser = 'b';
+        return {
+          uid: 'uid_partner_b',
+          isAnonymous: false,
+          linkedProvider: 'email',
+          displayName: 'Partner B',
+          email: 'partner.b@example.com',
+          emailVerified: true,
+        };
+      },
+      listJoinedTrips: async () => [],
+      listJoinedTripsWithMeta: async () => ({ trips: [], source: 'server' }),
+      listMyTripRequests: async () => [],
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+      wipeAndSignOut: async (opts) => {
+        wipeModes.push(opts?.mode);
+        activeUser = null;
+        return wipeAllLocalData(opts?.mode ? { mode: opts.mode } : undefined);
+      },
+    };
+
+    window.location.hash = '#/';
+    renderApp(repo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-account-btn'));
+    expect(await screen.findByTestId('profile-logout-btn')).toBeInTheDocument();
+
+    // Dirty display name triggers unsaved draft warning inside Log out confirm
+    const displayNameInput = screen.getByTestId('global-display-name-input');
+    fireEvent.change(displayNameInput, { target: { value: 'Unsaved Partner A Edit' } });
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(await screen.findByTestId('wipe-unsaved-draft-note')).toHaveTextContent(
+      /unsaved draft/i,
+    );
+    expect(screen.getByTestId('wipe-push-off-note')).toHaveTextContent(
+      /notifications on this device will be turned off/i,
+    );
+    expect(screen.getByTestId('confirm-profile-logout-btn')).toHaveTextContent('Discard & log out');
+
+    // Cancel restores focus to Log out trigger button
+    fireEvent.click(screen.getByTestId('cancel-profile-logout-btn'));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('profile-logout-btn'));
+    });
+
+    // Reset display name -> clean neutral confirm -> Log out -> lands on W1 with prefs preserved
+    fireEvent.change(displayNameInput, { target: { value: 'Partner A' } });
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    expect(screen.queryByTestId('wipe-unsaved-draft-note')).not.toBeInTheDocument();
+    expect(screen.getByTestId('confirm-profile-logout-btn')).toHaveTextContent('Log out');
+    fireEvent.click(screen.getByTestId('confirm-profile-logout-btn'));
+
+    expect(await screen.findByTestId('welcome-landing-view')).toBeInTheDocument();
+    expect(screen.getByTestId('landing-logged-out-notice')).toHaveTextContent('You’re logged out.');
+    expect(wipeModes).toEqual(['logout']);
+    expect(window.localStorage.getItem('rm_theme')).toBe('dark');
+    expect(window.localStorage.getItem('rm_locale')).toBe('en');
+    expect(window.localStorage.getItem('rm_christmas_snow')).toBe('off');
+    expect(window.localStorage.getItem('rm_pwa_install_dismissed')).toBe('1');
+  });
+
+  it('does not show profile-logout-btn for anonymous guest or local-only users and keeps guest Data on this device card', async () => {
+    const localRepo = createLocalRepository({ uidOverride: 'uid_guest_no_logout' });
+    window.location.hash = '#/';
+    renderApp(localRepo, 'en');
+
+    fireEvent.click(await screen.findByTestId('header-account-btn'));
+    expect(await screen.findByTestId('account-settings-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-logout-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('account-sync-safety-card')).toHaveTextContent('Data on this device');
+    expect(screen.getByTestId('wipe-device-cache')).toHaveTextContent(
+      'Clear local data on this device',
+    );
   });
 
   it('enforces sessionMode="noSession" after Shared-PC wipe in Firebase mode, blocking all 4 incidental writes with zero storage mutations', async () => {
@@ -1972,5 +2079,248 @@ describe('Profile Pill, Split Auth, 5A Merge Consent, 4B Wallet Summary, Manual 
       preservedCustomCount: 0,
       skippedUnprotectedCount: 1,
     });
+  });
+
+  it('mutually excludes Log out confirm and pending guest-trip merge/discard actions (A7)', async () => {
+    let resolveMerge!: () => void;
+    const mergeSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveMerge = resolve;
+        }),
+    );
+    const logOutSpy = vi.fn(async () => ({ fullyCleared: true, remainingDbNames: [] }));
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <ProfileIdentityCard
+            cardRef={{ current: null }}
+            installBrandName="RozdelMúdro"
+            isNewTripGateOrigin={false}
+            account={{
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            }}
+            sessionMode="signedIn"
+            supportsAccountLinking
+            pendingAnonymousTransfer={{
+              prevUid: 'uid_anon_prev',
+              prevIdToken: 'tok_valid',
+              capturedAtMs: Date.now(),
+              isTokenExpired: false,
+              guestTrips: [
+                { tripId: 'trip_g1', tripName: 'Guest Trip 1', myNickname: 'A' },
+              ],
+            }}
+            showEmailForm={false}
+            authTab="signin"
+            openedFromTripGate={false}
+            wipeResetCount={0}
+            onSetShowEmailForm={() => undefined}
+            onSetAuthTab={() => undefined}
+            onUpdateGlobalDisplayName={async () => 'saved'}
+            onLinkEmailAccount={async () => ({
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            })}
+            onSignInEmailAccount={async () => ({
+              account: {
+                uid: 'uid_merge_race',
+                isAnonymous: false,
+                linkedProvider: 'email',
+                displayName: 'Partner A',
+                email: 'partner.a@example.com',
+                emailVerified: true,
+              },
+              requiresMergeDecision: false,
+            })}
+            onCompleteAnonymousTransfer={mergeSpy}
+            onSendEmailVerificationLink={async () => undefined}
+            onRefreshAccountVerification={async () => ({
+              uid: 'uid_merge_race',
+              isAnonymous: false,
+              linkedProvider: 'email',
+              displayName: 'Partner A',
+              email: 'partner.a@example.com',
+              emailVerified: true,
+            })}
+            onSendPasswordReset={async () => undefined}
+            onMaybeTriggerGoalAutoReturn={() => undefined}
+            onLogOut={logOutSpy}
+          />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    // Open Log out confirm box while Merge Consent is visible
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    const confirmLogoutBtn = await screen.findByTestId('confirm-profile-logout-btn');
+    expect(confirmLogoutBtn).not.toBeDisabled();
+
+    // Start Merge -> confirm Logout button must disable and ignore clicks while Merge is in flight
+    fireEvent.click(screen.getByTestId('merge-consent-accept-btn'));
+    expect(confirmLogoutBtn).toBeDisabled();
+    fireEvent.click(confirmLogoutBtn);
+    expect(logOutSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveMerge();
+    });
+    expect(confirmLogoutBtn).not.toBeDisabled();
+  });
+
+  it('disables Account header back, inbox, admin, and profile switcher buttons while accountBackDisabled is true (B3)', () => {
+    const baseProps = {
+      route: 'account' as const,
+      activeScreenKind: 'account' as const,
+      showAdminNav: true,
+      adminPendingCount: 2,
+      accountBackDisabled: true,
+      brandTitle: 'RozdelMúdro',
+      hasPendingInvite: false,
+      activeTrip: null,
+      isReadOnlyDemo: false,
+      isAsyncBusy: false,
+      totalInboxBadgeCount: 1,
+      inboxAriaLabel: 'Inbox',
+      profileVisibleLabel: 'Profile',
+      profileAriaLabel: 'Profile',
+      isEmailUnverified: false,
+      homeHeadingRef: { current: null },
+      onCloseAccount: () => undefined,
+      onNavigateHome: () => undefined,
+      onOpenInboxModal: () => undefined,
+      onOpenAccount: () => undefined,
+      onOpenAdmin: () => undefined,
+      onSelectTripTab: () => undefined,
+      onStartAddExpense: () => undefined,
+    };
+
+    const { rerender } = render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <AppHeader {...baseProps} accountSubView="profile" />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('account-back-btn')).toBeDisabled();
+    expect(screen.getByTestId('header-inbox-btn')).toBeDisabled();
+    expect(screen.getByTestId('header-admin-btn')).toBeDisabled();
+
+    rerender(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <AppHeader {...baseProps} accountSubView="admin" />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('account-switch-to-profile-btn')).toBeDisabled();
+  });
+
+  it('hardens WipeSessionConfirm ARIA, offline dirty copy, focus recovery, and DeviceSafetyCard confirm-time draft check (B1/B2/B4/B5)', async () => {
+    const baseConfirmProps = {
+      tone: 'neutral' as const,
+      cleanPrompt: 'Log out of user@example.com?',
+      cleanBody: 'Your trips stay safely in your account.',
+      dirtyConsequenceNote: 'Synced trips stay in your account, but unsent changes on this device will be lost.',
+      cleanConfirmLabel: 'Log out',
+      dirtyConfirmLabel: 'Discard & log out',
+      showOfflineNoteWhenClean: true,
+      isOnline: false,
+      isSyncing: false,
+      wipeBusy: false,
+      totalQueuedCount: 2,
+      totalConflictsCount: 0,
+      hasUnsavedDraft: false,
+      onSyncNow: async () => undefined,
+      onOpenConflictModal: () => undefined,
+      onConfirm: () => undefined,
+      onCancel: () => undefined,
+    };
+
+    const { rerender } = render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <WipeSessionConfirm {...baseConfirmProps} />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const box = screen.getByTestId('wipe-confirm-box');
+    // B2: region uses aria-labelledby without redundant aria-label
+    expect(box.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(box.getAttribute('aria-label')).toBeNull();
+    // B2: Cancel aria-describedby includes both prompt and body IDs
+    const cancelBtn = screen.getByTestId('cancel-wipe-device-btn');
+    const describedIds = (cancelBtn.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+    expect(describedIds).toHaveLength(2);
+    // B4: dirty consequence note warns unsent changes will be lost
+    expect(screen.getByTestId('wipe-dirty-consequence-note')).toHaveTextContent(
+      'unsent changes on this device will be lost',
+    );
+    // B5: offline dirty logout shows logoutOfflineNote (never misleading auto-send suffix)
+    const offlineHint = screen.getByTestId('wipe-offline-queued-hint');
+    expect(offlineHint).toHaveTextContent('internet connection to log in again');
+    expect(offlineHint.textContent).not.toMatch(/automatically/i);
+
+    // B4: when queued edits finish draining (2 -> 0), focus returns to Cancel
+    const confirmBtn = screen.getByTestId('confirm-wipe-device-btn');
+    confirmBtn.focus();
+    expect(document.activeElement).toBe(confirmBtn);
+    rerender(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <WipeSessionConfirm {...baseConfirmProps} isOnline totalQueuedCount={0} />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // B1: DeviceSafetyCard re-checks checkHasUnsavedDraft at confirm time and shows action-neutral draft note
+    cleanup();
+    let dirtyDraft = false;
+    const wipeSpy = vi.fn(async () => ({ fullyCleared: true, remainingDbNames: [] }));
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="en">
+          <DeviceSafetyCard
+            uid="uid_guest_b1"
+            isAnonymous
+            supportsAccountLinking
+            isOnline
+            isSyncing={false}
+            totalQueuedCount={0}
+            totalConflictsCount={0}
+            checkHasUnsavedDraft={() => dirtyDraft}
+            onSyncNow={async () => undefined}
+            onOpenConflictModal={() => undefined}
+            onWipeDeviceAndSignOut={wipeSpy}
+            onWipeAttempted={() => undefined}
+            onWipeCompleted={() => undefined}
+          />
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('wipe-device-cache'));
+    expect(screen.queryByTestId('wipe-unsaved-draft-note')).toBeNull();
+    // User dirties a form while confirm box is open -> first Confirm upgrades box instead of wiping
+    dirtyDraft = true;
+    fireEvent.click(screen.getByTestId('confirm-wipe-device-btn'));
+    expect(wipeSpy).not.toHaveBeenCalled();
+    const draftNote = await screen.findByTestId('wipe-unsaved-draft-note');
+    expect(draftNote).toHaveTextContent('You have an unsaved draft — continuing will discard it.');
+    expect(draftNote.textContent).not.toMatch(/Logging out/i);
+    // Focus moved safely back to Cancel on draft upgrade
+    expect(document.activeElement).toBe(screen.getByTestId('cancel-wipe-device-btn'));
   });
 });

@@ -39,6 +39,7 @@ import {
 
 export interface FeatureFlagsSessionGuard {
   isNoSessionNow: () => boolean;
+  shouldPreserveRemoteConfig?: () => boolean;
   wipeSeq: number;
   authEpoch: number;
   authSubEpoch: number;
@@ -72,6 +73,7 @@ export interface FeatureFlagsContextValue {
 
 const DEFAULT_SESSION_GUARD: FeatureFlagsSessionGuard = {
   isNoSessionNow: () => false,
+  shouldPreserveRemoteConfig: () => false,
   wipeSeq: 0,
   authEpoch: 0,
   authSubEpoch: 0,
@@ -106,6 +108,11 @@ export interface FeatureFlagsProviderProps {
   isNoSession?: boolean;
   /** True when a D6-A `preserveActiveInvite` flow is actively keeping an invite alive across wipe. */
   hasActivePendingInvite?: boolean;
+  /**
+   * True after an explicit preference-preserving `'logout'` so zero-PII global flags
+   * (e.g., `guestMode = false` Account-Only mode) remain active on `W1` while URL overrides still clear.
+   */
+  preserveRemoteConfigOnNoSession?: boolean;
   /** Optional initial remote config (primarily for isolated tests). */
   initialRemoteConfig?: RemoteFeatureFlagsConfig | null;
   /** Optional initial URL overrides (primarily for isolated tests). */
@@ -153,6 +160,7 @@ export function FeatureFlagsProvider({
   authSubEpoch = 0,
   isNoSession: isNoSessionProp,
   hasActivePendingInvite = false,
+  preserveRemoteConfigOnNoSession = false,
   initialRemoteConfig,
   initialUrlOverrides,
   coldHoldMs = FEATURE_FLAGS_COLD_HOLD_MS,
@@ -171,6 +179,8 @@ export function FeatureFlagsProvider({
   getSessionGuardRef.current = getSessionGuard ?? (() => DEFAULT_SESSION_GUARD);
   const hasActivePendingInviteRef = useRef(hasActivePendingInvite);
   hasActivePendingInviteRef.current = hasActivePendingInvite;
+  const preserveRemoteConfigOnNoSessionRef = useRef(preserveRemoteConfigOnNoSession);
+  preserveRemoteConfigOnNoSessionRef.current = preserveRemoteConfigOnNoSession;
   const nowFnRef = useRef(nowFn);
   nowFnRef.current = nowFn;
 
@@ -494,11 +504,18 @@ export function FeatureFlagsProvider({
       if (!uid) {
         if (guard.isNoSessionNow()) {
           if (!hasActivePendingInviteRef.current) {
-            lastCacheEnvelopeRef.current = null;
-            hasConfirmedRemoteRef.current = false;
-            remoteConfigRef.current = null;
+            const shouldPreserveRemote =
+              preserveRemoteConfigOnNoSessionRef.current ||
+              Boolean(guard.shouldPreserveRemoteConfig?.());
+            if (!shouldPreserveRemote) {
+              lastCacheEnvelopeRef.current = null;
+              hasConfirmedRemoteRef.current = false;
+              remoteConfigRef.current = null;
+              if (isMountedRef.current) {
+                setRemoteConfig(null);
+              }
+            }
             if (isMountedRef.current) {
-              setRemoteConfig(null);
               setUrlOverrides({});
             }
           }
@@ -600,16 +617,27 @@ export function FeatureFlagsProvider({
 
   // Clear in-memory remote snapshot and overrides on non-invite Shared-PC wipe
   useEffect(() => {
-    const noSession = isNoSessionProp ?? getSessionGuardRef.current().isNoSessionNow();
+    const guard = getSessionGuardRef.current();
+    const noSession = isNoSessionProp ?? guard.isNoSessionNow();
     if (noSession && !hasActivePendingInvite && initialRemoteConfig === undefined) {
-      lastCacheEnvelopeRef.current = null;
-      hasConfirmedRemoteRef.current = false;
-      remoteConfigRef.current = null;
-      setRemoteConfig(null);
+      const shouldPreserveRemote =
+        preserveRemoteConfigOnNoSession || Boolean(guard.shouldPreserveRemoteConfig?.());
+      if (!shouldPreserveRemote) {
+        lastCacheEnvelopeRef.current = null;
+        hasConfirmedRemoteRef.current = false;
+        remoteConfigRef.current = null;
+        setRemoteConfig(null);
+      }
       setUrlOverrides({});
       endColdHold();
     }
-  }, [endColdHold, hasActivePendingInvite, initialRemoteConfig, isNoSessionProp]);
+  }, [
+    endColdHold,
+    hasActivePendingInvite,
+    initialRemoteConfig,
+    isNoSessionProp,
+    preserveRemoteConfigOnNoSession,
+  ]);
 
   const isNoSession = isNoSessionProp ?? getSessionGuardRef.current().isNoSessionNow();
   const resolved = useMemo(

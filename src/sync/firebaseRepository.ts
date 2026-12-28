@@ -100,6 +100,7 @@ import {
   notifySiblingTabsToReleaseHandles,
   wipeAllLocalData,
   WIPE_BROADCAST_CHANNEL_NAME,
+  type SessionTeardownMode,
   type WipeAllLocalDataResult,
 } from '../storage';
 import { generateInviteSecret, generateRandomId } from './cryptoClient';
@@ -163,6 +164,7 @@ import {
   type SyncAccountStatus,
   type TripCreationRequest,
   type TripRepository,
+  type WipeAndSignOutOptions,
   type TripVersionProbeResult,
   type TripVersionSnapshotEvent,
   type TripWorkspace,
@@ -4017,7 +4019,8 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
       return entry.promise;
     },
 
-    async wipeAndSignOut(): Promise<WipeAllLocalDataResult> {
+    async wipeAndSignOut(options?: WipeAndSignOutOptions): Promise<WipeAllLocalDataResult> {
+      const mode: SessionTeardownMode = options?.mode ?? 'device-reset';
       activeWipeCount += 1;
       try {
         externalWipeEpoch += 1;
@@ -4036,7 +4039,7 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         }
         // Broadcast wipe to sibling tabs EARLY (before clearIndexedDbPersistence and wipeAllLocalData)
         // so sibling tabs release multi-tab Firestore/Auth handles in parallel with Tab 1 teardown.
-        notifySiblingTabsToReleaseHandles(LOCAL_TAB_ID);
+        notifySiblingTabsToReleaseHandles(LOCAL_TAB_ID, mode);
 
         if (rt) {
           if (rt.inFlightAuthPromise) {
@@ -4109,7 +4112,11 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         tripLedgerCache.clear();
         clearSyncStageDiagnostics();
         await closeLocalRepositoryDb();
-        return await wipeAllLocalData({ firebaseProjectId: config.projectId });
+        return await wipeAllLocalData({
+          firebaseProjectId: config.projectId,
+          mode,
+          skipSiblingBroadcast: true,
+        });
       } finally {
         activeWipeCount = Math.max(0, activeWipeCount - 1);
       }
