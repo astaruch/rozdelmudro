@@ -4112,7 +4112,11 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         tripLedgerCache.clear();
         clearSyncStageDiagnostics();
         await closeLocalRepositoryDb();
-        return await wipeAllLocalData({ firebaseProjectId: config.projectId, mode });
+        return await wipeAllLocalData({
+          firebaseProjectId: config.projectId,
+          mode,
+          skipSiblingBroadcast: true,
+        });
       } finally {
         activeWipeCount = Math.max(0, activeWipeCount - 1);
       }

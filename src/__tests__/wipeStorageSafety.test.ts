@@ -382,4 +382,33 @@ describe('wipeAllLocalData cooperative Firebase SDK IndexedDB safety', () => {
     expect(window.localStorage.getItem('rm_christmas_snow')).toBeNull();
     expect(window.localStorage.getItem('rm_pwa_install_dismissed')).toBeNull();
   });
+
+  it('10. skipSiblingBroadcast suppresses duplicate BroadcastChannel("rm-wipe") emission', async () => {
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    const listener =
+      typeof BroadcastChannel === 'function'
+        ? new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME)
+        : null;
+    if (listener) {
+      listener.onmessage = (ev) => {
+        if (ev.data && typeof ev.data === 'object') {
+          receivedMessages.push(ev.data as Record<string, unknown>);
+        }
+      };
+    }
+
+    try {
+      await wipeAllLocalData({
+        mode: 'logout',
+        skipSiblingBroadcast: true,
+        dbDeleteTimeoutMs: 300,
+      });
+      if (listener) {
+        await new Promise((r) => setTimeout(r, 20));
+        expect(receivedMessages).toHaveLength(0);
+      }
+    } finally {
+      listener?.close();
+    }
+  });
 });

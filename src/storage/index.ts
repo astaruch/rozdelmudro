@@ -159,6 +159,8 @@ export interface WipeAllLocalDataOptions {
   basePath?: string;
   /** Per-tab sender ID stamped onto `BroadcastChannel('rm-wipe')` so the originating tab ignores self-echoes */
   senderTabId?: string;
+  /** Skip emitting `BroadcastChannel('rm-wipe')` when the caller already broadcast early before async teardown. */
+  skipSiblingBroadcast?: boolean;
   /**
    * Teardown mode (default `'device-reset'`):
    * - `'device-reset'`: clears all app Web Storage keys including device UI preferences.
@@ -592,7 +594,9 @@ export async function wipeAllLocalData(
     clearMatchingWebStorage(globalThis.localStorage, localStorageOpts);
     clearMatchingWebStorage(globalThis.sessionStorage, sessionStorageOpts);
   }
-  notifySiblingTabsToReleaseHandles(options.senderTabId ?? LOCAL_TAB_ID, mode);
+  if (!options.skipSiblingBroadcast) {
+    notifySiblingTabsToReleaseHandles(options.senderTabId ?? LOCAL_TAB_ID, mode);
+  }
 
   // Step 2: Unsubscribe W3C PushManager FIRST (so in-flight SW pushes stop writing pointers),
   // then close/delete Outbox + FX Cache + Inbox IndexedDBs
