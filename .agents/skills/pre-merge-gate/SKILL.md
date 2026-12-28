@@ -87,8 +87,7 @@ VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 # 6. Conditional Visual Coverage & Regression Diff (iPhone 15 Light · 91 scenarios; ~3 min with up to 3 workers)
 #    Run ONLY when the branch diff matches the `paths:` filter in `.github/workflows/visual-review.yml` (honoring `!` exclusions; single source of truth).
 #    6a. Run `npm run visual:diff -- --with-coverage` (or standalone `npm run visual:coverage` + `npm run visual:diff` when checking standalone HTML coverage).
-#        `--with-coverage` runs a fast minified `rm-build-id` precheck first, collects symmetric Before/After V8 + React Fiber coverage inside `freezeClock`,
-#        uses single-pass Base-ID filtering on identical bundles, and embeds the compact `coverageDelta` payload in `visual-gallery/manifest.json`.
+#        `--with-coverage` runs a fast minified `rm-build-id` precheck first, captures screenshots & symmetric Before/After V8 + React Fiber coverage from an unminified (`--minify false`, incl. CSS) rebuild inside `freezeClock` (recorded as `captureBundle: "unminified"` in `manifest.json`), uses single-pass Base-ID filtering on identical bundles, and embeds `coverageDelta` in `visual-gallery/manifest.json`. When upgrading Vite, Tailwind, Lightning CSS, or lockfile build tooling, also run plain `npm run visual:diff` to diff the minified production CSS/JS bundle.
 #    6b. Reuse an existing `visual-gallery/manifest.json` iff ALL hold:
 #      mode === "diff" && filtered === false && working tree clean
 #      && headSha === `git rev-parse --short HEAD` (exact, so no `-dirty`)

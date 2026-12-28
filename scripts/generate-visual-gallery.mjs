@@ -60,8 +60,10 @@ function parseArgs(argv) {
     scenarios: '',
     flows: '',
     identicalBundle: false,
+    captureBundle: '',
     coverageSummary: '',
     coverageDelta: '',
+    coverageHtmlPath: '',
   };
   for (const arg of argv) {
     if (arg.startsWith('--mode=')) opts.mode = arg.slice('--mode='.length);
@@ -76,10 +78,15 @@ function parseArgs(argv) {
     else if (arg.startsWith('--scenarios=')) opts.scenarios = arg.slice('--scenarios='.length);
     else if (arg.startsWith('--flows=')) opts.flows = arg.slice('--flows='.length);
     else if (arg === '--identical-bundle=1') opts.identicalBundle = true;
-    else if (arg.startsWith('--coverage-summary=')) {
+    else if (arg.startsWith('--capture-bundle=')) {
+      const raw = arg.slice('--capture-bundle='.length);
+      opts.captureBundle = raw === 'unminified' ? 'unminified' : 'minified';
+    } else if (arg.startsWith('--coverage-summary=')) {
       opts.coverageSummary = arg.slice('--coverage-summary='.length);
     } else if (arg.startsWith('--coverage-delta=')) {
       opts.coverageDelta = arg.slice('--coverage-delta='.length);
+    } else if (arg.startsWith('--coverage-html-path=')) {
+      opts.coverageHtmlPath = arg.slice('--coverage-html-path='.length);
     }
   }
   return opts;
@@ -5397,9 +5404,15 @@ export function buildHtml(manifest) {
       }, [invTable]),
     ]));
 
+    const covFooterText =
+      MANIFEST.coverageHtmlPath === null
+        ? 'Vitest V8 HTML report: coverage/index.html (Visual V8 HTML report omitted on this run)'
+        : 'Full HTML reports (never merged — different transforms): Visual V8 → ' +
+          (MANIFEST.coverageHtmlPath || 'coverage-visual/html/index.html') +
+          ' · Vitest V8 → coverage/index.html';
     ws.appendChild(el('p', {
       className: 'flow-summary',
-      text: 'Full HTML reports (never merged — different transforms): Visual V8 → coverage-visual/html/index.html · Vitest V8 → coverage/index.html',
+      text: covFooterText,
     }));
 
     if (activeFocusKey) {
@@ -5856,12 +5869,23 @@ function main() {
       )
     : '';
 
+  const resolvedCoverageHtmlPath =
+    opts.coverageHtmlPath === 'none'
+      ? null
+      : opts.coverageHtmlPath
+        ? opts.coverageHtmlPath
+        : coverage
+          ? 'coverage-visual/html/index.html'
+          : null;
+
   const manifest = {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     mode: opts.mode,
     filtered: isFiltered,
     identicalBundle: Boolean(opts.identicalBundle),
+    captureBundle: opts.captureBundle || 'minified',
+    coverageHtmlPath: resolvedCoverageHtmlPath,
     baseRef: opts.baseRef,
     baseDisplayLabel: opts.baseLabel || fallbackBaseLabel,
     newBaseRef: baseScenarioInfo.baseRef,

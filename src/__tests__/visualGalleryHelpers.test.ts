@@ -1795,6 +1795,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
     const diagMd = buildVisualSummaryMarkdown(
       {
         summary: { total: 1, same: 1, changed: 0, newNoBaseline: 0, baseFailed: 0, failed: 0, axeTotal: 0, overflowTotal: 0, consoleErrorTotal: 0 },
+        captureBundle: 'unminified',
         scenarios: [],
         coverageDelta: {
           status: 'ok',
@@ -1830,6 +1831,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
     );
     expect(diagMd).toContain('Before scenarios excluded (2 removed/renamed in After):** `E05`, `M09`');
     expect(diagMd).toContain('Before self-check warnings:** 2');
+    expect(diagMd).toContain('Capture bundle: unminified JS & CSS');
     expect(diagMd).not.toContain('+75.0');
     expect(diagMd).not.toContain('−100.0');
     expect(diagMd).toContain('| `src/components` | 1 | 75.0% | — | 50.0% | 1 |');
@@ -2171,11 +2173,12 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       },
     );
 
-    // Case 2: Changed(0) Show all files CTA, zero-denominator guard, and Base diagnostics note
+    // Case 2: Changed(0) Show all files CTA, zero-denominator guard, dynamic coverageHtmlPath, and Base diagnostics note
     runInDom(
       {
         ...baseManifest,
         coverage: null,
+        coverageHtmlPath: 'coverage-visual/diff/head-out/html/index.html',
         coverageDelta: {
           status: 'ok',
           reason: '',
@@ -2224,6 +2227,7 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
       (ws) => {
         expect(ws.textContent).toContain('1 Before scenario excluded (removed/renamed in After: E05)');
         expect(ws.textContent).toContain('Before coverage pass reported 1 self-check warning');
+        expect(ws.textContent).toContain('Visual V8 → coverage-visual/diff/head-out/html/index.html');
         expect(ws.textContent).not.toContain('+75.0');
         expect(ws.textContent).not.toContain('−100.0');
         // Computed-CSS regression guards: numeric cells stay right-aligned and thead keeps its divider
@@ -2239,6 +2243,35 @@ describe('Workstreams A/B/C workbench helpers, display labels & generated HTML i
         showAllBtn.click();
         expect(document.activeElement?.getAttribute('data-focus-key')).toBe('cov-tab-all');
         expect(ws.querySelectorAll('.cov-table')[1]!.textContent).toContain('App.tsx');
+      },
+    );
+
+    // Case 3: coverageHtmlPath: null (--no-html) omits stale Visual V8 path from footer
+    runInDom(
+      {
+        ...baseManifest,
+        coverage: null,
+        coverageHtmlPath: null,
+        coverageDelta: {
+          status: 'ok',
+          reason: '',
+          identicalBundle: true,
+          baseSha: '1111111',
+          headSha: '2222222',
+          baseScenarioCount: 1,
+          headScenarioCount: 1,
+          headline: {
+            before: { featureVisible: 1, featurePrimary: 1, featureTotal: 1, uiVisible: 1, uiTotal: 1 },
+            after: { featureVisible: 1, featurePrimary: 1, featureTotal: 1, uiVisible: 1, uiTotal: 1 },
+          },
+          areas: [],
+          files: [],
+          summaryCounts: { changedFiles: 0, addedFiles: 0, removedFiles: 0, hasCoverageChange: false },
+        },
+      },
+      (ws) => {
+        expect(ws.textContent).toContain('Visual V8 HTML report omitted on this run');
+        expect(ws.textContent).not.toContain('coverage-visual/html/index.html');
       },
     );
   });

@@ -811,6 +811,7 @@ async function main() {
   let exitCode = 0;
   let diffCoverageSummaryPath = '';
   let diffCoverageDeltaPath = '';
+  let diffCoverageHtmlPath = '';
 
   // Acquire exclusive lock and verify port availability BEFORE wiping any outputs.
   const releaseLock = acquireRunLock(ROOT_DIR);
@@ -1082,6 +1083,9 @@ async function main() {
           });
           writeFileSync(COVERAGE_DIFF_DELTA_JSON, `${JSON.stringify(delta, null, 2)}\n`, 'utf8');
           if (headSummary) diffCoverageSummaryPath = headSumFile;
+          if (!opts.noHtml && headSummary && existsSync(resolve(COVERAGE_DIFF_HEAD_OUT, 'html', 'index.html'))) {
+            diffCoverageHtmlPath = 'coverage-visual/diff/head-out/html/index.html';
+          }
           diffCoverageDeltaPath = COVERAGE_DIFF_DELTA_JSON;
           console.log(
             `[visual] Coverage delta: status=${delta.status}, changedFiles=${delta.summaryCounts.changedFiles}, hasCoverageChange=${delta.summaryCounts.hasCoverageChange}`,
@@ -1171,6 +1175,10 @@ async function main() {
       if (diffCoverageDeltaPath) {
         genArgs.push(`--coverage-delta=${diffCoverageDeltaPath}`);
       }
+      genArgs.push(`--capture-bundle=${opts.withCoverage ? 'unminified' : 'minified'}`);
+      if (opts.withCoverage) {
+        genArgs.push(`--coverage-html-path=${diffCoverageHtmlPath || 'none'}`);
+      }
       const genStatus = await runChildProcess(process.execPath, genArgs);
       let manifestSummary = null;
       if (existsSync(GALLERY_MANIFEST_JSON)) {
@@ -1194,6 +1202,9 @@ async function main() {
       }
       console.log(`[visual] Review gallery: file://${resolve(GALLERY_DIR, 'index.html')}`);
       console.log(`[visual] Manifest JSON:  file://${GALLERY_MANIFEST_JSON}`);
+      if (diffCoverageHtmlPath) {
+        console.log(`[visual] Coverage HTML:  file://${resolve(ROOT_DIR, diffCoverageHtmlPath)}`);
+      }
     }
   } finally {
     await cleanupTempResources();

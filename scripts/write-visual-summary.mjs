@@ -126,6 +126,11 @@ export function buildVisualSummaryMarkdown(manifest, opts = {}) {
   if (manifest.identicalBundle) {
     lines.push('Before and After share an identical `rm-build-id` (single After pass).');
   }
+  if (manifest.captureBundle === 'unminified') {
+    lines.push(
+      '_Capture bundle: unminified JS & CSS (`--with-coverage` sourcemap mode); run plain `npm run visual:diff` when upgrading Vite/Tailwind/Lightning CSS or lockfile build tooling._',
+    );
+  }
   if (s.baseCrashed) {
     lines.push('- **Before pass crashed:** baseline comparison incomplete.');
   }
