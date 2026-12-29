@@ -317,7 +317,9 @@ export function formatLocalizedError(
   if (lower.includes('unsupported iban country')) return c.unsupportedIbanCountry;
   if (lower.includes('iban')) return c.invalidIban;
   if (lower.includes('bic')) return c.invalidBic;
-  if (lower.includes('revolut')) return c.invalidRevtag;
+  if (lower.includes('invalid revolut tag') || lower.includes('revolut tag must')) {
+    return c.invalidRevtag;
+  }
   if (lower.includes('twint')) return c.invalidTwint;
   if (lower.includes('weak_pin')) return c.weakPin;
   if (lower.includes('account_locked')) return c.accountLocked;

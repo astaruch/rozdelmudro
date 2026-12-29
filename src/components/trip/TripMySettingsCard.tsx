@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { buildRevolutProfileUrl } from '../../domain/payments/validators';
 import {
   isAccountProtected,
   isEffectiveMemberOwner,
@@ -31,6 +32,7 @@ import {
   Callout,
   Card,
   CheckIcon,
+  ExternalLinkIcon,
   InlineConfirm,
   InlineDisclosure,
   LockIcon,
@@ -630,6 +632,13 @@ export function TripMySettingsCard({
     </>
   );
 
+  const liveTripRevolutProfileUrl = paymentFields.revtag
+    ? buildRevolutProfileUrl(paymentFields.revtag)
+    : null;
+  const savedGlobalRevolutProfileUrl = savedPaymentTemplate.revtag
+    ? buildRevolutProfileUrl(savedPaymentTemplate.revtag)
+    : null;
+
   const paymentFormActions = (
     <InlineConfirm
       triggerLabel={uxs.tripPaymentsClearForTripBtn}
@@ -646,16 +655,31 @@ export function TripMySettingsCard({
       onConfirm={handleClearTripPayment}
       className="pt-0.5"
       extraTriggerSlot={
-        <Button
-          type="submit"
-          variant="primary"
-          busy={paymentAction === 'save-custom'}
-          busyLabel={ps.savingPaymentBtn}
-          disabled={paymentSaving && paymentAction !== 'save-custom'}
-          data-testid="save-payment-profile-btn"
-        >
-          {ps.savePaymentBtn}
-        </Button>
+        <>
+          <Button
+            type="submit"
+            variant="primary"
+            busy={paymentAction === 'save-custom'}
+            busyLabel={ps.savingPaymentBtn}
+            disabled={paymentSaving && paymentAction !== 'save-custom'}
+            data-testid="save-payment-profile-btn"
+          >
+            {ps.savePaymentBtn}
+          </Button>
+          {liveTripRevolutProfileUrl && (
+            <a
+              href={liveTripRevolutProfileUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="trip-test-revolut-link"
+              className="max-w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-sm leading-snug font-medium inline-flex items-center justify-center gap-1.5 text-center break-words [overflow-wrap:anywhere]"
+            >
+              <span>{ps.revolutTestMyLinkBtn}</span>
+              <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
+            </a>
+          )}
+        </>
       }
     />
   );
@@ -1099,7 +1123,7 @@ export function TripMySettingsCard({
                             )}
                             {savedPaymentTemplate.revtag && (
                               <div className="text-[var(--rm-text)] break-words">
-                                Revolut: @{savedPaymentTemplate.revtag}
+                                Revolut: @{savedPaymentTemplate.revtag.replace(/^@/, '')}
                               </div>
                             )}
                             {savedPaymentTemplate.twintPhone && (
@@ -1109,17 +1133,32 @@ export function TripMySettingsCard({
                             )}
                           </div>
 
-                          {onOpenAccount && (
-                            <Button
-                              variant="secondaryAccent"
-                              size="sm"
-                              data-testid="edit-global-payments-btn"
-                              onClick={() => onOpenAccount({ section: 'payments' })}
-                              className="shrink-0"
-                            >
-                              {uxs.tripPaymentsEditGlobalLink}
-                            </Button>
-                          )}
+                          <div className="min-w-0 max-w-full flex flex-wrap items-center gap-2">
+                            {onOpenAccount && (
+                              <Button
+                                variant="secondaryAccent"
+                                size="sm"
+                                data-testid="edit-global-payments-btn"
+                                onClick={() => onOpenAccount({ section: 'payments' })}
+                                className="max-w-full"
+                              >
+                                {uxs.tripPaymentsEditGlobalLink}
+                              </Button>
+                            )}
+                            {savedGlobalRevolutProfileUrl && (
+                              <a
+                                href={savedGlobalRevolutProfileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid="trip-global-test-revolut-link"
+                                className="max-w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-sm leading-snug font-medium inline-flex items-center justify-center gap-1.5 text-center break-words [overflow-wrap:anywhere]"
+                              >
+                                <span>{ps.revolutTestMyLinkBtn}</span>
+                                <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+                                <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
+                              </a>
+                            )}
+                          </div>
                         </div>
 
                         {paymentFeedback}

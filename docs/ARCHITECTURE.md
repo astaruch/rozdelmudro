@@ -128,7 +128,7 @@ flowchart LR
 | **`PAY by square`** | Slovak banks (Tatra, SLSP George, VÚB, ČSOB SK, 365, mBank SK) | LZMA-compressed XML + custom base32hex QR (`bysquare`), Mod-97 IBAN verified, offline-capable, smart-budgeted `"RozdelMudro: <Payer> - <Trip>"` (`<= 140` ASCII chars, Latin + Cyrillic transliteration). |
 | **`QR Platba` (`SPAYD`)** | Czech banks (ČS George, ČSOB CZ, Air Bank, KB, Moneta, Fio, RB) | `SPD*1.0*ACC:...*AM:...*CC:...*MSG:...`, ASCII-transliterated, `*`/`%` stripped, smart-budgeted `MSG <= 60` chars (payer preserved first). |
 | **EPC SEPA QR (`BCD` v002)** | EU SEPA banks (`AT`, `DE`, `NL`, etc.) | **Strictly `EUR`-only**; requires `holderName <= 70` chars, BIC for non-EEA SEPA (`CH`, `GB`), surrogate-safe slicing, and strict `<= 331` UTF-8 byte payload clamp (QR Version 13-M). |
-| **Revolut Deep Link** | Revolut (`iOS` / `Android` / Web) | `https://revolut.me/<revtag>/<ccy><amount>/<note>` with `^[a-zA-Z0-9._-]{1,32}$` validation and smart-budgeted `<= 40`-char `<Brand>:<Payer>-<Trip>` slug. |
+| **Revolut Deep Link** | Revolut (`iOS` / `Android` / Web) | `https://revolut.me/<revtag>?currency=<ISO>&amount=<isoMinor>&note=<encoded>` (verified on iOS Revolut app 2026-12-29; ISO 4217 minor-unit scaling `HUF ×100`, `JPY ×1`; `%20`-encoded readable `<= 40`-char note), `^[a-zA-Z0-9._-]{1,32}$` validation (with pasted `revolut.me/<tag>` extraction), inline `@Revtag`/Note/Amount copy fallbacks, bare profile link, and owner link check. |
 | **TWINT P2P Helper** | Swiss TWINT bank apps (`CHF` only) | Validated `^\+41[0-9]{9}$` + 1-tap phone, payment note, and CHF copy (with cached ECB `EUR -> CHF` preview if trip != `CHF`). |
 
 ---
