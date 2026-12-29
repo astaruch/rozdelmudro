@@ -5,7 +5,7 @@
  * bank QR standards (`PAY by square`, Czech `SPAYD 1.0`, SEPA `EPC`),
  * `revolut.me` deep links, Swiss `TWINT`, and manual transfer copy.
  *
- * Format: `<Brand>: <Payer> - <Trip>` (or compact `<Brand>:<Payer>-<Trip>` for Revolut),
+ * Format: `<Brand>: <Payer> - <Trip>` across all payment channels,
  * using smart length budgeting that preserves the brand prefix and payer name first
  * and trims only the trip name (preferring clean word boundaries) when channel limits are tight.
  */
@@ -79,19 +79,8 @@ function normalizeSegment(raw: unknown, mode: PaymentNoteMode): string {
       .trim();
   }
 
-  // `revolut` URL path segment: ASCII, no path/query/fragment delimiters, spaces -> '_'
-  const normalized = transliterateToAscii(base)
-    .replace(/[/\\?#%&]+/g, '')
-    .replace(/\s+/g, '_')
-    .replace(/[^a-zA-Z0-9._:-]/g, '')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '');
-
-  if (!normalized || /^\.+$/.test(normalized)) {
-    return '';
-  }
-
-  return normalized;
+  // `revolut` query-parameter note: clean readable ASCII (`%20`-encoded by `buildRevolutPayUrl`)
+  return transliterateToAscii(base).replace(/\s+/g, ' ').trim();
 }
 
 function trimSegmentToBudget(text: string, maxLen: number, wordBoundaryChar: string): string {
@@ -123,7 +112,7 @@ function trimSegmentToBudget(text: string, maxLen: number, wordBoundaryChar: str
  * Builds a clean, channel-safe settlement payment note with brand first and payer before trip:
  * - Standard / PAY by square / SEPA / TWINT: `RozdelMudro: <Payer> - <Trip>` (max 140)
  * - Czech SPAYD (`MSG:`): `RozdelMudro: <Payer> - <Trip>` (max 60, ASCII, `*`/`%` stripped)
- * - Revolut (`revolut.me` path): `RozdelMudro:<Payer>-<Trip>` (max 40, ASCII URL-safe)
+ * - Revolut (`?note=` query param): `RozdelMudro: <Payer> - <Trip>` (max 40, readable ASCII)
  */
 export function buildPaymentNote(input: BuildPaymentNoteInput): string {
   const mode: PaymentNoteMode = input.mode ?? 'standard';
@@ -135,9 +124,9 @@ export function buildPaymentNote(input: BuildPaymentNoteInput): string {
   const payer = normalizeSegment(input.payerName, mode);
   const trip = normalizeSegment(input.tripName, mode);
 
-  const wordBoundary = mode === 'revolut' ? '_' : ' ';
-  const brandSep = mode === 'revolut' ? ':' : ': ';
-  const payerTripSep = mode === 'revolut' ? '-' : ' - ';
+  const wordBoundary = ' ';
+  const brandSep = ': ';
+  const payerTripSep = ' - ';
 
   let result: string;
 
@@ -183,11 +172,5 @@ export function buildPaymentNote(input: BuildPaymentNoteInput): string {
     }
   }
 
-  const safeResult = sliceUtf16Safe(result, maxLen);
-
-  if (mode === 'revolut' && /^\.+$/.test(safeResult)) {
-    return '';
-  }
-
-  return safeResult;
+  return sliceUtf16Safe(result, maxLen);
 }

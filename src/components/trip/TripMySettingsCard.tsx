@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { buildRevolutProfileUrl } from '../../domain/payments/validators';
 import {
   isAccountProtected,
   isEffectiveMemberOwner,
@@ -630,34 +631,54 @@ export function TripMySettingsCard({
     </>
   );
 
+  const savedTripRevolutProfileUrl = myServerPaymentProfile?.revtag
+    ? buildRevolutProfileUrl(myServerPaymentProfile.revtag)
+    : null;
+  const savedGlobalRevolutProfileUrl = savedPaymentTemplate.revtag
+    ? buildRevolutProfileUrl(savedPaymentTemplate.revtag)
+    : null;
+
   const paymentFormActions = (
-    <InlineConfirm
-      triggerLabel={uxs.tripPaymentsClearForTripBtn}
-      triggerVariant="secondary"
-      triggerTestId="clear-payment-profile-btn"
-      confirmMessage={uxs.confirmClearTripPaymentsPrompt}
-      confirmLabel={uxs.tripPaymentsClearForTripBtn}
-      confirmTestId="confirm-clear-payment-profile-btn"
-      cancelLabel={t.homeCancel}
-      cancelTestId="cancel-clear-payment-profile-btn"
-      tone="warning"
-      busy={paymentAction === 'clear'}
-      disabled={!hasFormOrSavedTripPayments || (paymentSaving && paymentAction !== 'clear')}
-      onConfirm={handleClearTripPayment}
-      className="pt-0.5"
-      extraTriggerSlot={
-        <Button
-          type="submit"
-          variant="primary"
-          busy={paymentAction === 'save-custom'}
-          busyLabel={ps.savingPaymentBtn}
-          disabled={paymentSaving && paymentAction !== 'save-custom'}
-          data-testid="save-payment-profile-btn"
+    <div className="space-y-2">
+      <InlineConfirm
+        triggerLabel={uxs.tripPaymentsClearForTripBtn}
+        triggerVariant="secondary"
+        triggerTestId="clear-payment-profile-btn"
+        confirmMessage={uxs.confirmClearTripPaymentsPrompt}
+        confirmLabel={uxs.tripPaymentsClearForTripBtn}
+        confirmTestId="confirm-clear-payment-profile-btn"
+        cancelLabel={t.homeCancel}
+        cancelTestId="cancel-clear-payment-profile-btn"
+        tone="warning"
+        busy={paymentAction === 'clear'}
+        disabled={!hasFormOrSavedTripPayments || (paymentSaving && paymentAction !== 'clear')}
+        onConfirm={handleClearTripPayment}
+        className="pt-0.5"
+        extraTriggerSlot={
+          <Button
+            type="submit"
+            variant="primary"
+            busy={paymentAction === 'save-custom'}
+            busyLabel={ps.savingPaymentBtn}
+            disabled={paymentSaving && paymentAction !== 'save-custom'}
+            data-testid="save-payment-profile-btn"
+          >
+            {ps.savePaymentBtn}
+          </Button>
+        }
+      />
+      {savedTripRevolutProfileUrl && (
+        <a
+          href={savedTripRevolutProfileUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="trip-test-revolut-link"
+          className="max-w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-xs sm:text-sm font-medium inline-flex items-center justify-center text-center break-words [overflow-wrap:anywhere]"
         >
-          {ps.savePaymentBtn}
-        </Button>
-      }
-    />
+          {ps.revolutTestMyLinkBtn}
+        </a>
+      )}
+    </div>
   );
 
   return (
@@ -1099,7 +1120,7 @@ export function TripMySettingsCard({
                             )}
                             {savedPaymentTemplate.revtag && (
                               <div className="text-[var(--rm-text)] break-words">
-                                Revolut: @{savedPaymentTemplate.revtag}
+                                Revolut: @{savedPaymentTemplate.revtag.replace(/^@/, '')}
                               </div>
                             )}
                             {savedPaymentTemplate.twintPhone && (
@@ -1109,17 +1130,30 @@ export function TripMySettingsCard({
                             )}
                           </div>
 
-                          {onOpenAccount && (
-                            <Button
-                              variant="secondaryAccent"
-                              size="sm"
-                              data-testid="edit-global-payments-btn"
-                              onClick={() => onOpenAccount({ section: 'payments' })}
-                              className="shrink-0"
-                            >
-                              {uxs.tripPaymentsEditGlobalLink}
-                            </Button>
-                          )}
+                          <div className="min-w-0 max-w-full flex flex-wrap items-center gap-2">
+                            {savedGlobalRevolutProfileUrl && (
+                              <a
+                                href={savedGlobalRevolutProfileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid="trip-global-test-revolut-link"
+                                className="max-w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-xs sm:text-sm font-medium inline-flex items-center justify-center text-center break-words [overflow-wrap:anywhere]"
+                              >
+                                {ps.revolutTestMyLinkBtn}
+                              </a>
+                            )}
+                            {onOpenAccount && (
+                              <Button
+                                variant="secondaryAccent"
+                                size="sm"
+                                data-testid="edit-global-payments-btn"
+                                onClick={() => onOpenAccount({ section: 'payments' })}
+                                className="max-w-full"
+                              >
+                                {uxs.tripPaymentsEditGlobalLink}
+                              </Button>
+                            )}
+                          </div>
                         </div>
 
                         {paymentFeedback}
