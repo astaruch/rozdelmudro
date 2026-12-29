@@ -29,6 +29,7 @@ import {
   Button,
   Callout,
   CopyButton,
+  ExternalLinkIcon,
   copyTextWithFallback,
   ModalSheet,
   SegmentedControl,
@@ -1098,11 +1099,13 @@ export function PaymentModal({
                 {formatLocalizedError(ibanDetails.error, locale, ps.invalidPaymentDetailsError)}
               </Callout>
             )}
-            {revolutDetails && !revolutDetails.valid && (
-              <Callout variant="danger" size="xs" data-testid="payment-revolut-invalid-error">
-                {formatLocalizedError(revolutDetails.error, locale, ps.invalidPaymentDetailsError)}
-              </Callout>
-            )}
+            {revolutDetails &&
+              !revolutDetails.valid &&
+              (isValidTransferAmount || !fallbackValidation.validRevtag) && (
+                <Callout variant="danger" size="xs" data-testid="payment-revolut-invalid-error">
+                  {formatLocalizedError(revolutDetails.error, locale, ps.invalidPaymentDetailsError)}
+                </Callout>
+              )}
 
             {/* 1. Bank IBAN & Offline QR Section */}
             {ibanDetails && ibanDetails.valid && (
@@ -1357,11 +1360,13 @@ export function PaymentModal({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid="payment-revolut-link"
-                      className="w-full min-h-[44px] min-w-[44px] px-4 py-2.5 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-xs sm:text-sm font-semibold inline-flex items-center justify-center text-center"
+                      className="w-full min-h-[44px] min-w-[44px] px-4 py-2.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 text-center"
                     >
                       <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
                         {ps.revolutOpenLinkBtn(revolutDetails.revtag, formattedTransferAmount)}
                       </span>
+                      <ExternalLinkIcon className="w-4 h-4 shrink-0" />
+                      <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
                     </a>
                     <p className="text-xs text-[var(--rm-muted)] break-words">{ps.revolutHint}</p>
                   </>
@@ -1432,9 +1437,11 @@ export function PaymentModal({
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="payment-revolut-profile-link"
-                    className="w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-xs font-medium inline-flex items-center justify-center text-center break-words [overflow-wrap:anywhere]"
+                    className="w-full min-h-[44px] min-w-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium text-[var(--rm-primary-text)] underline underline-offset-4 hover:text-[var(--rm-text)] inline-flex items-center justify-center gap-1.5 text-center break-words [overflow-wrap:anywhere]"
                   >
-                    {ps.revolutOpenProfileLinkBtn}
+                    <span>{ps.revolutOpenProfileLinkBtn}</span>
+                    <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
                   </a>
                 )}
               </section>

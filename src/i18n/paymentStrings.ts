@@ -82,6 +82,7 @@ export interface PaymentDictionary {
   copiedRevtagLabel: string;
   revolutHint: string;
   revolutTestMyLinkBtn: string;
+  opensInNewTabSrOnly: string;
 
   twintSectionHeading: string;
   twintPhoneLabel: string;
@@ -186,6 +187,7 @@ const SK_PAYMENT_STRINGS: PaymentDictionary = {
   revolutHint:
     'Otvorí Revolut s predvyplnenou sumou. Pred odoslaním skontrolujte príjemcu aj sumu — ak sa neotvorí alebo nepredvyplní, použite kopírovanie nižšie.',
   revolutTestMyLinkBtn: 'Otestovať môj Revolut odkaz',
+  opensInNewTabSrOnly: ' (otvorí sa na novej karte)',
 
   twintSectionHeading: 'TWINT (+41)',
   twintPhoneLabel: 'Telefónne číslo TWINT',
@@ -296,6 +298,7 @@ const CS_PAYMENT_STRINGS: PaymentDictionary = {
   revolutHint:
     'Otevře Revolut s předvyplněnou částkou. Před odesláním zkontrolujte příjemce i částku — pokud se neotevře nebo nepředvyplní, použijte kopírování níže.',
   revolutTestMyLinkBtn: 'Otestovat můj Revolut odkaz',
+  opensInNewTabSrOnly: ' (otevře se na nové kartě)',
 
   twintSectionHeading: 'TWINT (+41)',
   twintPhoneLabel: 'Telefonní číslo TWINT',
@@ -406,6 +409,7 @@ const EN_PAYMENT_STRINGS: PaymentDictionary = {
   revolutHint:
     'Opens Revolut with the amount prefilled. Verify the recipient and amount before sending — if it does not open or prefill, copy the details below.',
   revolutTestMyLinkBtn: 'Test my Revolut link',
+  opensInNewTabSrOnly: ' (opens in a new tab)',
 
   twintSectionHeading: 'Swiss TWINT (+41)',
   twintPhoneLabel: 'TWINT Phone Number',
