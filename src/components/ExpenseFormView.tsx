@@ -165,7 +165,8 @@ function ExpenseFormInner({
     submitExpenseMutation,
   } = useSync();
 
-  const isCloudMode = repository.mode === 'firebase';
+  const isCloudMode =
+    repository.mode === 'firebase' || Boolean(repository.isApprovalGateActive);
   const seedExpense = editingExpense ?? duplicateDraftExpense;
   const trip = workspace.trip;
   const fullMembers = useMemo(
@@ -203,6 +204,8 @@ function ExpenseFormInner({
   const [addMembersRawInput, setAddMembersRawInput] = useState<string>('');
   const [participantsAddNotice, setParticipantsAddNotice] = useState<string | null>(null);
   const participantsAddTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const suppressAddModalFocusRef = useRef<boolean>(false);
+  suppressAddModalFocusRef.current = isHidden || hasPendingUnsavedNav;
 
   useEffect(() => {
     if (isHidden && addMembersModalOpen) {
@@ -1380,7 +1383,12 @@ function ExpenseFormInner({
         onSaved();
       }
     } catch (err: unknown) {
-      if (editingExpense && err instanceof SyncEngineError && err.code === 'PERMISSION_DENIED') {
+      if (
+        editingExpense &&
+        err instanceof SyncEngineError &&
+        err.code === 'PERMISSION_DENIED' &&
+        (isPinLockedReadOnly || /pin-locked/i.test(err.message))
+      ) {
         setFormError(s.pinLockReadOnlyTitle);
       } else if (
         (err instanceof SyncEngineError && err.code === 'CONFLICT') ||
@@ -1423,6 +1431,8 @@ function ExpenseFormInner({
   orderedCheckedIdsRef.current = orderedCheckedIds;
   const percentageInputMapRef = useRef<Record<string, string>>(percentageInputMap);
   percentageInputMapRef.current = percentageInputMap;
+  const exactInputMapRef = useRef<Record<string, string>>(exactInputMap);
+  exactInputMapRef.current = exactInputMap;
 
   const maxExpenseParticipants = getMaxExpenseParticipants(
     splitMode,
@@ -1466,7 +1476,7 @@ function ExpenseFormInner({
         } else if (currentMode === 'percentage') {
           const prevEven = buildEvenPercentageStrings(prevCheckedIds);
           const wasPreviouslyEven =
-            prevCheckedIds.length > 0 &&
+            prevCheckedIds.length === 0 ||
             prevCheckedIds.every(
               (id) => (percentageInputMapRef.current[id] ?? '').trim() === (prevEven[id] ?? ''),
             );
@@ -1477,6 +1487,12 @@ function ExpenseFormInner({
               ...buildEvenPercentageStrings(mergedOrder),
             }));
           } else {
+            const zeroShareMembers = newlyCheckedMembers.filter((m) => {
+              const rawVal = (percentageInputMapRef.current[m.id] ?? '').trim();
+              if (!rawVal) return true;
+              const num = Number(rawVal.replace(',', '.'));
+              return Number.isFinite(num) && num === 0;
+            });
             setPercentageInputMap((prev) => {
               const next = { ...prev };
               for (const id of newlyCheckedIds) {
@@ -1484,14 +1500,24 @@ function ExpenseFormInner({
               }
               return next;
             });
-            zeroShareHint = ams.zeroSharePercentageHint(
-              newlyCheckedMembers.map((m) => m.nickname).join(', '),
-            );
+            if (zeroShareMembers.length > 0) {
+              zeroShareHint = ams.zeroSharePercentageHint(
+                zeroShareMembers.map((m) => m.nickname).join(', '),
+              );
+            }
           }
         } else if (currentMode === 'exact') {
-          zeroShareHint = ams.zeroShareExactHint(
-            newlyCheckedMembers.map((m) => m.nickname).join(', '),
-          );
+          const zeroShareMembers = newlyCheckedMembers.filter((m) => {
+            const rawVal = (exactInputMapRef.current[m.id] ?? '').trim();
+            if (!rawVal) return true;
+            const num = Number(rawVal.replace(',', '.'));
+            return Number.isFinite(num) && num === 0;
+          });
+          if (zeroShareMembers.length > 0) {
+            zeroShareHint = ams.zeroShareExactHint(
+              zeroShareMembers.map((m) => m.nickname).join(', '),
+            );
+          }
         }
       }
     }
@@ -1928,7 +1954,7 @@ function ExpenseFormInner({
           rawInput={addMembersRawInput}
           onRawInputChange={setAddMembersRawInput}
           returnFocusRef={participantsAddTriggerRef}
-          suppressReturnFocus={isHidden || hasPendingUnsavedNav}
+          suppressReturnFocusRef={suppressAddModalFocusRef}
           onSubmitBatch={addTripMembersBatch}
           onSuccess={handleAddMembersSuccess}
           onCancel={() => {

@@ -7,7 +7,7 @@ import type { TripMember } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
 import { createLocalRepository } from '../sync/localRepository';
 import { SyncProvider, useSync } from '../sync/SyncContext';
-import type { AddTripMembersBatchResult } from '../sync/types';
+import { SyncEngineError, type AddTripMembersBatchResult } from '../sync/types';
 import { ThemeProvider } from '../theme/ThemeContext';
 
 function makeMember(id: string, nickname: string, overrides?: Partial<TripMember>): TripMember {
@@ -373,5 +373,113 @@ describe('ExpenseFormView + AddTripMembersModal integration', () => {
 
     expect(await screen.findByTestId('expense-form-error')).toHaveTextContent('najviac 20 členov');
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('does not misattribute non-PIN PERMISSION_DENIED edit errors to PIN-lock read-only', async () => {
+    window.localStorage.setItem('rm_locale', 'sk');
+    const repo = createLocalRepository({ uidOverride: 'u_edit_perm' });
+    const created = await repo.createTrip({
+      name: 'Edit Perm Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Andrej',
+      initialMemberNames: ['Tomino'],
+    });
+    const ws = await repo.getTripWorkspace(created.trip.id);
+    const mAndrej = ws.members.find((m) => m.nickname === 'Andrej')!;
+    const mTomino = ws.members.find((m) => m.nickname === 'Tomino')!;
+    const savedExpense = {
+      id: 'exp_edit_perm',
+      tripId: created.trip.id,
+      type: 'expense' as const,
+      description: 'Obed',
+      dateIso: '2026-12-30',
+      originalAmountMinor: 2000,
+      originalCurrency: 'EUR' as const,
+      fxRateToBase: 1,
+      baseAmountMinor: 2000,
+      baseCurrency: 'EUR' as const,
+      payerMemberId: mAndrej.id,
+      splitMode: 'equal' as const,
+      splitInputs: { [mAndrej.id]: 1000, [mTomino.id]: 1000 },
+      splitsBaseMinorUnits: { [mAndrej.id]: 1000, [mTomino.id]: 1000 },
+      isSoloExpense: false,
+      revision: 1,
+      createdAtIso: '2026-12-30T10:00:00.000Z',
+      updatedAtIso: '2026-12-30T10:00:00.000Z',
+      createdByMemberId: mAndrej.id,
+      createdByUid: 'u_edit_perm',
+      updatedByMemberId: mAndrej.id,
+      updatedByUid: 'u_edit_perm',
+      isDeleted: false,
+    };
+    const origCommit = repo.commitOutboxMutationTransaction.bind(repo);
+    let rejectNext = false;
+    repo.commitOutboxMutationTransaction = async (mutation) => {
+      if (rejectNext) {
+        throw new SyncEngineError('PERMISSION_DENIED', 'Membership revoked');
+      }
+      return origCommit(mutation);
+    };
+    await repo.commitOutboxMutationTransaction({
+      opId: 'op_seed',
+      tripId: created.trip.id,
+      expenseId: savedExpense.id,
+      opType: 'create',
+      authorUid: 'u_edit_perm',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: savedExpense,
+      createdAtIso: '2026-12-30T10:00:00.000Z',
+      attempts: 0,
+      status: 'pending',
+    });
+    rejectNext = true;
+
+    function EditHarness() {
+      const { activeWorkspace, selectTrip } = useSync();
+      if (!activeWorkspace) {
+        return (
+          <button
+            type="button"
+            data-testid="select-edit-perm"
+            onClick={() => void selectTrip(created.trip.id)}
+          >
+            Open
+          </button>
+        );
+      }
+      return (
+        <ExpenseFormView
+          editingExpense={savedExpense}
+          onSaved={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+    }
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="sk">
+          <SyncProvider repository={repo}>
+            <EditHarness />
+          </SyncProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      if (screen.queryByTestId('select-edit-perm')) {
+        fireEvent.click(screen.getByTestId('select-edit-perm'));
+      }
+      expect(screen.getByTestId('expense-form-view')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId('expense-description-input'), {
+      target: { value: 'Obed upravený' },
+    });
+    fireEvent.click(screen.getByTestId('submit-expense-btn'));
+
+    const errEl = await screen.findByTestId('expense-form-error');
+    expect(errEl.textContent ?? '').not.toContain('PIN');
   });
 });

@@ -19,6 +19,7 @@ export interface TripGroupViewProps {
   onReloadApp?: () => void;
   isReloadDisabled?: boolean;
   hasUnsavedDraft?: () => boolean;
+  hasPendingUnsavedNav?: boolean;
 }
 
 export function TripGroupView({
@@ -29,6 +30,7 @@ export function TripGroupView({
   onReloadApp,
   isReloadDisabled = false,
   hasUnsavedDraft,
+  hasPendingUnsavedNav = false,
 }: TripGroupViewProps) {
   const { locale, t } = useI18n();
   const uxs = getUxLayerStrings(locale);
@@ -176,6 +178,7 @@ export function TripGroupView({
             isCloudMode={isCloudMode}
             isOnline={isOnline}
             isReadOnlyDemo={isReadOnlyDemo}
+            hasPendingUnsavedNav={hasPendingUnsavedNav}
             onAddTripMembersBatch={addTripMembersBatch}
             onSetMemberAdmin={setMemberAdmin}
             onMergeMembers={mergeMembers}

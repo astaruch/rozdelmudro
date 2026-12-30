@@ -2359,6 +2359,7 @@ function AppShellContent() {
             onReloadApp={handleApplyAppUpdate}
             isReloadDisabled={!canReloadAppNow || appUpdateState.isReloading}
             hasUnsavedDraft={hasUnsavedUpdateDraft}
+            hasPendingUnsavedNav={Boolean(pendingUnsavedNav)}
           />
         ) : (
           <StatsView key={activeTrip?.id ?? 'none'} onAddExpense={handleStartAddExpense} />
@@ -2398,7 +2399,7 @@ function AppShellContent() {
           adminPendingRequests={adminPendingRequests}
           pushEnabled={pushEnabled}
           hasUnsavedExpenseDraft={() =>
-            hasUnsavedExpenseDraft() || hasUnsavedViewDraft(accountContainerRef.current)
+            hasUnsavedUpdateDraft() || hasUnsavedViewDraft(accountContainerRef.current)
           }
           onMarkItemRead={markInboxItemRead}
           onMarkAllRead={markAllInboxRead}

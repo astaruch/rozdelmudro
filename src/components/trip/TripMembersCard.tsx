@@ -31,6 +31,7 @@ export interface TripMembersCardProps {
   isCloudMode?: boolean;
   isOnline?: boolean;
   isReadOnlyDemo: boolean;
+  hasPendingUnsavedNav?: boolean;
   onAddTripMembersBatch: (tripId: string, nicknames: string[]) => Promise<AddTripMembersBatchResult>;
   onSetMemberAdmin: (tripId: string, memberId: string, makeAdmin: boolean) => Promise<unknown>;
   onMergeMembers: (tripId: string, sourceMemberId: string, targetMemberId: string) => Promise<unknown>;
@@ -48,6 +49,7 @@ export function TripMembersCard({
   isCloudMode = false,
   isOnline = true,
   isReadOnlyDemo,
+  hasPendingUnsavedNav = false,
   onAddTripMembersBatch,
   onSetMemberAdmin,
   onMergeMembers,
@@ -62,6 +64,8 @@ export function TripMembersCard({
   const [addMembersRawInput, setAddMembersRawInput] = useState<string>('');
   const [addMembersNotice, setAddMembersNotice] = useState<string | null>(null);
   const openAddMembersBtnRef = useRef<HTMLButtonElement | null>(null);
+  const suppressAddModalFocusRef = useRef<boolean>(false);
+  suppressAddModalFocusRef.current = hasPendingUnsavedNav;
   const [memberMgmtNotice, setMemberMgmtNotice] = useState<string | null>(null);
   const [memberMgmtError, setMemberMgmtError] = useState<string | null>(null);
   const [adminRoleBusyId, setAdminRoleBusyId] = useState<string | null>(null);
@@ -453,9 +457,9 @@ export function TripMembersCard({
           <p className="text-xs text-[var(--rm-muted)]">{ams.tripSettingsHelperNote}</p>
           <div role="status" aria-live="polite" data-testid="trip-members-add-status">
             {addMembersNotice && (
-              <div className="mt-1.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-start justify-between gap-2">
-                <span className="flex items-start gap-1.5 min-w-0">
-                  <CheckIcon className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <div className="mt-1.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                     {addMembersNotice}
                   </span>
@@ -683,7 +687,7 @@ export function TripMembersCard({
       )}
       </Card>
 
-      {addMembersOpen && !isReadOnlyDemo && (
+      {addMembersOpen && !isReadOnlyDemo && !hasPendingUnsavedNav && (
         <AddTripMembersModal
           tripId={trip.id}
           members={members}
@@ -694,6 +698,7 @@ export function TripMembersCard({
           rawInput={addMembersRawInput}
           onRawInputChange={setAddMembersRawInput}
           returnFocusRef={openAddMembersBtnRef}
+          suppressReturnFocusRef={suppressAddModalFocusRef}
           onSubmitBatch={onAddTripMembersBatch}
           onSuccess={handleBatchMembersAdded}
           onCancel={() => {

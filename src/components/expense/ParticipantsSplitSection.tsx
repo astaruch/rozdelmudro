@@ -372,7 +372,9 @@ export function ParticipantsSplitSection({
         role="group"
         aria-labelledby="expense-participants-label"
         className={
-          splitMode === 'equal' ? 'grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-2' : 'space-y-1.5 pb-2'
+          splitMode === 'equal'
+            ? `grid grid-cols-1 sm:grid-cols-2 gap-1.5${canAddMembers ? '' : ' pb-2'}`
+            : `space-y-1.5${canAddMembers ? '' : ' pb-2'}`
         }
       >
         {displayedMembers.map((member) => {
@@ -543,9 +545,9 @@ export function ParticipantsSplitSection({
           </Button>
           <div role="status" aria-live="polite" data-testid="expense-add-members-status">
             {addMembersNotice && (
-              <div className="mt-2 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-start justify-between gap-2">
-                <span className="flex items-start gap-1.5 min-w-0">
-                  <CheckIcon className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <div className="mt-2 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                     {addMembersNotice}
                   </span>
