@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { isForbiddenObjectKey } from '../../domain/math';
+import { buildRevolutProfileUrl } from '../../domain/payments/validators';
 import type { SavedPaymentTemplate } from '../../domain/types';
 import { formatLocalizedError } from '../../i18n/errorMessages';
 import { useI18n } from '../../i18n/I18nContext';
@@ -14,7 +15,15 @@ import {
   PaymentFieldsForm,
   type PaymentFieldsValues,
 } from '../shared/PaymentFieldsForm';
-import { Button, Callout, Card, CheckIcon, CopyButton, InlineConfirm } from '../ui';
+import {
+  Button,
+  Callout,
+  Card,
+  CheckIcon,
+  CopyButton,
+  ExternalLinkIcon,
+  InlineConfirm,
+} from '../ui';
 
 export interface GlobalPaymentCardProps {
   cardRef?: RefObject<HTMLDivElement | null>;
@@ -553,6 +562,24 @@ export function GlobalPaymentCard({
                   testId="copy-saved-iban-btn"
                 />
               )}
+              {savedPaymentTemplate.revtag &&
+                (() => {
+                  const revolutProfileUrl = buildRevolutProfileUrl(savedPaymentTemplate.revtag);
+                  if (!revolutProfileUrl) return null;
+                  return (
+                    <a
+                      href={revolutProfileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="wallet-test-revolut-link"
+                      className="max-w-full min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-sm leading-snug font-medium inline-flex items-center justify-center gap-1.5 text-center break-words [overflow-wrap:anywhere]"
+                    >
+                      <span>{ps.revolutTestMyLinkBtn}</span>
+                      <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
+                    </a>
+                  );
+                })()}
               <Button
                 ref={editPaymentsBtnRef}
                 variant="secondary"

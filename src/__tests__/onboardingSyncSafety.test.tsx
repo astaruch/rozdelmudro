@@ -1061,6 +1061,73 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(remaining[0]?.status).toBe('queued');
   });
 
+  it('skips committing another authorUid edit before invoking commitOutboxMutationTransaction even when Partner B has write access', async () => {
+    const makeExp = (id: string, uid: string) => ({
+      id,
+      tripId: 'trip_partner_shared',
+      type: 'expense' as const,
+      description: `Expense ${id}`,
+      originalAmountMinor: 1800,
+      originalCurrency: 'EUR' as const,
+      fxRateToBase: 1,
+      fxRateSource: 'same-currency' as const,
+      baseAmountMinor: 1800,
+      payerMemberId: 'm_1',
+      splitMode: 'equal' as const,
+      splitInputs: { m_1: 1 },
+      splitsBaseMinorUnits: { m_1: 1800 },
+      expenseDate: '2026-06-03',
+      revision: 1,
+      createdAtIso: '2026-06-03T10:00:00.000Z',
+      updatedAtIso: '2026-06-03T10:00:00.000Z',
+      createdByMemberId: 'm_1',
+      createdByUid: uid,
+      updatedByMemberId: 'm_1',
+      updatedByUid: uid,
+      isDeleted: false,
+    });
+
+    await enqueueOutboxMutation({
+      opId: 'op_partner_a',
+      tripId: 'trip_partner_shared',
+      expenseId: 'exp_partner_a',
+      authorUid: 'uid_partner_a',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: makeExp('exp_partner_a', 'uid_partner_a'),
+    });
+    await enqueueOutboxMutation({
+      opId: 'op_partner_b',
+      tripId: 'trip_partner_shared',
+      expenseId: 'exp_partner_b',
+      authorUid: 'uid_partner_b',
+      opType: 'create',
+      baseRevision: 0,
+      baseSnapshot: null,
+      proposedExpense: makeExp('exp_partner_b', 'uid_partner_b'),
+    });
+
+    const commitSpy = vi.fn<TripRepository['commitOutboxMutationTransaction']>(async (mutation) => ({
+      status: 'committed',
+      expense: mutation.proposedExpense,
+    }));
+    const sharedTripRepo = createFirebaseMockRepo({
+      getCurrentUid: () => 'uid_partner_b',
+      commitOutboxMutationTransaction: commitSpy,
+    });
+
+    const report = await drainTripOutbox('trip_partner_shared', sharedTripRepo);
+    expect(report.committedCount).toBe(1);
+    expect(report.errors).toHaveLength(1);
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(commitSpy.mock.calls[0]?.[0]?.opId).toBe('op_partner_b');
+
+    const remaining = await getOutboxMutationsForTrip('trip_partner_shared');
+    expect(remaining.map((m) => m.opId)).toEqual(['op_partner_a']);
+    expect(remaining[0]?.status).toBe('queued');
+  });
+
   it('R-03: signInEmailAccount clears prior guest trips on post-login read error and marks bootPhase degraded on timeout', async () => {
     // 1. Prior guest trips must NOT leak onto Account B when post-login listJoinedTripsWithMeta fails
     let activeUid = 'uid_guest_r03';
@@ -2752,5 +2819,275 @@ describe('Branch 2 Slice 2B-1 — Sync & Auth Safety Layer (Firebase Mode)', () 
     expect(rSibling.holder.current?.activeWorkspace).toBeNull();
     expect(window.location.hash).not.toContain('trip_a_r303');
     rSibling.unmount();
+  });
+
+  it('plumbs mode: "logout", keeps fullResetEventCount unchanged, blocks cross-tab stale Retry, rejects mutations mid-wipe, and fails closed on teardown errors', async () => {
+    const wipeCalls: Array<{ mode?: string } | undefined> = [];
+    let persistedSignedIn = false;
+    let shouldThrowOnWipe = false;
+    let holdWipeResolve: (() => void) | null = null;
+    const tripA = makeOverview('trip_logout_a', 'Tatry', 'uid_partner_a');
+
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => 'uid_partner_a',
+      hasPersistedSignedInSession: () => persistedSignedIn,
+      getAccountStatus: async () => ({
+        uid: 'uid_partner_a',
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner A',
+        email: 'partner.a@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => [tripA],
+      listJoinedTripsWithMeta: async () => ({
+        trips: [tripA],
+        fromCache: false,
+        source: 'server',
+      }),
+      wipeAndSignOut: async (opts) => {
+        wipeCalls.push(opts);
+        if (holdWipeResolve) {
+          await new Promise<void>((resolve) => {
+            const done = holdWipeResolve;
+            holdWipeResolve = () => {
+              done?.();
+              resolve();
+            };
+          });
+        }
+        if (shouldThrowOnWipe) {
+          throw new Error('Synthetic teardown crash');
+        }
+        return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+      },
+    });
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => {
+      expect(probe.holder.current?.account.uid).toBe('uid_partner_a');
+      expect(probe.holder.current?.trips).toHaveLength(1);
+    });
+
+    // 1. Mid-wipe mutation must be rejected while isWipingRef is true
+    let releaseWipe!: () => void;
+    holdWipeResolve = () => undefined;
+    const heldPromise = new Promise<void>((resolve) => {
+      releaseWipe = resolve;
+    });
+    const origWipe = repo.wipeAndSignOut;
+    repo.wipeAndSignOut = async (opts) => {
+      wipeCalls.push(opts);
+      await heldPromise;
+      return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+    };
+
+    let logoutPromise!: Promise<unknown>;
+    act(() => {
+      logoutPromise = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+    });
+    await expect(
+      probe.holder.current!.renameTrip('trip_logout_a', 'Should Be Rejected'),
+    ).rejects.toThrow(/teardown is in progress/i);
+
+    releaseWipe();
+    await act(async () => {
+      await logoutPromise;
+    });
+    repo.wipeAndSignOut = origWipe;
+    holdWipeResolve = null;
+
+    expect(wipeCalls[0]).toEqual({ mode: 'logout' });
+    expect(probe.holder.current?.wipeEventCount).toBe(1);
+    expect(probe.holder.current?.fullResetEventCount).toBe(0);
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.lastTeardown).toMatchObject({
+      mode: 'logout',
+      fullyCleared: false,
+      remainingDbNames: ['firestore/[DEFAULT]/demo/main'],
+      source: 'local',
+    });
+
+    // 2. Cross-tab safety (F-02): if Partner B signed in on another tab (rm_had_signed_in_session_v1 = '1'),
+    //    Retry from this no-session tab must abort WITHOUT calling repository.wipeAndSignOut()
+    const callsBeforeRetry = wipeCalls.length;
+    persistedSignedIn = true;
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+    });
+    expect(wipeCalls.length).toBe(callsBeforeRetry);
+    expect(probe.holder.current?.lastTeardown).toBeNull();
+    expect(probe.holder.current?.isWipedSession).toBe(false);
+
+    // 3. Fail-closed state reset when repository.wipeAndSignOut() throws
+    persistedSignedIn = false;
+    shouldThrowOnWipe = true;
+    await act(async () => {
+      await expect(
+        probe.holder.current!.wipeDeviceAndSignOut({ mode: 'device-reset' }),
+      ).rejects.toThrow('Synthetic teardown crash');
+    });
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.trips).toEqual([]);
+    expect(probe.holder.current?.fullResetEventCount).toBe(1);
+    expect(probe.holder.current?.lastTeardown?.fullyCleared).toBe(false);
+    expect(probe.holder.current?.lastTeardown?.error).toBeInstanceOf(Error);
+    probe.unmount();
+  });
+
+  it('does not snapshot a failed/preview-less invite on preserveActiveInvite wipe (prevents infinite checking spinner)', async () => {
+    const repo = createLocalRepository({ uidOverride: 'uid_failed_invite_wipe' });
+    repo.previewInvite = vi.fn(async () => {
+      throw new Error('Invite expired');
+    });
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    await act(async () => {
+      await probe.holder.current!.openInviteFromLink(
+        'https://astaruch.github.io/rozdelmudro/#/t/trip_bad_inv?k=expiredsecret',
+      );
+    });
+    await waitFor(() => {
+      expect(probe.holder.current?.pendingInvite?.preview).toBeNull();
+      expect(probe.holder.current?.pendingInvite?.error).toBeTruthy();
+    });
+
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+
+    expect(probe.holder.current?.pendingInvite).toBeNull();
+    probe.unmount();
+  });
+
+  it('enforces cross-tab F-02 stale Retry guard on invite-preserving account switches without wiping the new session', async () => {
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_invite_f02_a' });
+    const created = await baseRepo.createTrip({
+      name: 'F-02 Invite Trip',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Partner A',
+      initialMemberNames: ['Partner B'],
+    });
+    let persistedSignedIn = false;
+    const wipeCalls: Array<{ mode?: string }> = [];
+    const firebaseRepo: TripRepository = {
+      ...baseRepo,
+      mode: 'firebase',
+      hasPersistedSignedInSession: () => persistedSignedIn,
+      wipeAndSignOut: vi.fn(async (opts) => {
+        wipeCalls.push({ mode: opts?.mode });
+        return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+      }),
+    };
+
+    const probe = renderSyncProbe(firebaseRepo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    await act(async () => {
+      await probe.holder.current!.openInviteFromLink(
+        `https://astaruch.github.io/rozdelmudro/#/t/${created.trip.id}?k=${created.inviteSecret}`,
+      );
+    });
+    await waitFor(() => {
+      expect(probe.holder.current?.pendingInvite?.preview?.tripName).toBe('F-02 Invite Trip');
+    });
+
+    // First D6-A invite switch ends in partial wipe
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+    expect(wipeCalls).toHaveLength(1);
+    expect(probe.holder.current?.isWipedSession).toBe(true);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchPartialWipe).toBe(true);
+
+    // Partner B signs in on another tab -> Retry in Tab 1 MUST abort without calling wipeAndSignOut()
+    persistedSignedIn = true;
+    await act(async () => {
+      await probe.holder.current!.wipeDeviceAndSignOut({
+        mode: 'logout',
+        preserveActiveInvite: true,
+      });
+    });
+    expect(wipeCalls).toHaveLength(1);
+    expect(probe.holder.current?.isWipedSession).toBe(false);
+    expect(probe.holder.current?.pendingInvite?.tripId).toBe(created.trip.id);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchPartialWipe).toBe(false);
+    expect(probe.holder.current?.pendingInvite?.accountSwitchError).toBeNull();
+    probe.unmount();
+  });
+
+  it('deduplicates overlapping wipeDeviceAndSignOut calls and fences mid-wipe mutations', async () => {
+    const baseRepo = createLocalRepository({ uidOverride: 'uid_a9_fence' });
+    let releaseWipe!: () => void;
+    const wipePromiseGate = new Promise<void>((resolve) => {
+      releaseWipe = resolve;
+    });
+    const wipeSpy = vi.fn(async () => {
+      await wipePromiseGate;
+      return { fullyCleared: true, remainingDbNames: [] };
+    });
+    const createSpy = vi.fn(baseRepo.createTrip.bind(baseRepo));
+    const unregisterSpy = vi.fn(async () => undefined);
+    const savePrefsSpy = vi.fn(async (p: Parameters<NonNullable<TripRepository['saveNotificationPreferences']>>[0]) => p);
+
+    const repo: TripRepository = {
+      ...baseRepo,
+      wipeAndSignOut: wipeSpy,
+      createTrip: createSpy,
+      unregisterPushToken: unregisterSpy,
+      saveNotificationPreferences: savePrefsSpy,
+    };
+
+    const probe = renderSyncProbe(repo);
+    await waitFor(() => expect(probe.holder.current?.bootPhase).toBe('ready'));
+
+    let firstWipe!: Promise<unknown>;
+    let secondWipe!: Promise<unknown>;
+    act(() => {
+      firstWipe = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'logout' });
+      secondWipe = probe.holder.current!.wipeDeviceAndSignOut({ mode: 'device-reset' });
+    });
+    expect(firstWipe).toBe(secondWipe);
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      probe.holder.current!.createTrip({
+        name: 'Blocked Mid-Wipe Trip',
+        baseCurrency: 'EUR',
+        creatorNickname: 'A',
+        initialMemberNames: ['B'],
+      }),
+    ).rejects.toThrow(/teardown is in progress/i);
+    await expect(probe.holder.current!.disablePushNotifications()).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+    await expect(
+      probe.holder.current!.saveNotificationPreferences(probe.holder.current!.notificationPrefs),
+    ).rejects.toThrow(/teardown is in progress/i);
+    await expect(probe.holder.current!.applySavedPaymentsToActiveTrips({})).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+    await expect(probe.holder.current!.resolveConflict('op_blocked', 'keep-server')).rejects.toThrow(
+      /teardown is in progress/i,
+    );
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(unregisterSpy).not.toHaveBeenCalled();
+    expect(savePrefsSpy).not.toHaveBeenCalled();
+
+    releaseWipe();
+    await act(async () => {
+      await firstWipe;
+    });
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+    probe.unmount();
   });
 });

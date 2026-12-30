@@ -245,6 +245,11 @@ function AppShellContent() {
     isNoSession,
     authRevokedNoSession,
     wipeEventCount,
+    fullResetEventCount,
+    siblingWipeEventCount,
+    lastTeardown,
+    clearLastTeardown,
+    wipeDeviceAndSignOut,
     guestHomeEntered,
     enterGuestHome,
     leaveGuestHome,
@@ -739,10 +744,28 @@ function AppShellContent() {
       setPendingAdminDeepLink(null);
       setAccountSubView('profile');
       mountedAdminNavSeqRef.current = null;
+      setDismissedMissingPayKeys({});
+      setGuestWelcomeDismissed(false);
+      setEditingExpense(null);
+      setDuplicatingExpense(null);
+      setCreateOpen(false);
+      setNewTripName('');
+      setNewTripCurrency('EUR');
+      setNewTripCreator('');
+      setCreatorTouched(false);
+      setNewTripMembers('');
+      setCreateTripError(null);
+      setSubmittedRequestBanner(null);
+      setGlobalMergeError(null);
+    }
+  }, [wipeEventCount]);
+
+  useEffect(() => {
+    if (fullResetEventCount > 0) {
       resetSnowPreferenceMemory();
       setSnowAnnouncement('');
     }
-  }, [wipeEventCount]);
+  }, [fullResetEventCount]);
 
   // Resolve pending cold `#/account` admin deep-link once adminCheckStatus settles (latched per navSeq)
   useEffect(() => {
@@ -1010,6 +1033,30 @@ function AppShellContent() {
       lastPreAuthEntryScreenRef.current = null;
     }
   }, [activeScreenKind, authTransition]);
+
+  const activeScreenKindRef = useRef<ActiveScreenKind>(activeScreenKind);
+  activeScreenKindRef.current = activeScreenKind;
+
+  useLayoutEffect(() => {
+    if (siblingWipeEventCount > 0) {
+      shouldFocusEntryHeadingRef.current = true;
+      setOpenedAccountFromTripGate(false);
+      setAccountAuthOrigin('profile-pill');
+      setAccountInitialAuthTab(null);
+      setAccountInitialSection(null);
+      setRoute('home');
+      const currentKind = activeScreenKindRef.current;
+      if (
+        currentKind === 'landing' ||
+        currentKind === 'guest-home' ||
+        currentKind === 'signed-empty' ||
+        currentKind === 'degraded'
+      ) {
+        shouldFocusEntryHeadingRef.current = false;
+        entryHeadingRef.current?.focus();
+      }
+    }
+  }, [siblingWipeEventCount]);
 
   useLayoutEffect(() => {
     if (!shouldFocusEntryHeadingRef.current) return;
@@ -1873,6 +1920,7 @@ function AppShellContent() {
         adminPendingCount={adminPendingRequests.length}
         inviteNeedsAccountHeader={isInviteErrorOrHydrateFailed}
         inviteBackDisabled={pendingInvite?.phase === 'switching-account'}
+        accountBackDisabled={isWiping}
         brandTitle={brandTitle}
         hasPendingInvite={Boolean(pendingInvite)}
         activeTrip={activeTrip}
@@ -2044,10 +2092,12 @@ function AppShellContent() {
               />
             ) : (
               <AccountSettingsView
+                hasPendingInvite={Boolean(pendingInvite)}
                 autoOpenEmailLink={openAccountForEmailLink}
                 authOrigin={accountAuthOrigin}
                 initialAuthTab={accountInitialAuthTab}
                 initialSection={accountInitialSection}
+                checkHasUnsavedDraft={hasUnsavedUpdateDraft}
                 isUpdatingApp={appUpdateState.isReloading}
                 headingRef={accountHeadingRef}
                 onAutoOpenHandled={handleAutoOpenEmailHandled}
@@ -2061,6 +2111,7 @@ function AppShellContent() {
                   setRoute('home');
                 }}
                 onWiped={() => {
+                  shouldFocusEntryHeadingRef.current = true;
                   setOpenedAccountFromTripGate(false);
                   setAccountAuthOrigin('profile-pill');
                   setAccountInitialAuthTab(null);
@@ -2111,11 +2162,18 @@ function AppShellContent() {
             brandTitle={brandTitle}
             authRevokedNoSession={authRevokedNoSession}
             authTransition={authTransition}
+            isWiping={isWiping}
+            isUpdatingApp={appUpdateState.isReloading}
             wipeEventCount={wipeEventCount}
+            lastTeardown={lastTeardown}
             pendingAnonymousTransfer={pendingAnonymousTransfer}
             deniedDeepLink={deniedDeepLink}
             headingRef={entryHeadingRef}
             onDismissDeniedDeepLink={dismissDeniedDeepLink}
+            onClearLastTeardown={clearLastTeardown}
+            onRetryTeardown={() =>
+              wipeDeviceAndSignOut({ mode: lastTeardown?.mode ?? 'logout' })
+            }
             onLinkEmailAccount={linkEmailAccount}
             onSignInEmailAccount={signInEmailAccount}
             onSendPasswordReset={sendPasswordReset}
@@ -2391,6 +2449,7 @@ function SyncFeatureFlagsBridge({ children }: { children: React.ReactNode }) {
       authSubEpoch={sync.authSubEpoch}
       isNoSession={sync.isNoSession}
       hasActivePendingInvite={Boolean(sync.pendingInvite)}
+      preserveRemoteConfigOnNoSession={sync.preserveRemoteConfigOnNoSession}
     >
       {children}
     </FeatureFlagsProvider>

@@ -136,8 +136,10 @@ export function PaymentFieldsForm({
             data-testid={`${testIdPrefix}-revtag-input`}
             type="text"
             autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
-            maxLength={33}
+            maxLength={120}
             disabled={disabled}
             value={values.revtag}
             onChange={(e) => onChange({ revtag: e.target.value })}

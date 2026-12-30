@@ -30,6 +30,9 @@ export interface OnboardingDictionary {
   landingOrDivider: string;
   landingInviteOnlyNote: string;
   authRevokedNotice: string;
+  loggedOutNotice: string;
+  logoutPartialNotice: string;
+  logoutNotFinishedNotice: string;
   continueAsGuestBtn: string;
   compareOptionsBtn: string;
   compareTitle: string;
@@ -171,6 +174,11 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'alebo',
   landingInviteOnlyNote: 'Výlety zakladá správca výletu — pripojíte sa cez pozývací odkaz.',
   authRevokedNotice: 'Vaša relácia skončila — prihláste sa znova.',
+  loggedOutNotice: 'Odhlásenie prebehlo úspešne.',
+  logoutPartialNotice:
+    'Odhlásenie prebehlo, ale časť dát v tomto zariadení zostala. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
+  logoutNotFinishedNotice:
+    'Odhlásenie sa nepodarilo dokončiť. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
   continueAsGuestBtn: GLOSSARY.sk.continueAsGuest,
   compareOptionsBtn: 'Porovnať možnosti',
   compareTitle: 'Bez účtu, PIN alebo účet?',
@@ -299,7 +307,7 @@ const SK_ONBOARDING_STRINGS: OnboardingDictionary = {
         : '';
     return `Vymaže všetky lokálne dáta z režimu hosťa z tohto prehliadača (vrátane neodoslaných zmien) a zostanete na pozvánke na výlet ${tripName}.${otherTripsSentence} Meno bez PIN kódu si neskôr znova otvoríte priamo cez pozývací odkaz (pri mene s PIN kódom zadajte svoj 4-miestny PIN, prípadne vám ho resetuje správca výletu).`;
   },
-  switchAccountConfirmBtn: 'Odhlásiť a zmeniť účet',
+  switchAccountConfirmBtn: `${GLOSSARY.sk.logOut} a prepnúť účet`,
   switchGuestConfirmBtn: 'Vymazať reláciu a pokračovať',
   switchingAccountBody: 'Odhlasujem a pripravujem pozvánku…',
   step2Title: 'Ktoré meno je vaše?',
@@ -366,6 +374,11 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'nebo',
   landingInviteOnlyNote: 'Výlety zakládá správce výletu — připojíte se přes zvací odkaz.',
   authRevokedNotice: 'Vaše relace skončila — přihlaste se znovu.',
+  loggedOutNotice: 'Odhlášení proběhlo úspěšně.',
+  logoutPartialNotice:
+    'Odhlášení proběhlo, ale část dat v tomto zařízení zůstala. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
+  logoutNotFinishedNotice:
+    'Odhlášení se nepodařilo dokončit. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
   continueAsGuestBtn: GLOSSARY.cs.continueAsGuest,
   compareOptionsBtn: 'Porovnat možnosti',
   compareTitle: 'Bez účtu, PIN nebo účet?',
@@ -494,7 +507,7 @@ const CS_ONBOARDING_STRINGS: OnboardingDictionary = {
         : '';
     return `Vymaže všechna lokální data z režimu hosta z tohoto prohlížeče (včetně neodeslaných změn) a zůstanete na pozvánce na výlet ${tripName}.${otherTripsSentence} Ke jménu bez PIN kódu se později vrátíte přímo přes zvací odkaz (u jména s PIN kódem zadejte svůj 4místný PIN nebo požádejte správce výletu o reset).`;
   },
-  switchAccountConfirmBtn: 'Odhlásit a změnit účet',
+  switchAccountConfirmBtn: `${GLOSSARY.cs.logOut} a přepnout účet`,
   switchGuestConfirmBtn: 'Vymazat relaci a pokračovat',
   switchingAccountBody: 'Odhlašuji a připravuji pozvánku…',
   step2Title: 'Které jméno je vaše?',
@@ -561,6 +574,11 @@ const EN_ONBOARDING_STRINGS: OnboardingDictionary = {
   landingOrDivider: 'or',
   landingInviteOnlyNote: 'Trips are started by a trip admin — you join with an invite link.',
   authRevokedNotice: 'Your session ended — please log in again.',
+  loggedOutNotice: 'You’re logged out.',
+  logoutPartialNotice:
+    'You’re logged out, but some data is still on this device. Close other tabs or windows with this app and try again.',
+  logoutNotFinishedNotice:
+    'We couldn’t finish logging you out. Close other tabs or windows with this app and try again.',
   continueAsGuestBtn: GLOSSARY.en.continueAsGuest,
   compareOptionsBtn: 'Compare options',
   compareTitle: 'Guest, PIN, or Account?',

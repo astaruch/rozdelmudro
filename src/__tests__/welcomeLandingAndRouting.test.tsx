@@ -4,7 +4,7 @@ import { App, resolveActiveScreenKind } from '../App';
 import { writeSessionFlagOverrides } from '../flags';
 import { I18nProvider } from '../i18n/I18nContext';
 import { appUpdateManager } from '../pwa/appUpdateManager';
-import { clearMatchingWebStorage, wipeAllLocalData } from '../storage';
+import { clearMatchingWebStorage, WIPE_BROADCAST_CHANNEL_NAME, wipeAllLocalData } from '../storage';
 import { closeLocalRepositoryDb, createLocalRepository } from '../sync/localRepository';
 import { SyncProvider } from '../sync/SyncContext';
 import {
@@ -653,5 +653,188 @@ describe('Branch 2 Slice 2D — 11-Row Router, W1/W1b/W2/Degraded/Booting, Tunne
     } finally {
       observer.disconnect();
     }
+  });
+
+  it('sibling-tab logout routes to W1 with logged-out notice, moves focus, clears create-trip draft, and places Login above Paste Invite in standalone PWA', async () => {
+    window.localStorage.setItem('rm_theme', 'dark');
+    window.localStorage.setItem('rm_locale', 'en');
+    window.localStorage.setItem('rm_christmas_snow', 'off');
+
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query.includes('display-mode: standalone'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    let currentUid = 'uid_partner_a';
+    const tripA = makeOverview('trip_a_sib', 'Alpine Trip', 'uid_partner_a');
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      getAccountStatus: async () => ({
+        uid: currentUid,
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner A',
+        email: 'partner.a@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => (currentUid ? [tripA] : []),
+      listJoinedTripsWithMeta: async () => ({
+        trips: currentUid ? [tripA] : [],
+        source: 'server',
+      }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+    });
+
+    try {
+      const { container } = renderAppWithRepo(repo, 'en');
+      const createToggle = await screen.findByTestId('toggle-create-trip');
+
+      // Partner A starts drafting a new trip
+      fireEvent.click(createToggle);
+      const createForm = await screen.findByTestId('create-trip-form');
+      const tripNameInput = createForm.querySelector('input') as HTMLInputElement;
+      expect(tripNameInput).not.toBeNull();
+      fireEvent.change(tripNameInput, { target: { value: 'Secret Draft A' } });
+      expect(tripNameInput.value).toBe('Secret Draft A');
+
+      // Navigate to Profile so sibling-tab wipe also exercises Profile -> W1 routing
+      fireEvent.click(screen.getByTestId('header-account-btn'));
+      await screen.findByTestId('account-settings-view');
+
+      // Broadcast sibling-tab logout
+      currentUid = '';
+      if (typeof BroadcastChannel === 'function') {
+        const ch = new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
+        await act(async () => {
+          ch.postMessage({
+            type: 'wipe-requested',
+            atMs: Date.now(),
+            senderTabId: 'other-tab-id',
+            mode: 'logout',
+          });
+          await new Promise((r) => setTimeout(r, 30));
+        });
+        ch.close();
+      }
+
+      const welcomeView = await screen.findByTestId('welcome-landing-view');
+      const notice = screen.getByTestId('landing-logged-out-notice');
+      expect(notice.textContent).toContain('You’re logged out.');
+
+      // Login card precedes standalone paste-invite card after explicit logout
+      const pasteCard = screen.getByTestId('standalone-paste-invite-card');
+      expect(
+        Boolean(notice.compareDocumentPosition(pasteCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // Focus moved onto Login card heading (not dropped to <body>) and links logged-out notice via aria-describedby
+      const headings = Array.from(welcomeView.querySelectorAll('h2'));
+      const activeHeading = document.activeElement as HTMLHeadingElement;
+      expect(headings.includes(activeHeading)).toBe(true);
+      expect(activeHeading.getAttribute('aria-describedby')).toBe(notice.id);
+      expect(container.querySelector('[data-testid="create-trip-form"]')).toBeNull();
+
+      // Switching tabs in the Login form dismisses the logged-out notice WITHOUT jumping standalone paste-invite card back above Login
+      const createTab = screen.getByTestId('auth-tab-create');
+      fireEvent.click(createTab);
+      expect(screen.queryByTestId('landing-logged-out-notice')).toBeNull();
+      const pasteCardAfterTabSwitch = screen.getByTestId('standalone-paste-invite-card');
+      expect(
+        Boolean(
+          createTab.compareDocumentPosition(pasteCardAfterTabSwitch) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ).toBe(true);
+
+      // Preferences stayed intact in localStorage
+      expect(window.localStorage.getItem('rm_theme')).toBe('dark');
+      expect(window.localStorage.getItem('rm_locale')).toBe('en');
+      expect(window.localStorage.getItem('rm_christmas_snow')).toBe('off');
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('restores W1 heading focus on sibling-tab logout from Home (W3) and after partial-wipe Retry succeeds', async () => {
+    let currentUid = 'uid_partner_home';
+    const tripA = makeOverview('trip_home_sib', 'Home Trip', 'uid_partner_home');
+    let wipeAttempt = 0;
+    const repo = createFirebaseMockRepo({
+      getCurrentUid: () => currentUid,
+      getAccountStatus: async () => ({
+        uid: currentUid,
+        isAnonymous: false,
+        linkedProvider: 'email',
+        displayName: 'Partner Home',
+        email: 'partner.home@example.com',
+        emailVerified: true,
+      }),
+      listJoinedTrips: async () => (currentUid ? [tripA] : []),
+      listJoinedTripsWithMeta: async () => ({
+        trips: currentUid ? [tripA] : [],
+        source: 'server',
+      }),
+      listAdminTripRequests: async () => ({ isPlatformAdmin: false, requests: [] }),
+      wipeAndSignOut: vi.fn(async () => {
+        wipeAttempt += 1;
+        currentUid = '';
+        if (wipeAttempt === 1) {
+          return { fullyCleared: false, remainingDbNames: ['firestore/[DEFAULT]/demo/main'] };
+        }
+        return { fullyCleared: true, remainingDbNames: [] };
+      }),
+    });
+
+    // Part 1: Sibling-tab logout while staying on Home (W3) focuses W1 heading
+    const firstRender = renderAppWithRepo(repo, 'en');
+    await screen.findByTestId('toggle-create-trip');
+
+    currentUid = '';
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
+      await act(async () => {
+        ch.postMessage({
+          type: 'wipe-requested',
+          atMs: Date.now(),
+          senderTabId: 'other-tab-home',
+          mode: 'logout',
+        });
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      ch.close();
+    }
+
+    const welcomeAfterHomeSib = await screen.findByTestId('welcome-landing-view');
+    const homeSibHeadings = Array.from(welcomeAfterHomeSib.querySelectorAll('h2'));
+    expect(homeSibHeadings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
+    firstRender.unmount();
+
+    // Part 2: Local logout with partial teardown -> clicking Retry succeeds -> focuses W1 heading
+    currentUid = 'uid_partner_home';
+    renderAppWithRepo(repo, 'en');
+    await screen.findByTestId('toggle-create-trip');
+    fireEvent.click(screen.getByTestId('header-account-btn'));
+    await screen.findByTestId('account-settings-view');
+
+    fireEvent.click(screen.getByTestId('profile-logout-btn'));
+    fireEvent.click(await screen.findByTestId('confirm-profile-logout-btn'));
+
+    const retryBtn = await screen.findByTestId('landing-partial-teardown-retry-btn');
+    retryBtn.focus();
+    expect(document.activeElement).toBe(retryBtn);
+
+    fireEvent.click(retryBtn);
+    const successNotice = await screen.findByTestId('landing-logged-out-notice');
+    expect(successNotice.textContent).toContain('You’re logged out.');
+    const welcomeAfterRetry = screen.getByTestId('welcome-landing-view');
+    const retryHeadings = Array.from(welcomeAfterRetry.querySelectorAll('h2'));
+    expect(retryHeadings.includes(document.activeElement as HTMLHeadingElement)).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectStaticBuildInputs, computeBuildIdFromBundle } from '../../vite.config';
 import { App } from '../App';
+import { AccountSettingsView } from '../components/AccountSettingsView';
 import { DeviceSafetyCard } from '../components/account/DeviceSafetyCard';
 import { GlobalPaymentCard } from '../components/account/GlobalPaymentCard';
 import { AppStatusBanners } from '../components/home/AppStatusBanners';
@@ -628,7 +629,26 @@ describe('Option V3 versioning, build ID, update probe & chunk recovery', () => 
     expect(waitUntilOk).toHaveBeenCalledTimes(1);
   });
 
-  it('renders DeviceSafetyCard diagnostics unconditionally with version inside collapsed details and disables wipe during app update', () => {
+  it('renders AccountSettingsView About diagnostics unconditionally with version inside collapsed details and disables wipe during app update', () => {
+    const localRepo = createLocalRepository({ uidOverride: '' });
+    render(
+      <ThemeProvider>
+        <I18nProvider>
+          <SyncProvider repository={localRepo}>
+            <AccountSettingsView isUpdatingApp={true} />
+          </SyncProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    const disclosure = screen.getByTestId('account-diagnostics-disclosure');
+    expect(disclosure).toBeInTheDocument();
+    expect(screen.getByTestId('app-version-row')).toHaveTextContent(EXPECTED_APP_VERSION);
+    expect(screen.queryByTestId('account-uid-row')).not.toBeInTheDocument();
+    expect(screen.getByTestId('wipe-device-cache')).toBeDisabled();
+  });
+
+  it('disables standalone DeviceSafetyCard wipe button during app update', () => {
     render(
       <I18nProvider>
         <DeviceSafetyCard
@@ -649,10 +669,6 @@ describe('Option V3 versioning, build ID, update probe & chunk recovery', () => 
       </I18nProvider>,
     );
 
-    const disclosure = screen.getByTestId('account-diagnostics-disclosure');
-    expect(disclosure).toBeInTheDocument();
-    expect(screen.getByTestId('app-version-row')).toHaveTextContent(EXPECTED_APP_VERSION);
-    expect(screen.queryByTestId('account-uid-row')).not.toBeInTheDocument();
     expect(screen.getByTestId('wipe-device-cache')).toBeDisabled();
   });
 

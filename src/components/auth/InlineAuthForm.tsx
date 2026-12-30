@@ -120,13 +120,14 @@ export function InlineAuthForm({
     if (resetTrigger === prevResetTriggerRef.current) return;
     prevResetTriggerRef.current = resetTrigger;
     resetEpochRef.current += 1;
+    setInternalTab(defaultTab);
     setEmailInput('');
     setPasswordInput('');
     setShowPassword(false);
     setSwitchToSignInOffer(false);
     setErrorMessage(null);
     setSuccessNotice(null);
-  }, [resetTrigger]);
+  }, [defaultTab, resetTrigger]);
 
   if (hideWhenPendingTransfer) {
     return null;

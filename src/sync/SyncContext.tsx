@@ -65,6 +65,7 @@ import {
   type ConflictResolutionChoice,
   type EnqueueOutboxMutationInput,
   type InboxActivityAction,
+  type SessionTeardownMode,
   type StoredInboxPointer,
   type UpsertInboxPointerInput,
   type WipeAllLocalDataResult,
@@ -447,6 +448,18 @@ export interface WipeDeviceAndSignOutOptions {
    * and re-opening the invite directly on Step 1 with zero orphan anonymous session.
    */
   preserveActiveInvite?: boolean;
+  /**
+   * Teardown mode (`'logout'` preserves valid device UI preferences; default `'device-reset'`).
+   */
+  mode?: SessionTeardownMode;
+}
+
+export interface LastTeardownState {
+  mode: SessionTeardownMode;
+  fullyCleared: boolean;
+  remainingDbNames: string[];
+  error: unknown | null;
+  source: 'local' | 'sibling';
 }
 
 export interface PendingInviteState {
@@ -486,6 +499,15 @@ export interface SyncContextValue {
   authRevokedNoSession: boolean;
   isNoSession: boolean;
   wipeEventCount: number;
+  /** Increments only on `'device-reset'` teardowns (never on `'logout'`), gating UI preference resets. */
+  fullResetEventCount: number;
+  /** Increments only when a sibling tab triggers an `rm-wipe` broadcast. */
+  siblingWipeEventCount: number;
+  /** Most recent local or sibling teardown outcome (cleared automatically when a signed-in user authenticates). */
+  lastTeardown: LastTeardownState | null;
+  clearLastTeardown: () => void;
+  /** Sticky flag keeping zero-PII remote feature flags active across logout teardown until reset or next auth. */
+  preserveRemoteConfigOnNoSession: boolean;
   signedInTripsConfirmed: boolean;
   isTripsDegradedOrCached: boolean;
   guestHomeEntered: boolean;
@@ -1493,7 +1515,23 @@ export function SyncProvider({
   const authRevokedNoSessionRef = useRef<boolean>(false);
   const [authRevokedNoSession, setAuthRevokedNoSession] = useState<boolean>(false);
   const [wipeEventCount, setWipeEventCount] = useState<number>(0);
+  const [fullResetEventCount, setFullResetEventCount] = useState<number>(0);
+  const [siblingWipeEventCount, setSiblingWipeEventCount] = useState<number>(0);
+  const [lastTeardown, setLastTeardown] = useState<LastTeardownState | null>(null);
+  const clearLastTeardown = useCallback(() => {
+    setLastTeardown(null);
+  }, []);
+  const preserveRemoteConfigOnNoSessionRef = useRef<boolean>(false);
+  const [preserveRemoteConfigOnNoSession, setPreserveRemoteConfigOnNoSession] =
+    useState<boolean>(false);
+  const updatePreserveRemoteConfigOnNoSession = useCallback((next: boolean) => {
+    preserveRemoteConfigOnNoSessionRef.current = next;
+    if (isMountedRef.current) {
+      setPreserveRemoteConfigOnNoSession((prev) => (prev === next ? prev : next));
+    }
+  }, []);
   const inFlightRefreshRef = useRef<Promise<RefreshStateOutcome> | null>(null);
+  const inFlightWipePromiseRef = useRef<Promise<WipeAllLocalDataResult> | null>(null);
   const syncAccountClaimInFlightRef = useRef(false);
   const syncAccountClaimAttemptedAuthEpochRef = useRef(-1);
   const inFlightRetryBootRef = useRef<Promise<void> | null>(null);
@@ -1524,10 +1562,11 @@ export function SyncProvider({
         setAuthRevokedNoSession((prev) => (prev === next ? prev : next));
       }
       if (next) {
+        updatePreserveRemoteConfigOnNoSession(false);
         clearLastSyncTimestamp();
       }
     },
-    [clearLastSyncTimestamp],
+    [clearLastSyncTimestamp, updatePreserveRemoteConfigOnNoSession],
   );
 
   const markAccountStatusResolved = useCallback(() => {
@@ -1589,6 +1628,7 @@ export function SyncProvider({
   const getSessionGuard = useCallback(
     (): FeatureFlagsSessionGuard => ({
       isNoSessionNow,
+      shouldPreserveRemoteConfig: () => preserveRemoteConfigOnNoSessionRef.current,
       wipeSeq: wipeSeqRef.current,
       authEpoch: authEpochRef.current,
       authSubEpoch: authSubEpochRef.current,
@@ -1719,17 +1759,32 @@ export function SyncProvider({
     }, 2_500);
   }, []);
 
+  const assertNotWiping = useCallback(() => {
+    if (isWipingRef.current) {
+      throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+    }
+  }, []);
+
   const runSerializedMutation = useCallback(
-    <T,>(task: () => Promise<T>): Promise<T> =>
-      trackAsyncOp(() => {
-        const next = mutationChainRef.current.then(task, task);
+    <T,>(task: () => Promise<T>): Promise<T> => {
+      assertNotWiping();
+      const queuedWipeSeq = wipeSeqRef.current;
+      return trackAsyncOp(() => {
+        const guardedTask = async (): Promise<T> => {
+          if (isWipingRef.current || queuedWipeSeq !== wipeSeqRef.current) {
+            throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+          }
+          return task();
+        };
+        const next = mutationChainRef.current.then(guardedTask, guardedTask);
         mutationChainRef.current = next.then(
           () => undefined,
           () => undefined,
         );
         return next;
-      }),
-    [trackAsyncOp],
+      });
+    },
+    [assertNotWiping, trackAsyncOp],
   );
 
   useEffect(() => {
@@ -4794,6 +4849,7 @@ export function SyncProvider({
   const submitTripCreation = useCallback(
     async (input: CreateTripInput): Promise<SubmitTripCreationOutcome> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         const wipeSeq = wipeSeqRef.current;
         if (typeof repository.submitTripCreation === 'function') {
           const outcome = await repository.submitTripCreation(input);
@@ -4866,6 +4922,7 @@ export function SyncProvider({
         return { kind: 'created', result: created };
       }),
     [
+      assertNotWiping,
       leaveGuestHome,
       refreshAfterCommittedMutation,
       repository,
@@ -4879,6 +4936,7 @@ export function SyncProvider({
   const createTrip = useCallback(
     async (input: CreateTripInput): Promise<CreateTripResult> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         const wipeSeq = wipeSeqRef.current;
         const created = await repository.createTrip(input);
         if (!isMountedRef.current || wipeSeq !== wipeSeqRef.current) {
@@ -4913,6 +4971,7 @@ export function SyncProvider({
         return created;
       }),
     [
+      assertNotWiping,
       leaveGuestHome,
       refreshAfterCommittedMutation,
       repository,
@@ -4926,12 +4985,13 @@ export function SyncProvider({
   const cancelTripRequest = useCallback(
     (requestId: string): Promise<void> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         if (typeof repository.cancelTripRequest === 'function') {
           await repository.cancelTripRequest(requestId);
           await refreshAfterCommittedMutation({ scope: 'full' });
         }
       }),
-    [refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [assertNotWiping, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const reviewTripRequest = useCallback(
@@ -4940,6 +5000,7 @@ export function SyncProvider({
       decision: 'approve' | 'reject',
     ): Promise<TripCreationRequest> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         if (typeof repository.reviewTripRequest !== 'function') {
           throw new SyncEngineError(
             'PERMISSION_DENIED',
@@ -4950,18 +5011,19 @@ export function SyncProvider({
         await refreshAfterCommittedMutation({ scope: 'full' });
         return reviewed;
       }),
-    [refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [assertNotWiping, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const sendEmailVerificationLink = useCallback(
     (): Promise<void> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         if (typeof repository.sendEmailVerificationLink === 'function') {
           await repository.sendEmailVerificationLink();
           await refreshAfterCommittedMutation({ scope: 'full' });
         }
       }),
-    [refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [assertNotWiping, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const refreshAdminRequests = useCallback(async (): Promise<void> => {
@@ -5208,6 +5270,7 @@ export function SyncProvider({
     async (
       input: Omit<JoinTripInput, 'tripId' | 'inviteSecret'>,
     ): Promise<JoinTripResult> => {
+      assertNotWiping();
       if (pendingAnonymousTransferRef.current !== null) {
         throw new SyncEngineError(
           'TRANSFER_CONSENT_REQUIRED',
@@ -5593,6 +5656,7 @@ export function SyncProvider({
   const updateGlobalDisplayName = useCallback(
     (newName: string): Promise<UpdateDisplayNameResult> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         if (hasNoFirebaseSession()) {
           return 'deferred';
         }
@@ -5607,14 +5671,18 @@ export function SyncProvider({
         await refreshAfterCommittedMutation({ scope: 'full' });
         return 'saved';
       }),
-    [hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [assertNotWiping, hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
-  const assertTripWritable = useCallback((tripId: string | null | undefined) => {
-    if (isDemoTripId(tripId)) {
-      throw new SyncEngineError('PERMISSION_DENIED', 'The example trip is read-only.');
-    }
-  }, []);
+  const assertTripWritable = useCallback(
+    (tripId: string | null | undefined) => {
+      assertNotWiping();
+      if (isDemoTripId(tripId)) {
+        throw new SyncEngineError('PERMISSION_DENIED', 'The example trip is read-only.');
+      }
+    },
+    [assertNotWiping],
+  );
 
   const updateProfileAndMemberName = useCallback(
     (newName: string) =>
@@ -5758,23 +5826,30 @@ export function SyncProvider({
   const saveSavedPaymentTemplate = useCallback(
     (input: SavedPaymentTemplate): Promise<SavedPaymentTemplate> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         if (hasNoFirebaseSession()) {
           throw new SyncEngineError(
             'AUTH_ERROR',
             'No active session — create or join a trip, or sign in first.',
           );
         }
+        const wipeSeq = wipeSeqRef.current;
         const saved = await repository.saveSavedPaymentTemplate(input);
+        if (!isMountedRef.current || wipeSeq !== wipeSeqRef.current) {
+          return saved;
+        }
         setSavedPaymentTemplate(saved);
         await refreshAfterCommittedMutation({ scope: 'full' });
         return saved;
       }),
-    [hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [assertNotWiping, hasNoFirebaseSession, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const applySavedPaymentsToActiveTrips = useCallback(
     (templateOverride?: SavedPaymentTemplate): Promise<number> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
+        const wipeSeq = wipeSeqRef.current;
         const tpl = templateOverride ?? savedPaymentTemplate;
         const isCloud = repository.mode === 'firebase';
         const uid = account.uid;
@@ -5783,17 +5858,23 @@ export function SyncProvider({
         );
         let updatedCount = 0;
         for (const item of activeJoined) {
+          if (wipeSeq !== wipeSeqRef.current || isWipingRef.current) {
+            break;
+          }
           if (!item.myMemberId) continue;
           await repository.savePaymentProfile(item.trip.id, item.myMemberId, tpl, {
             updateGlobalTemplate: false,
           });
           updatedCount += 1;
         }
-        await refreshAfterCommittedMutation({ scope: 'full' });
+        if (wipeSeq === wipeSeqRef.current && !isWipingRef.current) {
+          await refreshAfterCommittedMutation({ scope: 'full' });
+        }
         return updatedCount;
       }),
     [
       account.uid,
+      assertNotWiping,
       rawTrips,
       refreshAfterCommittedMutation,
       repository,
@@ -5808,6 +5889,8 @@ export function SyncProvider({
       previousTemplate: SavedPaymentTemplate,
     ): Promise<SyncGlobalPaymentsResult> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
+        const wipeSeq = wipeSeqRef.current;
         const isCloud = repository.mode === 'firebase';
         const uid = account.uid;
         const activeJoined = rawTrips.filter((tr) =>
@@ -5832,6 +5915,9 @@ export function SyncProvider({
         const hadPreviousGlobal = hasAnySavedPaymentField(previousTemplate);
 
         for (const item of activeJoined) {
+          if (wipeSeq !== wipeSeqRef.current || isWipingRef.current) {
+            break;
+          }
           const myMemberId = item.myMemberId;
           if (!myMemberId) continue;
 
@@ -5847,6 +5933,10 @@ export function SyncProvider({
               rawExisting?.configuredByOwner === true ? rawExisting : undefined;
           } catch {
             existingOwnerProfile = undefined;
+          }
+
+          if (wipeSeq !== wipeSeqRef.current || isWipingRef.current) {
+            break;
           }
 
           const hasExistingOwnerProfile = hasAnySavedPaymentField(existingOwnerProfile);
@@ -5871,13 +5961,13 @@ export function SyncProvider({
           }
         }
 
-        if (updatedCount > 0) {
+        if (updatedCount > 0 && wipeSeq === wipeSeqRef.current && !isWipingRef.current) {
           await refreshAfterCommittedMutation({ scope: 'full' });
         }
 
         return { updatedCount, preservedCustomCount, skippedUnprotectedCount };
       }),
-    [account.uid, rawTrips, refreshAfterCommittedMutation, repository, trackAsyncOp],
+    [account.uid, assertNotWiping, rawTrips, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
   const savePaymentProfile = useCallback(
@@ -5911,6 +6001,11 @@ export function SyncProvider({
 
   const saveNotificationPreferences = useCallback(
     (prefs: NotificationPreferences): Promise<NotificationPreferences> => {
+      if (isWipingRef.current) {
+        return Promise.reject(
+          new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.'),
+        );
+      }
       if (hasNoFirebaseSession()) {
         return Promise.reject(
           new SyncEngineError(
@@ -5919,6 +6014,7 @@ export function SyncProvider({
           ),
         );
       }
+      const wipeSeq = wipeSeqRef.current;
       const normalized = validateAndNormalizeNotificationPreferences(prefs);
       const prevSnapshot = notificationPrefsRef.current;
       const seq = ++prefsSaveSeqRef.current;
@@ -5926,10 +6022,13 @@ export function SyncProvider({
       setNotificationPrefs(normalized);
 
       const runSave = async (): Promise<NotificationPreferences> => {
+        if (isWipingRef.current || wipeSeq !== wipeSeqRef.current) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+        }
         try {
           if (typeof repository.saveNotificationPreferences === 'function') {
             const saved = await repository.saveNotificationPreferences(normalized);
-            if (seq === prefsSaveSeqRef.current) {
+            if (seq === prefsSaveSeqRef.current && wipeSeq === wipeSeqRef.current) {
               notificationPrefsRef.current = saved;
               setNotificationPrefs(saved);
             }
@@ -5937,7 +6036,7 @@ export function SyncProvider({
           }
           return normalized;
         } catch (err: unknown) {
-          if (seq === prefsSaveSeqRef.current) {
+          if (seq === prefsSaveSeqRef.current && wipeSeq === wipeSeqRef.current) {
             notificationPrefsRef.current = prevSnapshot;
             setNotificationPrefs(prevSnapshot);
           }
@@ -6011,12 +6110,21 @@ export function SyncProvider({
   }, [hasNoFirebaseSession, repository, trackAsyncOp]);
 
   const disablePushNotifications = useCallback((): Promise<void> => {
+    if (isWipingRef.current) {
+      return Promise.reject(
+        new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.'),
+      );
+    }
+    const wipeSeq = wipeSeqRef.current;
     prefsSaveSeqRef.current += 1;
     const runDisable = async (): Promise<void> => {
+      if (isWipingRef.current || wipeSeq !== wipeSeqRef.current) {
+        return;
+      }
       if (typeof repository.unregisterPushToken === 'function') {
         await repository.unregisterPushToken();
       }
-      if (isMountedRef.current) {
+      if (isMountedRef.current && wipeSeq === wipeSeqRef.current) {
         setPushEnabled(false);
       }
     };
@@ -6027,10 +6135,14 @@ export function SyncProvider({
 
   const syncUserLocale = useCallback(
     (locale: Locale): Promise<void> => {
-      if (hasNoFirebaseSession()) {
+      if (isWipingRef.current || hasNoFirebaseSession()) {
         return Promise.resolve();
       }
+      const wipeSeq = wipeSeqRef.current;
       const runSyncLocale = async (): Promise<void> => {
+        if (isWipingRef.current || wipeSeq !== wipeSeqRef.current || hasNoFirebaseSession()) {
+          return;
+        }
         if (typeof repository.syncUserLocale === 'function') {
           await repository.syncUserLocale(locale);
         }
@@ -6580,6 +6692,7 @@ export function SyncProvider({
       options?: CompleteAnonymousTransferOptions,
     ): Promise<void> =>
       trackAsyncOp(async () => {
+        assertNotWiping();
         const pending = pendingAnonymousTransferRef.current;
         if (!pending) {
           setAuthTransitionActive(false);
@@ -6983,11 +7096,16 @@ export function SyncProvider({
   const resolveConflict = useCallback(
     (opId: string, choice: ConflictResolutionChoice, mergedExpense?: Expense) =>
       trackAsyncOp(async () => {
+        assertNotWiping();
+        const startWipeSeq = wipeSeqRef.current;
         // Invalidate any earlier background refresh so ConflictReviewModal only closes after drain completes
         refreshSeqRef.current += 1;
         const uid = repository.getCurrentUid() || account.uid;
         const ws = activeWorkspaceRef.current;
         const existingMut = await getOutboxMutation(opId);
+        if (isWipingRef.current || startWipeSeq !== wipeSeqRef.current) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+        }
         const matchingWs =
           ws && existingMut && ws.trip.id === existingMut.tripId ? ws : null;
         const matchingActiveWs =
@@ -7033,6 +7151,9 @@ export function SyncProvider({
           actorUid: uid,
           ...(actorMemberId ? { actorMemberId } : {}),
         });
+        if (isWipingRef.current || startWipeSeq !== wipeSeqRef.current) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+        }
         if (rebased) {
           registerLocalTabEnqueuedOpId(rebased.opId);
         }
@@ -7123,27 +7244,64 @@ export function SyncProvider({
   );
 
   const wipeDeviceAndSignOut = useCallback(
-    async (options?: WipeDeviceAndSignOutOptions): Promise<WipeAllLocalDataResult> => {
+    (options?: WipeDeviceAndSignOutOptions): Promise<WipeAllLocalDataResult> => {
+      if (inFlightWipePromiseRef.current) {
+        return inFlightWipePromiseRef.current;
+      }
+      const mode: SessionTeardownMode = options?.mode ?? 'device-reset';
       const inviteSnap =
-        options?.preserveActiveInvite && pendingInviteRef.current
+        options?.preserveActiveInvite &&
+        pendingInviteRef.current &&
+        pendingInviteRef.current.preview &&
+        !pendingInviteRef.current.error
           ? {
               tripId: pendingInviteRef.current.tripId,
               inviteSecret: pendingInviteRef.current.inviteSecret,
               flagOverrides: readSessionFlagOverrides(),
-              preview: pendingInviteRef.current.preview
-                ? {
-                    ...pendingInviteRef.current.preview,
-                    members: pendingInviteRef.current.preview.members.map((m) => ({
-                      ...m,
-                      isClaimedByMe: false,
-                    })),
-                  }
-                : null,
+              preview: {
+                ...pendingInviteRef.current.preview,
+                members: pendingInviteRef.current.preview.members.map((m) => ({
+                  ...m,
+                  isClaimedByMe: false,
+                })),
+              },
               pendingExpenseId:
                 readPendingExpenseDeepLink(pendingInviteRef.current.tripId)?.expenseId ?? null,
             }
           : null;
 
+      // Cross-tab safety (F-02): if this tab is already in post-wipe no-session state (e.g. a
+      // stale Retry / Clear button — including on an invite-preserving account switch) and
+      // another tab has since signed in as a new account, abort without broadcasting `rm-wipe`
+      // and adopt the live session instead of wiping the other tab.
+      if (
+        wipedSessionRef.current &&
+        repository.mode === 'firebase' &&
+        typeof repository.hasPersistedSignedInSession === 'function' &&
+        repository.hasPersistedSignedInSession()
+      ) {
+        setLastTeardown(null);
+        updatePreserveRemoteConfigOnNoSession(false);
+        updateWipedSession(false);
+        if (inviteSnap) {
+          setPendingInvite((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  accountSwitchError: null,
+                  accountSwitchPartialWipe: false,
+                }
+              : null,
+          );
+        }
+        setAuthSubEpoch((n) => n + 1);
+        void refreshAll().catch(() => undefined);
+        return Promise.resolve({ fullyCleared: false, remainingDbNames: [] });
+      }
+
+      // Latch remote-config preservation BEFORE flipping isWiping so FeatureFlagsProvider's
+      // mid-wipe `noSession` effect and `subscribeAuthUid(null)` callback both observe the mode.
+      updatePreserveRemoteConfigOnNoSession(mode === 'logout');
       isWipingRef.current = true;
       setIsWiping(true);
       if (inviteSnap) {
@@ -7162,7 +7320,8 @@ export function SyncProvider({
         );
       }
 
-      try {
+      const runTeardown = async (): Promise<WipeAllLocalDataResult> => {
+        try {
         wipeSeqRef.current += 1;
         const switchRouteSeq = ++routeSeqRef.current;
         refreshSeqRef.current += 1;
@@ -7177,14 +7336,11 @@ export function SyncProvider({
         clearSyncStageDiagnostics();
 
         let wipeResult: WipeAllLocalDataResult = { fullyCleared: false, remainingDbNames: [] };
-        let switchErr: unknown = null;
+        let teardownErr: unknown = null;
         try {
-          wipeResult = await repository.wipeAndSignOut();
+          wipeResult = await repository.wipeAndSignOut({ mode });
         } catch (err: unknown) {
-          if (!inviteSnap) {
-            throw err;
-          }
-          switchErr = err;
+          teardownErr = err;
         }
 
         const shouldRestoreInvite = Boolean(inviteSnap && routeSeqRef.current === switchRouteSeq);
@@ -7232,7 +7388,17 @@ export function SyncProvider({
         setAdminCheckStatus('resolved');
         hadPriorSessionRef.current = false;
         updateAuthRevokedNoSession(false);
+        setLastTeardown({
+          mode,
+          fullyCleared: teardownErr ? false : wipeResult.fullyCleared,
+          remainingDbNames: teardownErr ? [] : wipeResult.remainingDbNames,
+          error: teardownErr,
+          source: 'local',
+        });
         setWipeEventCount((n) => n + 1);
+        if (mode === 'device-reset') {
+          setFullResetEventCount((n) => n + 1);
+        }
 
         if (repository.mode === 'firebase') {
           // Do NOT call getAccountStatus() in Firebase mode after wipe: that would silently
@@ -7285,31 +7451,53 @@ export function SyncProvider({
             error: null,
             previewRefreshError: null,
             accountResolveError: null,
-            accountSwitchError: switchErr,
-            accountSwitchPartialWipe: !wipeResult.fullyCleared,
+            accountSwitchError: teardownErr,
+            accountSwitchPartialWipe: teardownErr ? true : !wipeResult.fullyCleared,
             phase: 'preview',
           });
         } else {
           clearSessionFlagOverrides();
           setPendingInvite(null);
           setBrowserTripHash(null);
+          if (teardownErr) {
+            throw teardownErr;
+          }
         }
 
         return wipeResult;
-      } finally {
-        isWipingRef.current = false;
-        setIsWiping(false);
-      }
+        } finally {
+          inFlightWipePromiseRef.current = null;
+          isWipingRef.current = false;
+          setIsWiping(false);
+        }
+      };
+
+      const teardownPromise = runTeardown();
+      inFlightWipePromiseRef.current = teardownPromise;
+      return teardownPromise;
     },
     [
       dismissDeniedDeepLink,
       leaveGuestHome,
+      refreshAll,
       repository,
       setAuthTransitionActive,
       updateAuthRevokedNoSession,
+      updatePreserveRemoteConfigOnNoSession,
       updateWipedSession,
     ],
   );
+
+  // Clear stale teardown banners & Retry buttons automatically as soon as any email account signs in,
+  // and release sticky logout remote-config preservation once any authenticated UID attaches.
+  useEffect(() => {
+    if (account.uid) {
+      updatePreserveRemoteConfigOnNoSession(false);
+    }
+    if (account.uid && !account.isAnonymous) {
+      setLastTeardown(null);
+    }
+  }, [account.isAnonymous, account.uid, updatePreserveRemoteConfigOnNoSession]);
 
   // Listen for Service Worker push inbox updates (`RM_INBOX_UPDATED`) & OS notification clicks (`RM_NAVIGATE_DEEP_LINK`)
   useEffect(() => {
@@ -7398,7 +7586,11 @@ export function SyncProvider({
     try {
       channel = new globalThis.BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
       channel.onmessage = (event: MessageEvent) => {
-        const data = event.data as { type?: string; senderTabId?: string } | null;
+        const data = event.data as {
+          type?: string;
+          senderTabId?: string;
+          mode?: SessionTeardownMode;
+        } | null;
         if (data?.type !== 'wipe-requested') {
           return;
         }
@@ -7406,6 +7598,9 @@ export function SyncProvider({
         if (typeof data.senderTabId === 'string' && data.senderTabId === LOCAL_TAB_ID) {
           return;
         }
+        const siblingMode: SessionTeardownMode =
+          data.mode === 'logout' ? 'logout' : 'device-reset';
+        updatePreserveRemoteConfigOnNoSession(siblingMode === 'logout');
         wipeSeqRef.current += 1;
         routeSeqRef.current += 1;
         refreshSeqRef.current += 1;
@@ -7460,7 +7655,18 @@ export function SyncProvider({
         setAdminCheckStatus('resolved');
         hadPriorSessionRef.current = false;
         updateAuthRevokedNoSession(false);
+        setLastTeardown({
+          mode: siblingMode,
+          fullyCleared: true,
+          remainingDbNames: [],
+          error: null,
+          source: 'sibling',
+        });
         setWipeEventCount((n) => n + 1);
+        setSiblingWipeEventCount((n) => n + 1);
+        if (siblingMode === 'device-reset') {
+          setFullResetEventCount((n) => n + 1);
+        }
         setBrowserTripHash(null);
         if (repository.mode === 'firebase') {
           updateWipedSession(true);
@@ -7495,6 +7701,7 @@ export function SyncProvider({
     repository.mode,
     setAuthTransitionActive,
     updateAuthRevokedNoSession,
+    updatePreserveRemoteConfigOnNoSession,
     updateWipedSession,
   ]);
 
@@ -7673,6 +7880,7 @@ export function SyncProvider({
       input: EnqueueOutboxMutationInput,
     ): Promise<{ mutation: OutboxMutation | null; tripId: string; drainedOnline: boolean }> => {
       assertTripWritable(input.tripId);
+      const startWipeSeq = wipeSeqRef.current;
       const ws = activeWorkspaceRef.current;
       const uid = repository.getCurrentUid() || account.uid;
       if (ws && ws.trip.id === input.tripId) {
@@ -7797,6 +8005,9 @@ export function SyncProvider({
             setTimeout(resolve, 150);
           });
         }
+        if (isWipingRef.current || startWipeSeq !== wipeSeqRef.current) {
+          throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
+        }
         normalizedInput = buildNormalizedInput();
         try {
           queued = await enqueueOutboxMutation(normalizedInput, {
@@ -7814,6 +8025,9 @@ export function SyncProvider({
           }
           throw retryErr;
         }
+      }
+      if (isWipingRef.current || startWipeSeq !== wipeSeqRef.current) {
+        throw new SyncEngineError('NETWORK_ERROR', 'Session teardown is in progress.');
       }
       const onlineNow =
         isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
@@ -8181,6 +8395,11 @@ export function SyncProvider({
       authRevokedNoSession,
       isNoSession,
       wipeEventCount,
+      fullResetEventCount,
+      siblingWipeEventCount,
+      lastTeardown,
+      clearLastTeardown,
+      preserveRemoteConfigOnNoSession,
       signedInTripsConfirmed,
       isTripsDegradedOrCached,
       guestHomeEntered,
@@ -8317,6 +8536,11 @@ export function SyncProvider({
       signedInTripsConfirmed,
       supportsAccountLinking,
       wipeEventCount,
+      fullResetEventCount,
+      siblingWipeEventCount,
+      lastTeardown,
+      clearLastTeardown,
+      preserveRemoteConfigOnNoSession,
       releaseMemberClaim,
       lockMyMemberToAccount,
       applySavedPaymentsToActiveTrips,

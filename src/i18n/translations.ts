@@ -134,9 +134,6 @@ export interface Dictionary {
   settingsGoogleLinkBtn: string;
   settingsAccountLinkErrorFallback: string;
   settingsGoogleLinkErrorFallback: string;
-  settingsWipeHeading: string;
-  settingsWipeDesc: string;
-  settingsWipeBtn: string;
   settingsWipeDoneNotice: string;
   settingsWipePartialWarning: string;
   settingsLanguageLabel: string;
@@ -404,10 +401,6 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsGoogleLinkBtn: 'Prepojiť cez Google',
     settingsAccountLinkErrorFallback: 'Prepojenie účtu zlyhalo.',
     settingsGoogleLinkErrorFallback: 'Prepojenie cez Google zlyhalo.',
-    settingsWipeHeading: 'Zdieľaný počítač a súkromie',
-    settingsWipeDesc:
-      'Odstráni uložené výlety, prihlásenie a neodoslané zmeny z tohto prehliadača. Výlety v cloude zostanú zachované.',
-    settingsWipeBtn: 'Odhlásiť sa a vyčistiť tento prehliadač',
     settingsWipeDoneNotice: 'Dáta z tohto prehliadača boli vymazané.',
     settingsWipePartialWarning:
       'Časť lokálnych dát v prehliadači sa nepodarilo úplne vymazať. Zatvorte ostatné karty alebo okná s touto aplikáciou a skúste to znova.',
@@ -677,10 +670,6 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsGoogleLinkBtn: 'Propojit přes Google',
     settingsAccountLinkErrorFallback: 'Propojení účtu selhalo.',
     settingsGoogleLinkErrorFallback: 'Propojení přes Google selhalo.',
-    settingsWipeHeading: 'Sdílený počítač a soukromí',
-    settingsWipeDesc:
-      'Odstraní uložené výlety, přihlášení a neodeslané změny z tohoto prohlížeče. Výlety v cloudu zůstanou zachovány.',
-    settingsWipeBtn: 'Odhlásit se a vyčistit tento prohlížeč',
     settingsWipeDoneNotice: 'Data z tohoto prohlížeče byla vymazána.',
     settingsWipePartialWarning:
       'Část lokálních dat v prohlížeči se nepodařilo úplně vymazat. Zavřete ostatní karty nebo okna s touto aplikací a zkuste to znovu.',
@@ -943,10 +932,6 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     settingsGoogleLinkBtn: 'Link with Google',
     settingsAccountLinkErrorFallback: 'Account link failed.',
     settingsGoogleLinkErrorFallback: 'Google account link failed.',
-    settingsWipeHeading: 'Shared Computer & Privacy',
-    settingsWipeDesc:
-      'Removes saved trips, login session, and unsent edits from this browser. Synced cloud trips stay safe.',
-    settingsWipeBtn: `${GLOSSARY.en.logOut} & clear this browser`,
     settingsWipeDoneNotice: 'Browser data cleared.',
     settingsWipePartialWarning:
       'Some local browser data could not be fully cleared. Close any other tabs or windows running this app and try again.',

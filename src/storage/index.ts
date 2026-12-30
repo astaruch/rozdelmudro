@@ -115,6 +115,36 @@ const DEFAULT_DB_DELETE_TIMEOUT_MS = 1_500;
 
 export const WIPE_BROADCAST_CHANNEL_NAME = 'rm-wipe';
 
+export type SessionTeardownMode = 'logout' | 'device-reset';
+
+/**
+ * Exact `localStorage` device-level UI preference keys preserved during routine
+ * `mode: 'logout'` (still cleared on `'device-reset'`, and never preserved in `sessionStorage`).
+ */
+export const DEVICE_UI_PREFERENCE_KEYS = Object.freeze([
+  'rm_theme',
+  'rm_locale',
+  'rm_christmas_snow',
+  'rm_pwa_install_dismissed',
+] as const);
+
+const DEVICE_UI_PREFERENCE_VALID_VALUES: Readonly<
+  Record<(typeof DEVICE_UI_PREFERENCE_KEYS)[number], ReadonlySet<string>>
+> = {
+  rm_theme: new Set(['light', 'dark', 'system']),
+  rm_locale: new Set(['sk', 'cs', 'en']),
+  rm_christmas_snow: new Set(['on', 'off']),
+  rm_pwa_install_dismissed: new Set(['1']),
+};
+
+function isPreservedDeviceUiPreference(key: string, value: string | null): boolean {
+  if (value === null) return false;
+  const allowed = (
+    DEVICE_UI_PREFERENCE_VALID_VALUES as Readonly<Record<string, ReadonlySet<string> | undefined>>
+  )[key];
+  return Boolean(allowed?.has(value));
+}
+
 export const LOCAL_TAB_ID: string =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -129,6 +159,15 @@ export interface WipeAllLocalDataOptions {
   basePath?: string;
   /** Per-tab sender ID stamped onto `BroadcastChannel('rm-wipe')` so the originating tab ignores self-echoes */
   senderTabId?: string;
+  /** Skip emitting `BroadcastChannel('rm-wipe')` when the caller already broadcast early before async teardown. */
+  skipSiblingBroadcast?: boolean;
+  /**
+   * Teardown mode (default `'device-reset'`):
+   * - `'device-reset'`: clears all app Web Storage keys including device UI preferences.
+   * - `'logout'`: runs the exact same full account/IndexedDB/push/auth teardown while preserving
+   *   valid `DEVICE_UI_PREFERENCE_KEYS` in `localStorage`.
+   */
+  mode?: SessionTeardownMode;
 }
 
 export interface WipeAllLocalDataResult {
@@ -139,6 +178,10 @@ export interface WipeAllLocalDataResult {
 export interface ClearMatchingWebStorageOptions {
   /** Optional Firebase projectId to scope `firestore_*` Web Storage cleanup away from sibling apps on shared origins */
   firebaseProjectId?: string;
+  /** Optional exact-key allowlist to skip removing (only preserved when value passes optional validator) */
+  preserveKeys?: ReadonlySet<string>;
+  /** Optional value validator paired with `preserveKeys` */
+  isPreservedValueValid?: (key: string, value: string | null) => boolean;
 }
 
 function isProjectScopedFirestoreStorageKey(key: string, firebaseProjectId?: string): boolean {
@@ -168,6 +211,14 @@ export function clearMatchingWebStorage(
           key === 'pendingExpenseId' ||
           isProjectScopedFirestoreStorageKey(key, options?.firebaseProjectId))
       ) {
+        if (options?.preserveKeys?.has(key)) {
+          if (
+            !options.isPreservedValueValid ||
+            options.isPreservedValueValid(key, storage.getItem(key))
+          ) {
+            continue;
+          }
+        }
         keysToRemove.push(key);
       }
     }
@@ -444,13 +495,16 @@ function isRegistrationWithinAppScope(regScope: string | undefined, appScopeHref
   }
 }
 
-export function notifySiblingTabsToReleaseHandles(senderTabId: string = LOCAL_TAB_ID): void {
+export function notifySiblingTabsToReleaseHandles(
+  senderTabId: string = LOCAL_TAB_ID,
+  mode: SessionTeardownMode = 'device-reset',
+): void {
   if (typeof globalThis === 'undefined' || typeof globalThis.BroadcastChannel !== 'function') {
     return;
   }
   try {
     const channel = new globalThis.BroadcastChannel(WIPE_BROADCAST_CHANNEL_NAME);
-    channel.postMessage({ type: 'wipe-requested', atMs: Date.now(), senderTabId });
+    channel.postMessage({ type: 'wipe-requested', atMs: Date.now(), senderTabId, mode });
     channel.close();
   } catch {
     // Ignore BroadcastChannel errors in restricted contexts
@@ -522,16 +576,27 @@ export async function wipeAllLocalData(
   options: WipeAllLocalDataOptions = {},
 ): Promise<WipeAllLocalDataResult> {
   const timeoutMs = options.dbDeleteTimeoutMs ?? DEFAULT_DB_DELETE_TIMEOUT_MS;
-  const webStorageOpts = options.firebaseProjectId
+  const mode: SessionTeardownMode = options.mode ?? 'device-reset';
+  const sessionStorageOpts: ClearMatchingWebStorageOptions | undefined = options.firebaseProjectId
     ? { firebaseProjectId: options.firebaseProjectId }
     : undefined;
+  const localStorageOpts: ClearMatchingWebStorageOptions | undefined =
+    mode === 'logout'
+      ? {
+          ...(options.firebaseProjectId ? { firebaseProjectId: options.firebaseProjectId } : {}),
+          preserveKeys: new Set<string>(DEVICE_UI_PREFERENCE_KEYS),
+          isPreservedValueValid: isPreservedDeviceUiPreference,
+        }
+      : sessionStorageOpts;
 
   // Step 1: Synchronous Web Storage wipe FIRST + signal other tabs to sign out & release handles
   if (typeof globalThis !== 'undefined') {
-    clearMatchingWebStorage(globalThis.localStorage, webStorageOpts);
-    clearMatchingWebStorage(globalThis.sessionStorage, webStorageOpts);
+    clearMatchingWebStorage(globalThis.localStorage, localStorageOpts);
+    clearMatchingWebStorage(globalThis.sessionStorage, sessionStorageOpts);
   }
-  notifySiblingTabsToReleaseHandles(options.senderTabId ?? LOCAL_TAB_ID);
+  if (!options.skipSiblingBroadcast) {
+    notifySiblingTabsToReleaseHandles(options.senderTabId ?? LOCAL_TAB_ID, mode);
+  }
 
   // Step 2: Unsubscribe W3C PushManager FIRST (so in-flight SW pushes stop writing pointers),
   // then close/delete Outbox + FX Cache + Inbox IndexedDBs
@@ -648,8 +713,8 @@ export async function wipeAllLocalData(
   // Step 5: Final Web Storage sweep to clear any `firestore_zombie_*` / `firestore_clients_*`
   // keys emitted by a shutting-down sibling tab while IndexedDBs were being cleared.
   if (typeof globalThis !== 'undefined') {
-    clearMatchingWebStorage(globalThis.localStorage, webStorageOpts);
-    clearMatchingWebStorage(globalThis.sessionStorage, webStorageOpts);
+    clearMatchingWebStorage(globalThis.localStorage, localStorageOpts);
+    clearMatchingWebStorage(globalThis.sessionStorage, sessionStorageOpts);
   }
 
   const remainingDbNames = Array.from(remainingDbNameSet);

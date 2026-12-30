@@ -350,6 +350,11 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
       const revtagInput = screen.getByTestId('payment-revtag-input');
       const twintInput = screen.getByTestId('payment-twint-input');
 
+      // Revtag input prevents mobile auto-capitalization/autocorrect and allows pasting full revolut.me URLs
+      expect(revtagInput).toHaveAttribute('autocapitalize', 'none');
+      expect(revtagInput).toHaveAttribute('autocorrect', 'off');
+      expect(revtagInput).toHaveAttribute('maxlength', '120');
+
       // Wait for initial workspace sync effects to settle (first-time inline payment form is visible immediately)
       await waitFor(() => {
         expect(screen.getByTestId('save-also-global-checkbox')).toBeInTheDocument();
@@ -363,17 +368,23 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
       fireEvent.click(screen.getByTestId('save-payment-profile-btn'));
       expect(await screen.findByTestId('payment-profile-error')).toBeInTheDocument();
 
-      // Enter valid payment details and save (save-also-global-checkbox is checked by default)
+      // Enter valid payment details (including a pasted full revolut.me URL) and save (save-also-global-checkbox is checked by default)
       fireEvent.change(ibanInput, { target: { value: SK_IBAN } });
       fireEvent.change(holderInput, { target: { value: 'Adam Kovac' } });
       fireEvent.change(bicInput, { target: { value: 'TATRSKBX' } });
-      fireEvent.change(revtagInput, { target: { value: '@adam_trip' } });
+      fireEvent.change(revtagInput, { target: { value: 'https://revolut.me/adam_trip/' } });
       fireEvent.change(twintInput, { target: { value: TWINT_PHONE } });
       fireEvent.click(screen.getByTestId('save-payment-profile-btn'));
 
       expect(await screen.findByTestId('payment-profile-notice')).toBeInTheDocument();
-      // Synced with global template -> badge is shown
+      // Synced with global template -> badge & owner "Test my Revolut link" action are shown
       expect(await screen.findByTestId('trip-global-payment-synced-badge')).toBeInTheDocument();
+      const tripGlobalRevolutTestLink = screen.getByTestId(
+        'trip-global-test-revolut-link',
+      ) as HTMLAnchorElement;
+      expect(tripGlobalRevolutTestLink.href).toBe('https://revolut.me/adam_trip');
+      expect(tripGlobalRevolutTestLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(tripGlobalRevolutTestLink).toHaveAccessibleName(/opens in a new tab/i);
 
       // Clear payment profile for this trip (2-step InlineConfirm) -> saved global template remains available in Custom mode for prefill
       fireEvent.click(screen.getByTestId('clear-payment-profile-btn'));
@@ -400,9 +411,27 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
         );
       });
 
-      // Open Global Account layer -> 4B Apple-Wallet summary renders first -> click Edit -> saving shows anonymous sync nudge
+      // Live in-form "Test my Revolut link" tracks unsaved edits and hides when field is cleared
+      const customRevtagInput = screen.getByTestId('payment-revtag-input');
+      expect((screen.getByTestId('trip-test-revolut-link') as HTMLAnchorElement).href).toBe(
+        'https://revolut.me/adam_trip',
+      );
+      fireEvent.change(customRevtagInput, { target: { value: '@adam_fixed' } });
+      const liveTestLink = screen.getByTestId('trip-test-revolut-link') as HTMLAnchorElement;
+      expect(liveTestLink.href).toBe('https://revolut.me/adam_fixed');
+      expect(liveTestLink).toHaveAccessibleName(/opens in a new tab/i);
+      fireEvent.change(customRevtagInput, { target: { value: '' } });
+      expect(screen.queryByTestId('trip-test-revolut-link')).not.toBeInTheDocument();
+
+      // Open Global Account layer -> 4B Apple-Wallet summary renders first (with owner Revolut test link) -> click Edit -> saving shows anonymous sync nudge
       fireEvent.click(screen.getByTestId('open-global-account-btn'));
       expect(await screen.findByTestId('wallet-payment-summary')).toBeInTheDocument();
+      const walletRevolutTestLink = screen.getByTestId(
+        'wallet-test-revolut-link',
+      ) as HTMLAnchorElement;
+      expect(walletRevolutTestLink.href).toBe('https://revolut.me/adam_trip');
+      expect(walletRevolutTestLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(walletRevolutTestLink).toHaveAccessibleName(/opens in a new tab/i);
       fireEvent.click(screen.getByTestId('wallet-edit-payments-btn'));
       const saveGlobalBtn = await screen.findByTestId('save-global-payments-btn');
       fireEvent.click(saveGlobalBtn);
@@ -559,13 +588,32 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
         fireEvent.click(screen.getByTestId('payment-copy-note'));
         await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith(expectedNote));
 
-        // Revolut deep link with rel="noopener noreferrer" and smart-budgeted payer+trip note
+        // Revolut deep link with rel="noopener noreferrer", ISO minor-unit query params, and manual copy fallbacks
         const revolutLink = screen.getByTestId('payment-revolut-link') as HTMLAnchorElement;
         expect(revolutLink.href).toBe(
-          'https://revolut.me/martin_sk/eur50.00/RozdelMudro:Adam-Tatry_Ski_Trip',
+          'https://revolut.me/martin_sk?currency=EUR&amount=5000&note=RozdelMudro%3A%20Adam%20-%20Tatry%20Ski%20Trip',
         );
         expect(revolutLink.getAttribute('rel')).toBe('noopener noreferrer');
         expect(revolutLink.getAttribute('target')).toBe('_blank');
+        expect(revolutLink).toHaveAccessibleName(/opens in a new tab/i);
+
+        expect(screen.getByTestId('payment-revolut-tag-display')).toHaveTextContent('@martin_sk');
+        expect(screen.getByTestId('payment-revolut-note-display')).toHaveTextContent(expectedNote);
+        const revolutProfileLink = screen.getByTestId(
+          'payment-revolut-profile-link',
+        ) as HTMLAnchorElement;
+        expect(revolutProfileLink.href).toBe('https://revolut.me/martin_sk');
+        expect(revolutProfileLink.getAttribute('rel')).toBe('noopener noreferrer');
+        expect(revolutProfileLink).toHaveAccessibleName(/opens in a new tab/i);
+        expect(screen.getByTestId('payment-revolut-copy-note')).toHaveAccessibleName(
+          /Copy Note.*Revolut/i,
+        );
+        writeTextSpy.mockClear();
+        fireEvent.click(screen.getByTestId('payment-revolut-copy-revtag'));
+        await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith('@martin_sk'));
+        writeTextSpy.mockClear();
+        fireEvent.click(screen.getByTestId('payment-revolut-copy-amount'));
+        await waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith('50.00'));
 
         // Swiss TWINT helper + cached ECB CHF conversion preview + payment note + Copy Note button
         expect(screen.getByTestId('payment-section-twint')).toBeInTheDocument();
@@ -990,6 +1038,61 @@ describe('Phase 4 — Payment Profiles, PaymentModal & Expert Statistics (StatsV
 
       expect(await screen.findByTestId('payment-invalid-profile-error')).toBeInTheDocument();
       expect(screen.getByTestId('payment-modal-empty')).toBeInTheDocument();
+
+      // 3) Invalid revtag alongside a valid IBAN surfaces payment-revolut-invalid-error instead of disappearing silently
+      const viewPartial = renderWithProviders(
+        repo,
+        createElement(PaymentModal, {
+          transfer: { fromMemberId: 'm_a', toMemberId: 'm_b', amountMinor: 2500 },
+          fromMemberName: 'Adam',
+          toMemberName: 'Martin',
+          tripName: 'Partial Invalid Revolut Trip',
+          baseCurrency: 'EUR',
+          recipientIsClaimed: true,
+          recipientProfile: {
+            memberId: 'm_b',
+            iban: SK_IBAN,
+            holderName: 'Martin Horak',
+            revtag: 'bad tag?evil=1',
+            configuredByOwner: true,
+            updatedAtIso: '2026-11-29T12:00:00.000Z',
+          },
+          onClose: vi.fn(),
+          onMarkPaid: vi.fn(async () => {}),
+        }),
+        'en',
+      );
+      expect(await screen.findByTestId('payment-section-iban')).toBeInTheDocument();
+      expect(screen.getByTestId('payment-revolut-invalid-error')).toBeInTheDocument();
+      expect(screen.queryByTestId('payment-section-revolut')).not.toBeInTheDocument();
+      viewPartial.unmount();
+
+      // 4) Invalid transfer amount alongside valid IBAN + valid Revtag shows amount error without falsely blaming recipient Revtag
+      const viewBadAmountValidRevtag = renderWithProviders(
+        repo,
+        createElement(PaymentModal, {
+          transfer: { fromMemberId: 'm_a', toMemberId: 'm_b', amountMinor: -500 },
+          fromMemberName: 'Adam',
+          toMemberName: 'Martin',
+          tripName: 'Invalid Amount Valid Revolut Trip',
+          baseCurrency: 'EUR',
+          recipientIsClaimed: true,
+          recipientProfile: {
+            memberId: 'm_b',
+            iban: SK_IBAN,
+            holderName: 'Martin Horak',
+            revtag: 'martin_sk',
+            configuredByOwner: true,
+            updatedAtIso: '2026-11-29T12:00:00.000Z',
+          },
+          onClose: vi.fn(),
+          onMarkPaid: vi.fn(async () => {}),
+        }),
+        'en',
+      );
+      expect(await screen.findByTestId('payment-invalid-amount-error')).toBeInTheDocument();
+      expect(screen.queryByTestId('payment-revolut-invalid-error')).not.toBeInTheDocument();
+      viewBadAmountValidRevtag.unmount();
     });
   });
 

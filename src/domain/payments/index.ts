@@ -6,6 +6,7 @@ export {
 } from './note';
 
 export {
+  buildRevolutProfileUrl,
   sliceUtf16Safe,
   sliceUtf8ByteSafe,
   stripLoneSurrogates,

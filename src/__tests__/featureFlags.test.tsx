@@ -1343,4 +1343,100 @@ describe('Feature Flags core registry, resolver & URL routing (Slice A)', () => 
     });
     expect(window.location.hash).toBe('');
   });
+
+  it('preserves zero-PII remoteConfig across mode=logout (mid-wipe auth null + clearLastTeardown) while clearing on mode=device-reset', async () => {
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+
+    const baseLocal = createLocalRepository({ uidOverride: 'uid_logout_flags_test' });
+    let authListener: ((uid: string | null) => void) | null = null;
+    const firebaseLikeRepo: TripRepository = {
+      ...baseLocal,
+      mode: 'firebase',
+      getAccountStatus: vi.fn(async () => ({
+        uid: 'uid_logout_flags_test',
+        isAnonymous: false,
+        linkedProvider: 'email' as const,
+        displayName: 'Partner A',
+        email: 'user@example.com',
+      })),
+      getFeatureFlags: vi.fn(async () => ({
+        fromCache: false,
+        config: makeRemoteFeatureFlagsConfig({
+          revision: 5,
+          allowUrlOverrides: true,
+          flags: { guestMode: false, christmasSnow: false },
+        }),
+      })),
+      subscribeAuthUid: vi.fn((cb: (uid: string | null) => void) => {
+        authListener = cb;
+        cb('uid_logout_flags_test');
+        return () => {
+          authListener = null;
+        };
+      }),
+      wipeAndSignOut: vi.fn(async (options) => {
+        // Simulate FirebaseRepository calling detachActiveAuthUidListener() mid-wipe
+        authListener?.(null);
+        await wipeAllLocalData(options);
+        return { fullyCleared: true, remainingDbNames: [] };
+      }),
+    };
+
+    let latestSync: ReturnType<typeof useSync> | null = null;
+    function LogoutFlagsHarness(): React.ReactElement {
+      const sync = useSync();
+      latestSync = sync;
+      return (
+        <FeatureFlagsProvider
+          repository={sync.repository}
+          getSessionGuard={sync.getSessionGuard}
+          authSubEpoch={sync.authSubEpoch}
+          isNoSession={sync.isNoSession}
+          hasActivePendingInvite={Boolean(sync.pendingInvite)}
+          preserveRemoteConfigOnNoSession={sync.preserveRemoteConfigOnNoSession}
+        >
+          <FlagProbe />
+        </FeatureFlagsProvider>
+      );
+    }
+
+    const { unmount } = render(
+      <I18nProvider initialLocale="en">
+        <SyncProvider repository={firebaseLikeRepo}>
+          <LogoutFlagsHarness />
+        </SyncProvider>
+      </I18nProvider>,
+    );
+
+    await waitFor(() => {
+      expect(latestSync?.bootPhase).toBe('ready');
+      expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+    });
+
+    // 1. Explicit logout MUST preserve remoteConfig (Account-Only guestMode=false stays false)
+    //    even though subscribeAuthUid(null) fires mid-wipe and isWiping toggles before lastTeardown.
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut({ mode: 'logout' });
+    });
+    expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+
+    // 2. Dismissing the W1 "You're logged out." banner via clearLastTeardown() MUST NOT drop remoteConfig.
+    act(() => {
+      latestSync!.clearLastTeardown();
+    });
+    expect(screen.getByTestId('guest-mode').textContent).toBe('false');
+
+    // 3. Explicit device-reset MUST clear remoteConfig back to defaults (guestMode=true).
+    await act(async () => {
+      await latestSync!.wipeDeviceAndSignOut({ mode: 'device-reset' });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('guest-mode').textContent).toBe('true');
+    });
+
+    unmount();
+    await closeLocalRepositoryDb();
+    await wipeAllLocalData();
+  });
 });
