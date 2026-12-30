@@ -1622,9 +1622,14 @@ describe('Phase 5 — Detailed Web Push Backend, Bundled Zero-CDN SW, PWA Instal
         resolve(ROOT_DIR, 'functions/src/accessPolicy.ts'),
         'utf8',
       );
+      const memberBatchCoreSrc = readFileSync(
+        resolve(ROOT_DIR, 'functions/src/memberBatchCore.ts'),
+        'utf8',
+      );
       const indexSrc = readFileSync(resolve(ROOT_DIR, 'functions/src/index.ts'), 'utf8');
 
       expect(handlersSrc).toContain("from './crypto.js'");
+      expect(handlersSrc).toContain("from './memberBatchCore.js'");
       expect(pushTriggerSrc).toContain("from './handlers.js'");
       expect(runtimeSrc).toContain("from './handlers.js'");
       expect(policyCallableSrc).toContain("from './accessPolicy.js'");
@@ -1633,8 +1638,9 @@ describe('Phase 5 — Detailed Web Push Backend, Bundled Zero-CDN SW, PWA Instal
       expect(indexSrc).toContain("from './pushTrigger.js'");
       expect(indexSrc).toContain("from './policyCallable.js'");
       expect(indexSrc).toContain("from './runtime.js'");
-      // Pure single-source policy registry must stay import-free
+      // Pure single-source shared modules must stay import-free
       expect(Array.from(accessPolicySrc.matchAll(/^\s*import\s+/gm))).toHaveLength(0);
+      expect(Array.from(memberBatchCoreSrc.matchAll(/^\s*import\s+/gm))).toHaveLength(0);
 
       for (const [name, src] of [
         ['handlers.ts', handlersSrc],

@@ -27,6 +27,16 @@ import type {
   FeatureFlagsAuditRecord,
 } from './featureFlags.js';
 import {
+  cleanMemberNickname,
+  formatMembersAddedSummary,
+  hasBaseMemberNicknameChar,
+  MAX_BATCH_MEMBER_NICKNAMES,
+  MAX_MEMBER_NICKNAME_LENGTH,
+  MAX_RAW_MEMBER_NICKNAME_LENGTH,
+  normalizeMemberNicknameFolded,
+  selectBestMatchingActiveMember,
+} from './memberBatchCore.js';
+import {
   generateEntityId,
   generateInviteSecret,
   hashInviteSecret,
@@ -417,6 +427,7 @@ export interface BackendActivityRecord {
     | 'expense_restored'
     | 'settlement_recorded'
     | 'member_renamed'
+    | 'members_added'
     | 'subgroup_saved';
   actorMemberId: string;
   actorUid: string;
@@ -3367,6 +3378,179 @@ export async function handleAddTripMember(
     tx.setTrip({ ...trip, updatedAtIso: nowIso });
 
     return { member };
+  });
+}
+
+export interface AddTripMembersBatchInput {
+  uid: string;
+  tripId: string;
+  nicknames: string[];
+}
+
+export interface AddTripMembersBatchOutput {
+  addedMembers: BackendMemberRecord[];
+  existingMatchedMembers: BackendMemberRecord[];
+  updatedAtIso: string;
+}
+
+export function validateAddTripMembersBatchPayload(payload: Record<string, unknown>): {
+  tripId: string;
+  nicknames: string[];
+} {
+  const tripId = assertSafeDocId(payload['tripId'], 'tripId');
+  const rawNicknames = payload['nicknames'];
+  if (
+    !Array.isArray(rawNicknames) ||
+    rawNicknames.length < 1 ||
+    rawNicknames.length > MAX_BATCH_MEMBER_NICKNAMES
+  ) {
+    throw new RpcError(
+      'invalid-argument',
+      `nicknames must be an array of 1 to ${MAX_BATCH_MEMBER_NICKNAMES} strings.`,
+    );
+  }
+  const nicknames: string[] = [];
+  for (const item of rawNicknames) {
+    if (typeof item !== 'string' || item.length > MAX_RAW_MEMBER_NICKNAME_LENGTH) {
+      throw new RpcError(
+        'invalid-argument',
+        `Each member nickname must be a string of at most ${MAX_RAW_MEMBER_NICKNAME_LENGTH} raw characters.`,
+      );
+    }
+    nicknames.push(item);
+  }
+  return { tripId, nicknames };
+}
+
+export async function handleAddTripMembersBatch(
+  store: BackendStoreAdapter,
+  input: AddTripMembersBatchInput,
+  options?: HandlerOptions,
+): Promise<AddTripMembersBatchOutput> {
+  const raw = assertInputObject(input);
+  const uid = assertAuthenticatedUid(raw['uid']);
+  const { tripId, nicknames: rawNicknames } = validateAddTripMembersBatchPayload(raw);
+
+  // Pre-transaction clean, validate, and deduplicate (zero Firestore reads on invalid input)
+  const dedupedIncoming: string[] = [];
+  const seenFolded = new Set<string>();
+  for (const entry of rawNicknames) {
+    const cleaned = cleanMemberNickname(entry);
+    if (
+      cleaned.length < 1 ||
+      cleaned.length > MAX_MEMBER_NICKNAME_LENGTH ||
+      !hasBaseMemberNicknameChar(cleaned)
+    ) {
+      throw new RpcError(
+        'invalid-argument',
+        `Each member nickname must be 1 to ${MAX_MEMBER_NICKNAME_LENGTH} valid characters.`,
+      );
+    }
+    const folded = normalizeMemberNicknameFolded(cleaned);
+    if (!seenFolded.has(folded)) {
+      seenFolded.add(folded);
+      dedupedIncoming.push(cleaned);
+    }
+  }
+
+  const baseMs = nowMillis(options);
+
+  return store.runTransaction(async (tx) => {
+    const trip = await tx.getTrip(tripId);
+    if (!trip) {
+      throw new RpcError('not-found', 'Trip not found.');
+    }
+    if (!trip.allowedUids.includes(uid)) {
+      throw new RpcError('permission-denied', 'Caller is not a member of this trip.');
+    }
+
+    const existingMembers = await tx.listMembers(tripId);
+    const activeMembersCount = existingMembers.filter((m) => !m.isArchived).length;
+
+    const existingMatchedMembers: BackendMemberRecord[] = [];
+    const matchedIds = new Set<string>();
+    const namesToCreate: string[] = [];
+
+    for (const nickname of dedupedIncoming) {
+      const match = selectBestMatchingActiveMember(nickname, existingMembers);
+      if (match) {
+        if (!matchedIds.has(match.id)) {
+          matchedIds.add(match.id);
+          existingMatchedMembers.push(match);
+        }
+      } else {
+        namesToCreate.push(nickname);
+      }
+    }
+
+    if (namesToCreate.length === 0) {
+      return {
+        addedMembers: [],
+        existingMatchedMembers,
+        updatedAtIso: trip.updatedAtIso,
+      };
+    }
+
+    if (activeMembersCount + namesToCreate.length > MAX_ACTIVE_TRIP_MEMBERS) {
+      throw new RpcError(
+        'resource-exhausted',
+        `MAX_TRIP_MEMBERS_REACHED: Trip has reached the maximum of ${MAX_ACTIVE_TRIP_MEMBERS} active members.`,
+      );
+    }
+    if (existingMembers.length + namesToCreate.length > MAX_TOTAL_TRIP_MEMBERS) {
+      throw new RpcError(
+        'resource-exhausted',
+        `MAX_TRIP_MEMBERS_REACHED: Trip has reached the maximum of ${MAX_TOTAL_TRIP_MEMBERS} total member records.`,
+      );
+    }
+
+    const addedMembers: BackendMemberRecord[] = namesToCreate.map((nickname, idx) =>
+      applyProtection(
+        {
+          id: generateEntityId('member'),
+          nickname,
+          claimedByUids: [],
+          isLocked: false,
+          isArchived: false,
+          createdAtIso: new Date(baseMs + idx).toISOString(),
+        },
+        'open',
+        null,
+        [],
+      ),
+    );
+
+    const finalUpdatedAtIso = new Date(baseMs + Math.max(0, addedMembers.length - 1)).toISOString();
+
+    for (const member of addedMembers) {
+      tx.setMember(tripId, member);
+    }
+    tx.setTrip({ ...trip, updatedAtIso: finalUpdatedAtIso });
+
+    const actorMember =
+      existingMembers.find((m) => !m.isArchived && m.claimedByUids.includes(uid)) ??
+      existingMembers.find((m) => m.claimedByUids.includes(uid)) ??
+      null;
+    if (actorMember) {
+      const summaryText = formatMembersAddedSummary(addedMembers.map((m) => m.nickname), 300);
+      if (summaryText.length > 0) {
+        tx.appendActivity(tripId, {
+          id: generateEntityId('act'),
+          tripId,
+          action: 'members_added',
+          actorMemberId: actorMember.id,
+          actorUid: uid,
+          summaryText,
+          createdAtIso: finalUpdatedAtIso,
+        });
+      }
+    }
+
+    return {
+      addedMembers,
+      existingMatchedMembers,
+      updatedAtIso: finalUpdatedAtIso,
+    };
   });
 }
 

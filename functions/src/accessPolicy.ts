@@ -515,6 +515,18 @@ export const ACTION_ACCESS_POLICY = {
     authCheck: 'token',
     description: 'Add a new unclaimed member slot to a trip (bounded <= 50 members).',
   },
+  'rpc:manageTripMembers.add-batch': {
+    id: 'rpc:manageTripMembers.add-batch',
+    kind: 'rpc',
+    callableName: 'manageTripMembers',
+    actionKey: 'add-batch',
+    callerAuth: 'signed_in',
+    appCheckMode: 'standard',
+    authCheck: 'token',
+    rateLimitPerMin: 15,
+    description:
+      'Atomically add one or more unclaimed member slots to a trip while reusing live active matches (bounded <= 50 active / <= 100 total).',
+  },
   'rpc:manageTripMembers.release-claim': {
     id: 'rpc:manageTripMembers.release-claim',
     kind: 'rpc',

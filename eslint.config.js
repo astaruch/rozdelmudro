@@ -43,7 +43,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['functions/src/accessPolicy.ts'],
+    files: ['functions/src/accessPolicy.ts', 'functions/src/memberBatchCore.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -52,7 +52,7 @@ export default tseslint.config(
             {
               group: ['*'],
               message:
-                'functions/src/accessPolicy.ts must remain pure ES2022 TypeScript with zero imports so both Cloud Functions and the static PWA can share it safely.',
+                'Shared functions/src pure core modules must remain ES2022 TypeScript with zero imports so both Cloud Functions and the static PWA can share them safely.',
             },
           ],
         },
@@ -68,9 +68,13 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/functions/src/*', '!**/functions/src/accessPolicy'],
+              group: [
+                '**/functions/src/*',
+                '!**/functions/src/accessPolicy',
+                '!**/functions/src/memberBatchCore',
+              ],
               message:
-                'Browser code may only import pure functions/src/accessPolicy (via src/domain/security/accessPolicy.ts), never server modules.',
+                'Browser code may only import pure functions/src/accessPolicy or functions/src/memberBatchCore (via src/domain/), never server modules.',
             },
           ],
         },

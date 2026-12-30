@@ -192,6 +192,7 @@ describe('Shipped-bundle-aware client version guard (V0-V3)', () => {
       'src/domain/math/split.ts',
       'src/domain/security/accessPolicy.ts',
       'functions/src/accessPolicy.ts',
+      'functions/src/memberBatchCore.ts',
     ]) {
       expect(isDirectShippedPath(shipped), `expected shipped: ${shipped}`).toBe(true);
     }

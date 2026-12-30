@@ -33,9 +33,14 @@ describe('Single-Source Access Policy & Declarative Callable Guardrails', () => 
       resolve(ROOT_DIR, 'functions/src/accessPolicy.ts'),
       'utf8',
     );
+    const memberBatchCoreSrc = readFileSync(
+      resolve(ROOT_DIR, 'functions/src/memberBatchCore.ts'),
+      'utf8',
+    );
 
-    // 1. Pure accessPolicy.ts has zero imports
+    // 1. Pure shared core modules have zero imports
     expect(Array.from(accessPolicySrc.matchAll(/^\s*import\s+/gm))).toHaveLength(0);
+    expect(Array.from(memberBatchCoreSrc.matchAll(/^\s*import\s+/gm))).toHaveLength(0);
 
     // 2. index.ts never imports or invokes raw onCall directly
     expect(indexSrc).not.toMatch(/\bonCall\b/);
