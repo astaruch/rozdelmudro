@@ -169,7 +169,13 @@ describe('AddTripMembersModal', () => {
     expect(screen.queryByTestId('add-members-cancel-btn')).toBeNull();
     expect(onSubmitBatch).not.toHaveBeenCalled();
 
-    // Confirm twice rapidly -> only 1 RPC call due to useAsyncAction ref lock
+    // Stepping back to edit restores focus to the textarea
+    fireEvent.click(screen.getByTestId('add-members-back-to-list-btn'));
+    expect(screen.queryByTestId('add-members-large-batch-confirm')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('add-trip-members-textarea'));
+
+    // Re-enter confirmation and confirm twice rapidly -> only 1 RPC call due to useAsyncAction ref lock
+    fireEvent.click(screen.getByTestId('add-members-submit-btn'));
     const confirmBtn = screen.getByTestId('add-members-confirm-large-btn');
     fireEvent.click(confirmBtn);
     fireEvent.click(confirmBtn);
@@ -181,6 +187,40 @@ describe('AddTripMembersModal', () => {
       updatedAtIso: '2026-12-30T12:00:00.000Z',
     });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+  });
+
+  it('links too-long validation via aria-describedby, preserves chip suffix span, sets m-0 backdrop, and toggles aria-expanded on roster', () => {
+    const nineMembers = Array.from({ length: 9 }, (_, i) => makeMember(`m${i}`, `Člen ${i + 1}`));
+    renderWithI18n(
+      <AddTripMembersModal
+        tripId="t_a11y"
+        members={nineMembers}
+        totalMembersCount={nineMembers.length}
+        mode="expense-participants"
+        isOnline={true}
+        isCloudMode={true}
+        onSubmitBatch={vi.fn()}
+        onSuccess={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('add-trip-members-backdrop').className).toContain('m-0');
+
+    const toggleBtn = screen.getByTestId('add-members-roster-toggle-btn');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const longName = 'VeľmiDlhéMenoČlenaKtoréPrekračujeŠtyridsaťZnakov';
+    const textarea = screen.getByTestId('add-trip-members-textarea');
+    fireEvent.change(textarea, { target: { value: longName } });
+
+    const warning = screen.getByTestId('add-members-too-long-warning');
+    expect(warning).toHaveTextContent('40');
+    expect(textarea).toHaveAttribute('aria-invalid', 'true');
+    expect(textarea.getAttribute('aria-describedby')).toContain(warning.id);
+    expect(screen.getByTestId('add-members-submit-btn')).toBeDisabled();
   });
 });
 

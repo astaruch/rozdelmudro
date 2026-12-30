@@ -22,9 +22,11 @@ export interface AddMembersModalStrings {
   chipAlreadyInTripSettings: string;
   chipDuplicateInput: string;
   chipTooLong: string;
+  tooLongWarning: (count: number) => string;
   includeInExpenseLabel: string;
   setAsPayerLabel: (name: string) => string;
   participantCapIncludeBlockedWarning: (cap: number) => string;
+  participantCapLocalOnlyBlockedWarning: (cap: number) => string;
   expenseParticipantCapError: (selectedCount: number, cap: number) => string;
   capReachedWarning: string;
   capExceededWarning: (remainingSlots: number, requestedNew: number) => string;
@@ -75,13 +77,21 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
           : `+${remaining} ďalších`,
     showLessMembersBtn: 'Zobraziť menej',
     chipAlreadyInTripExpense: 'už v zozname',
-    chipAlreadyInTripSettings: 'už je v zozname',
+    chipAlreadyInTripSettings: 'už v zozname',
     chipDuplicateInput: 'zadané viackrát',
     chipTooLong: 'príliš dlhé (max. 40 znakov)',
+    tooLongWarning: (count) =>
+      count === 1
+        ? '1 meno je príliš dlhé — skráťte ho najviac na 40 znakov.'
+        : count >= 2 && count <= 4
+          ? `${count} mená sú príliš dlhé — skráťte ich najviac na 40 znakov.`
+          : `${count} mien je príliš dlhých — skráťte ich najviac na 40 znakov.`,
     includeInExpenseLabel: 'Zahrnúť do tohto výdavku',
     setAsPayerLabel: (name) => `Nastaviť ako platiteľa: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `V tomto režime rozdelenia môže byť vo výdavku najviac ${cap} členov — noví členovia sa pridajú len do výletu.`,
+    participantCapLocalOnlyBlockedWarning: (cap) =>
+      `V tomto režime rozdelenia môže byť vo výdavku najviac ${cap} členov — ďalších členov už nemožno pridať do tohto výdavku.`,
     expenseParticipantCapError: (selectedCount, cap) =>
       `V tomto režime rozdelenia môže byť vo výdavku najviac ${cap} členov (vybratých: ${selectedCount}). Odznačte niekoľko členov a skúste uložiť znova.`,
     capReachedWarning:
@@ -92,7 +102,7 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
     offlineBodyTripSettings:
       'Na pridanie nových členov potrebujete internetové pripojenie. Zadané mená tu zostanú.',
     offlineBodyExpense:
-      'Na pridanie nových členov potrebujete internetové pripojenie. Zadané mená tu zostanú. Výdavok môžete uložiť offline pre existujúcich členov a upraviť ho neskôr.',
+      'Na pridanie nových členov potrebujete internetové pripojenie. Zadané mená zostanú v okne, kým výdavok neuložíte. Výdavok môžete uložiť offline pre existujúcich členov a upraviť ho neskôr.',
     largeBatchConfirmTitle: (count) =>
       count === 1 ? 'Pridať 1 člena naraz?' : `Pridať ${count} členov naraz?`,
     largeBatchConfirmBody:
@@ -150,24 +160,32 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
           : `+${remaining} dalších`,
     showLessMembersBtn: 'Zobrazit méně',
     chipAlreadyInTripExpense: 'už v seznamu',
-    chipAlreadyInTripSettings: 'už je v seznamu',
+    chipAlreadyInTripSettings: 'už v seznamu',
     chipDuplicateInput: 'zadáno vícekrát',
     chipTooLong: 'příliš dlouhé (max. 40 znaků)',
+    tooLongWarning: (count) =>
+      count === 1
+        ? '1 jméno je příliš dlouhé — zkraťte jej nejvýše na 40 znaků.'
+        : count >= 2 && count <= 4
+          ? `${count} jména jsou příliš dlouhá — zkraťte je nejvýše na 40 znaků.`
+          : `${count} jmen je příliš dlouhých — zkraťte je nejvýše na 40 znaků.`,
     includeInExpenseLabel: 'Zahrnout do tohoto výdaje',
     setAsPayerLabel: (name) => `Nastavit jako plátce: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `V tomto režimu rozdělení může být ve výdaji nejvýše ${cap} členů — noví členové se přidají jen do výletu.`,
+    participantCapLocalOnlyBlockedWarning: (cap) =>
+      `V tomto režimu rozdělení může být ve výdaji nejvýše ${cap} členů — další členy už nelze přidat do tohoto výdaje.`,
     expenseParticipantCapError: (selectedCount, cap) =>
       `V tomto režimu rozdělení může být ve výdaji nejvýše ${cap} členů (vybráno: ${selectedCount}). Odznačte několik členů a zkuste uložit znovu.`,
     capReachedWarning:
       'Výlet dosáhl maximálního povoleného počtu členů. Další členy už nelze přidat.',
     capExceededWarning: (remainingSlots, requestedNew) =>
-      `Volná místa ve výletu: ${remainingSlots}. Nová jména: ${requestedNew}. Zatím nebyl nikdo přidán — některá jména odeberte.`,
+      `Volná místa ve výletu: ${remainingSlots}. Nová jména: ${requestedNew}. Zatím nikdo nebyl přidán — některá jména odeberte.`,
     offlineTitle: 'Jste offline',
     offlineBodyTripSettings:
       'Pro přidání nových členů potřebujete připojení k internetu. Zadaná jména tu zůstanou.',
     offlineBodyExpense:
-      'Pro přidání nových členů potřebujete připojení k internetu. Zadaná jména tu zůstanou. Výdaj můžete uložit offline pro stávající členy a upravit jej později.',
+      'Pro přidání nových členů potřebujete připojení k internetu. Zadaná jména zůstanou v okně, dokud výdaj neuložíte. Výdaj můžete uložit offline pro stávající členy a upravit jej později.',
     largeBatchConfirmTitle: (count) =>
       count === 1
         ? 'Přidat 1 člena najednou?'
@@ -229,24 +247,31 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
     existingRosterHeading: (count) => `Trip members (${count})`,
     showMoreMembersBtn: (remaining) => `+${remaining} more`,
     showLessMembersBtn: 'Show fewer',
-    chipAlreadyInTripExpense: 'already on list',
-    chipAlreadyInTripSettings: 'already on the list',
+    chipAlreadyInTripExpense: 'already in trip',
+    chipAlreadyInTripSettings: 'already in trip',
     chipDuplicateInput: 'entered more than once',
     chipTooLong: 'too long (max 40 chars)',
+    tooLongWarning: (count) =>
+      count === 1
+        ? '1 name is too long — shorten it to at most 40 characters.'
+        : `${count} names are too long — shorten them to at most 40 characters.`,
     includeInExpenseLabel: 'Include in this expense',
     setAsPayerLabel: (name) => `Set as payer: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `This split mode supports at most ${cap} members per expense — new members will be added to the trip only.`,
+    participantCapLocalOnlyBlockedWarning: (cap) =>
+      `This split mode supports at most ${cap} members per expense — no additional members can be added to this expense.`,
     expenseParticipantCapError: (selectedCount, cap) =>
       `This split mode supports at most ${cap} members per expense (currently selected: ${selectedCount}). Uncheck some members and try saving again.`,
-    capReachedWarning: 'This trip has reached the maximum number of members.',
+    capReachedWarning:
+      'This trip has reached the maximum number of members. No more members can be added.',
     capExceededWarning: (remainingSlots, requestedNew) =>
       `Open spots in this trip: ${remainingSlots}. New names: ${requestedNew}. No one has been added yet — remove some names.`,
     offlineTitle: 'You’re offline',
     offlineBodyTripSettings:
       'You need an internet connection to add new members. The names you entered will stay here.',
     offlineBodyExpense:
-      'You need an internet connection to add new members. The names you entered will stay here. You can still save the expense offline for existing members and edit it later.',
+      'You need an internet connection to add new members. Entered names stay here until you save the expense. You can still save the expense offline for existing members and edit it later.',
     largeBatchConfirmTitle: (count) =>
       count === 1 ? 'Add 1 member at once?' : `Add ${count} members at once?`,
     largeBatchConfirmBody:
