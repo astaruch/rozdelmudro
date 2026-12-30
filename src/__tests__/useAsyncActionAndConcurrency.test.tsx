@@ -467,9 +467,13 @@ describe('Branch 3 Commit 3 — useAsyncAction, Cross-Row Settlements, Enter Dou
     });
     unmountConflict();
 
-    // 3. TripMembersCard rapid Enter double-submit on Add Member
-    const addMemberGate = createDeferred<TripMember>();
-    const onAddMemberSpy = vi.fn(() => addMemberGate.promise);
+    // 3. TripMembersCard modal rapid double-submit on Add Members
+    const addMemberGate = createDeferred<{
+      addedMembers: TripMember[];
+      existingMatchedMembers: TripMember[];
+      updatedAtIso: string;
+    }>();
+    const onAddMembersBatchSpy = vi.fn(() => addMemberGate.promise);
     const sampleTrip: TripSummary = {
       id: 'trip_m1',
       name: 'Members Guard Trip',
@@ -489,7 +493,7 @@ describe('Branch 3 Commit 3 — useAsyncAction, Cross-Row Settlements, Enter Dou
           currentUid: 'u1',
           isAdmin: true,
           isReadOnlyDemo: false,
-          onAddTripMember: onAddMemberSpy,
+          onAddTripMembersBatch: onAddMembersBatchSpy,
           onSetMemberAdmin: async () => undefined,
           onMergeMembers: async () => undefined,
           onAdminResetMemberPin: async () => undefined,
@@ -497,22 +501,30 @@ describe('Branch 3 Commit 3 — useAsyncAction, Cross-Row Settlements, Enter Dou
         }),
       ),
     );
-    const addInput = screen.getByTestId('add-trip-member-input');
-    fireEvent.change(addInput, { target: { value: 'Zuzka' } });
-    const addForm = addInput.closest('form')!;
-    fireEvent.submit(addForm);
-    fireEvent.submit(addForm);
-    expect(onAddMemberSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('open-add-trip-members-btn'));
+    fireEvent.change(screen.getByTestId('add-trip-members-textarea'), {
+      target: { value: 'Zuzka' },
+    });
+    const submitModalBtn = screen.getByTestId('add-members-submit-btn');
+    fireEvent.click(submitModalBtn);
+    fireEvent.click(submitModalBtn);
+    expect(onAddMembersBatchSpy).toHaveBeenCalledTimes(1);
     await act(async () => {
       addMemberGate.resolve({
-        id: 'm3',
-        nickname: 'Zuzka',
-        claimedByUids: [],
-        protectionMode: 'open',
-        accountOwnerUid: null,
-        isLocked: false,
-        isArchived: false,
-        createdAtIso: sampleExp.createdAtIso,
+        addedMembers: [
+          {
+            id: 'm3',
+            nickname: 'Zuzka',
+            claimedByUids: [],
+            protectionMode: 'open',
+            accountOwnerUid: null,
+            isLocked: false,
+            isArchived: false,
+            createdAtIso: sampleExp.createdAtIso,
+          },
+        ],
+        existingMatchedMembers: [],
+        updatedAtIso: sampleExp.createdAtIso,
       });
     });
     unmountMembers();

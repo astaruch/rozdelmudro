@@ -2055,6 +2055,8 @@ function AppShellContent() {
             <ExpenseFormView
               editingExpense={editingExpense}
               duplicateDraftExpense={duplicatingExpense}
+              isHidden={route !== 'add'}
+              hasPendingUnsavedNav={Boolean(pendingUnsavedNav)}
               onSaved={() => {
                 setEditingExpense(null);
                 setDuplicatingExpense(null);

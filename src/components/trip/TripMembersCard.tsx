@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { TripMember, TripSummary } from '../../domain/types';
 import { isAccountProtected, memberHasPin } from '../../domain/security/accessPolicy';
-import { useAsyncAction } from '../../hooks/useAsyncAction';
+import { getAddMembersModalStrings } from '../../i18n/addMembersModalStrings';
 import { formatLocalizedError } from '../../i18n/errorMessages';
 import { useI18n } from '../../i18n/I18nContext';
 import { getUxLayerStrings } from '../../i18n/uxLayerStrings';
+import type { AddTripMembersBatchResult } from '../../sync/types';
 import {
   Badge,
   Button,
@@ -12,20 +13,25 @@ import {
   Card,
   CheckIcon,
   ChevronDownIcon,
+  CloseIcon,
   InlineConfirm,
   LockIcon,
   ShieldCheckIcon,
+  UserPlusIcon,
 } from '../ui';
+import { AddTripMembersModal } from './AddTripMembersModal';
 
 export interface TripMembersCardProps {
   trip: TripSummary;
   members: readonly TripMember[];
+  totalMembersCount?: number;
   myMemberId: string | undefined;
   currentUid: string;
   isAdmin: boolean;
   isCloudMode?: boolean;
+  isOnline?: boolean;
   isReadOnlyDemo: boolean;
-  onAddTripMember: (tripId: string, nickname: string) => Promise<TripMember>;
+  onAddTripMembersBatch: (tripId: string, nicknames: string[]) => Promise<AddTripMembersBatchResult>;
   onSetMemberAdmin: (tripId: string, memberId: string, makeAdmin: boolean) => Promise<unknown>;
   onMergeMembers: (tripId: string, sourceMemberId: string, targetMemberId: string) => Promise<unknown>;
   onAdminResetMemberPin: (tripId: string, memberId: string) => Promise<unknown>;
@@ -35,12 +41,14 @@ export interface TripMembersCardProps {
 export function TripMembersCard({
   trip,
   members,
+  totalMembersCount,
   myMemberId,
   currentUid,
   isAdmin,
   isCloudMode = false,
+  isOnline = true,
   isReadOnlyDemo,
-  onAddTripMember,
+  onAddTripMembersBatch,
   onSetMemberAdmin,
   onMergeMembers,
   onAdminResetMemberPin,
@@ -48,10 +56,12 @@ export function TripMembersCard({
 }: TripMembersCardProps) {
   const { locale, t } = useI18n();
   const uxs = getUxLayerStrings(locale);
+  const ams = getAddMembersModalStrings(locale);
 
-  const [newMemberInput, setNewMemberInput] = useState<string>('');
-  const addMemberAction = useAsyncAction({ scopeKey: trip.id });
-  const addingMember = addMemberAction.isBusy;
+  const [addMembersOpen, setAddMembersOpen] = useState<boolean>(false);
+  const [addMembersRawInput, setAddMembersRawInput] = useState<string>('');
+  const [addMembersNotice, setAddMembersNotice] = useState<string | null>(null);
+  const openAddMembersBtnRef = useRef<HTMLButtonElement | null>(null);
   const [memberMgmtNotice, setMemberMgmtNotice] = useState<string | null>(null);
   const [memberMgmtError, setMemberMgmtError] = useState<string | null>(null);
   const [adminRoleBusyId, setAdminRoleBusyId] = useState<string | null>(null);
@@ -85,6 +95,9 @@ export function TripMembersCard({
     setConfirmMergeMembers(false);
     setReleasingClaimId(null);
     setResettingPinId(null);
+    setAddMembersOpen(false);
+    setAddMembersRawInput('');
+    setAddMembersNotice(null);
   }, [trip.id]);
 
   useEffect(() => {
@@ -111,26 +124,20 @@ export function TripMembersCard({
   const mergeSourceName = members.find((m) => m.id === mergeSourceId)?.nickname ?? mergeSourceId;
   const mergeTargetName = members.find((m) => m.id === mergeTargetId)?.nickname ?? mergeTargetId;
 
-  async function handleAddMember(e: FormEvent) {
-    e.preventDefault();
-    if (addMemberAction.isBusyRef.current) return;
-    const trimmed = newMemberInput.trim();
-    if (!trimmed) return;
-    await addMemberAction.run(async ({ isCurrent }) => {
-      setMemberMgmtError(null);
-      setMemberMgmtNotice(null);
-      try {
-        const added = await onAddTripMember(trip.id, trimmed);
-        if (isCurrent()) {
-          setNewMemberInput('');
-          setMemberMgmtNotice(uxs.memberAddedNotice(added.nickname));
-        }
-      } catch (err: unknown) {
-        if (isCurrent()) {
-          setMemberMgmtError(formatLocalizedError(err, locale, uxs.memberAddErrorFallback));
-        }
-      }
-    });
+  function handleBatchMembersAdded(result: AddTripMembersBatchResult) {
+    const addedNames = result.addedMembers.map((m) => m.nickname).join(', ');
+    const matchedNames = result.existingMatchedMembers.map((m) => m.nickname).join(', ');
+    if (result.addedMembers.length > 0 && result.existingMatchedMembers.length > 0) {
+      setAddMembersNotice(ams.successAddedMixedNotice(addedNames, matchedNames));
+    } else if (result.addedMembers.length > 0) {
+      setAddMembersNotice(ams.successAddedTripOnlyNotice(addedNames));
+    } else if (result.existingMatchedMembers.length > 0) {
+      setAddMembersNotice(
+        ams.successMatchedOnlyNotice(matchedNames, result.existingMatchedMembers.length),
+      );
+    }
+    setAddMembersRawInput('');
+    setAddMembersOpen(false);
   }
 
   async function handleSetMemberAdmin(
@@ -255,7 +262,12 @@ export function TripMembersCard({
   }
 
   return (
-    <Card data-testid="trip-members-card" className="space-y-4">
+    <>
+      <Card
+        data-testid="trip-members-card"
+        data-rm-unsaved-draft={addMembersRawInput.trim().length > 0 ? 'true' : undefined}
+        className="space-y-4"
+      >
       <div>
         <h3 className="text-sm sm:text-base font-semibold">{uxs.membersCardHeading}</h3>
         <p className="text-xs text-[var(--rm-muted)] mt-0.5">
@@ -422,43 +434,46 @@ export function TripMembersCard({
         })}
       </div>
 
-      {/* Inline + Add Member */}
+      {/* Add Members Modal Trigger + Persistent Pre-Mounted Status Region */}
       {!isReadOnlyDemo && (
-        <form
-          onSubmit={handleAddMember}
-          data-rm-unsaved-draft={newMemberInput.trim().length > 0 ? 'true' : undefined}
-          className="space-y-2 pt-1"
-        >
-          <label htmlFor="add-trip-member-input" className="block text-sm font-medium">
-            {uxs.addMemberLabel}
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              id="add-trip-member-input"
-              data-testid="add-trip-member-input"
-              type="text"
-              maxLength={40}
-              value={newMemberInput}
-              onChange={(e) => {
-                setNewMemberInput(e.target.value);
-                setMemberMgmtError(null);
-              }}
-              placeholder={uxs.addMemberPlaceholder}
-              className="w-full sm:flex-1 min-w-0 min-h-[44px] px-3 rounded border border-[var(--rm-input-border)] bg-[var(--rm-surface)] text-[var(--rm-text)] text-base"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              busy={addingMember}
-              busyLabel={uxs.addingMemberBtn}
-              disabled={!newMemberInput.trim()}
-              data-testid="add-trip-member-btn"
-              className="sm:shrink-0"
-            >
-              {uxs.addMemberBtn}
-            </Button>
+        <div className="space-y-1.5 pt-1">
+          <Button
+            ref={openAddMembersBtnRef}
+            variant="soft"
+            fullWidth
+            leftIcon={<UserPlusIcon className="h-4 w-4 shrink-0" />}
+            data-testid="open-add-trip-members-btn"
+            onClick={(e) => {
+              e.currentTarget.focus();
+              setAddMembersOpen(true);
+            }}
+          >
+            {ams.triggerTripSettingsBtn}
+          </Button>
+          <p className="text-xs text-[var(--rm-muted)]">{ams.tripSettingsHelperNote}</p>
+          <div role="status" aria-live="polite" data-testid="trip-members-add-status">
+            {addMembersNotice && (
+              <div className="mt-1.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-start justify-between gap-2">
+                <span className="flex items-start gap-1.5 min-w-0">
+                  <CheckIcon className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                    {addMembersNotice}
+                  </span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={ams.dismissNoticeAriaLabel}
+                  data-testid="trip-members-add-status-dismiss"
+                  onClick={() => setAddMembersNotice(null)}
+                  className="-my-2 -mr-2 shrink-0"
+                >
+                  <CloseIcon className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
           </div>
-        </form>
+        </div>
       )}
 
       {/* Collapsible Advanced Admin Tools */}
@@ -666,6 +681,28 @@ export function TripMembersCard({
           </div>
         </details>
       )}
-    </Card>
+      </Card>
+
+      {addMembersOpen && !isReadOnlyDemo && (
+        <AddTripMembersModal
+          tripId={trip.id}
+          members={members}
+          totalMembersCount={totalMembersCount}
+          mode="trip-settings"
+          isOnline={isOnline}
+          isCloudMode={isCloudMode}
+          rawInput={addMembersRawInput}
+          onRawInputChange={setAddMembersRawInput}
+          returnFocusRef={openAddMembersBtnRef}
+          onSubmitBatch={onAddTripMembersBatch}
+          onSuccess={handleBatchMembersAdded}
+          onCancel={() => {
+            setAddMembersRawInput('');
+            setAddMembersOpen(false);
+          }}
+          onClose={() => setAddMembersOpen(false)}
+        />
+      )}
+    </>
   );
 }

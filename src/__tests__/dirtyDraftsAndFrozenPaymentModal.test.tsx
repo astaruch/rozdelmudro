@@ -405,7 +405,11 @@ describe('Branch 3 Commit 2 — Dirty Draft Survival, SW Deep-Link Guard & Froze
           currentUid: BASE_ACCOUNT.uid,
           isAdmin: true,
           isReadOnlyDemo: false,
-          onAddTripMember: async () => BASE_MEMBER,
+          onAddTripMembersBatch: async () => ({
+            addedMembers: [BASE_MEMBER],
+            existingMatchedMembers: [],
+            updatedAtIso: '2026-12-01T10:00:00.000Z',
+          }),
           onSetMemberAdmin: async () => undefined,
           onMergeMembers: async () => undefined,
           onAdminResetMemberPin: async () => undefined,
@@ -452,7 +456,12 @@ describe('Branch 3 Commit 2 — Dirty Draft Survival, SW Deep-Link Guard & Froze
     render(wrap(createElement(DraftCardsHarness)));
     expect(document.querySelectorAll('[data-rm-unsaved-draft="true"]')).toHaveLength(0);
 
-    fireEvent.change(screen.getByTestId('add-trip-member-input'), { target: { value: 'Peter' } });
+    fireEvent.click(screen.getByTestId('open-add-trip-members-btn'));
+    fireEvent.change(screen.getByTestId('add-trip-members-textarea'), {
+      target: { value: 'Peter' },
+    });
+    // Closing modal via Escape preserves host draft on TripMembersCard so data-rm-unsaved-draft stays 1
+    fireEvent.keyDown(window, { key: 'Escape' });
     expect(document.querySelectorAll('[data-rm-unsaved-draft="true"]')).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId('toggle-new-subgroup-btn'));

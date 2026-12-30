@@ -1,9 +1,14 @@
+import 'fake-indexeddb/auto';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ExpenseFormView } from '../components/ExpenseFormView';
 import { AddTripMembersModal } from '../components/trip/AddTripMembersModal';
 import type { TripMember } from '../domain/types';
 import { I18nProvider } from '../i18n/I18nContext';
+import { createLocalRepository } from '../sync/localRepository';
+import { SyncProvider, useSync } from '../sync/SyncContext';
 import type { AddTripMembersBatchResult } from '../sync/types';
+import { ThemeProvider } from '../theme/ThemeContext';
 
 function makeMember(id: string, nickname: string, overrides?: Partial<TripMember>): TripMember {
   return {
@@ -176,5 +181,167 @@ describe('AddTripMembersModal', () => {
       updatedAtIso: '2026-12-30T12:00:00.000Z',
     });
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('ExpenseFormView + AddTripMembersModal integration', () => {
+  it('adds members mid-expense without submitting the expense form, preserves custom percentages, and sets payer from Platil trigger', async () => {
+    window.localStorage.setItem('rm_locale', 'sk');
+    const repo = createLocalRepository({ uidOverride: 'u_chalet_owner' });
+    const created = await repo.createTrip({
+      name: 'Silvester na chate',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Andrej',
+      initialMemberNames: ['Tomino'],
+    });
+    const onSaved = vi.fn();
+
+    function ExpenseHarness() {
+      const { activeWorkspace, selectTrip } = useSync();
+      if (!activeWorkspace) {
+        return (
+          <button
+            type="button"
+            data-testid="select-chalet"
+            onClick={() => void selectTrip(created.trip.id)}
+          >
+            Open
+          </button>
+        );
+      }
+      return <ExpenseFormView onSaved={onSaved} onCancel={vi.fn()} />;
+    }
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="sk">
+          <SyncProvider repository={repo}>
+            <ExpenseHarness />
+          </SyncProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    // Select trip if not auto-selected
+    await waitFor(() => {
+      if (screen.queryByTestId('select-chalet')) {
+        fireEvent.click(screen.getByTestId('select-chalet'));
+      }
+      expect(screen.getByTestId('expense-form-view')).toBeInTheDocument();
+    });
+
+    // Type expense draft + switch to custom percentage split (60 / 40)
+    fireEvent.change(screen.getByTestId('expense-description-input'), {
+      target: { value: 'Nákup Lidl' },
+    });
+    fireEvent.change(screen.getByTestId('expense-amount-input'), {
+      target: { value: '120' },
+    });
+    fireEvent.click(screen.getByTestId('split-mode-percentage'));
+
+    const wsInitial = await repo.getTripWorkspace(created.trip.id);
+    const mAndrej = wsInitial.members.find((m) => m.nickname === 'Andrej')!;
+    const mTomino = wsInitial.members.find((m) => m.nickname === 'Tomino')!;
+    fireEvent.change(screen.getByTestId(`split-input-${mAndrej.id}`), { target: { value: '60' } });
+    fireEvent.change(screen.getByTestId(`split-input-${mTomino.id}`), { target: { value: '40' } });
+
+    // Open modal from Pre koho and add Katka + Palo
+    fireEvent.click(screen.getByTestId('expense-add-members-btn'));
+    expect(screen.getByTestId('add-trip-members-modal')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('add-trip-members-textarea'), {
+      target: { value: 'Katka, Palo' },
+    });
+    fireEvent.click(screen.getByTestId('add-members-submit-btn'));
+
+    // Modal closes, expense form was NOT submitted, draft & custom 60/40 percentages preserved, Katka & Palo checked
+    await waitFor(() => {
+      expect(screen.queryByTestId('add-trip-members-modal')).not.toBeInTheDocument();
+    });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(screen.getByTestId('expense-description-input')).toHaveValue('Nákup Lidl');
+    expect(screen.getByTestId('expense-amount-input')).toHaveValue('120');
+    expect(screen.getByTestId(`split-input-${mAndrej.id}`)).toHaveValue('60');
+    expect(screen.getByTestId(`split-input-${mTomino.id}`)).toHaveValue('40');
+
+    const wsAfter = await repo.getTripWorkspace(created.trip.id);
+    const mKatka = wsAfter.members.find((m) => m.nickname === 'Katka')!;
+    const mPalo = wsAfter.members.find((m) => m.nickname === 'Palo')!;
+    expect(screen.getByTestId(`member-check-${mKatka.id}`)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId(`member-check-${mPalo.id}`)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('expense-add-members-status')).toHaveTextContent('Katka, Palo');
+    expect(screen.getByTestId('expense-add-members-status')).toHaveTextContent('nulovým podielom');
+
+    // Open from Platil trigger and add Mišo as payer
+    fireEvent.click(screen.getByTestId('expense-payer-add-member-btn'));
+    fireEvent.change(screen.getByTestId('add-trip-members-textarea'), {
+      target: { value: 'Mišo' },
+    });
+    fireEvent.click(screen.getByTestId('add-members-submit-btn'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('add-trip-members-modal')).not.toBeInTheDocument();
+    });
+    const wsAfterPayer = await repo.getTripWorkspace(created.trip.id);
+    const mMiso = wsAfterPayer.members.find((m) => m.nickname === 'Mišo')!;
+    expect(screen.getByTestId('expense-payer-select')).toHaveValue(mMiso.id);
+    expect(screen.getByTestId('expense-payer-add-status')).toHaveTextContent('Mišo');
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('blocks saving an expense with > 20 participants in shares mode before submitting', async () => {
+    window.localStorage.setItem('rm_locale', 'sk');
+    const repo = createLocalRepository({ uidOverride: 'u_cap_owner' });
+    const created = await repo.createTrip({
+      name: 'Big Chalet',
+      baseCurrency: 'EUR',
+      creatorNickname: 'Andrej',
+      initialMemberNames: Array.from({ length: 22 }, (_, i) => `Člen ${i + 1}`),
+    });
+    const onSaved = vi.fn();
+
+    function CapHarness() {
+      const { activeWorkspace, selectTrip } = useSync();
+      if (!activeWorkspace) {
+        return (
+          <button
+            type="button"
+            data-testid="select-big-chalet"
+            onClick={() => void selectTrip(created.trip.id)}
+          >
+            Open
+          </button>
+        );
+      }
+      return <ExpenseFormView onSaved={onSaved} onCancel={vi.fn()} />;
+    }
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <I18nProvider initialLocale="sk">
+          <SyncProvider repository={repo}>
+            <CapHarness />
+          </SyncProvider>
+        </I18nProvider>
+      </ThemeProvider>,
+    );
+
+    await waitFor(() => {
+      if (screen.queryByTestId('select-big-chalet')) {
+        fireEvent.click(screen.getByTestId('select-big-chalet'));
+      }
+      expect(screen.getByTestId('expense-form-view')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId('expense-description-input'), {
+      target: { value: 'Chata' },
+    });
+    fireEvent.change(screen.getByTestId('expense-amount-input'), {
+      target: { value: '500' },
+    });
+    fireEvent.click(screen.getByTestId('split-mode-shares'));
+    fireEvent.click(screen.getByTestId('submit-expense-btn'));
+
+    expect(await screen.findByTestId('expense-form-error')).toHaveTextContent('najviac 20 členov');
+    expect(onSaved).not.toHaveBeenCalled();
   });
 });
