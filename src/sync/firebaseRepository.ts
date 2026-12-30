@@ -253,6 +253,41 @@ export function isFirebaseConfigured(rawEnv: Record<string, unknown> = import.me
 }
 
 /**
+ * Detects reverse deploy-skew where the client ships `action: 'add-batch'`
+ * before Cloud Functions finishes rolling out the new action.
+ */
+export function isManageTripMembersBatchSkewError(err: unknown): boolean {
+  const errObj = err as { code?: unknown; message?: unknown } | null;
+  const rawCode = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+  const normalizedCode = rawCode.includes('/') ? (rawCode.split('/').pop() ?? rawCode) : rawCode;
+  const rawMessage =
+    typeof errObj?.message === 'string'
+      ? errObj.message
+      : err instanceof Error
+        ? err.message
+        : '';
+  return (
+    normalizedCode === 'invalid-argument' &&
+    rawMessage.includes('manageTripMembers action must be') &&
+    !rawMessage.includes('"add-batch"')
+  );
+}
+
+function normalizeReturnedTripMember(raw: TripMember): TripMember {
+  const norm = normalizeLegacyMemberProtection(raw);
+  return {
+    ...raw,
+    nickname: stripControlAndBidiChars(typeof raw.nickname === 'string' ? raw.nickname : ''),
+    claimedByUids: Array.isArray(raw.claimedByUids) ? raw.claimedByUids : [],
+    protectionMode: norm.protectionMode,
+    accountOwnerUid: norm.accountOwnerUid,
+    isLocked: norm.isLocked,
+    isArchived: Boolean(raw.isArchived),
+    createdAtIso: typeof raw.createdAtIso === 'string' ? raw.createdAtIso : '',
+  };
+}
+
+/**
  * Translates Firebase Functions `HttpsError` and Firestore SDK errors into canonical `SyncEngineError` codes.
  */
 export function mapFirebaseCallableError(err: unknown): SyncEngineError {
@@ -3045,9 +3080,11 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
 
       try {
         const res = await manageRpc({ action: 'add-batch', tripId, nicknames: cleanedList });
-        const addedMembers = Array.isArray(res.data?.addedMembers) ? res.data.addedMembers : [];
+        const addedMembers = Array.isArray(res.data?.addedMembers)
+          ? res.data.addedMembers.map(normalizeReturnedTripMember)
+          : [];
         const existingMatchedMembers = Array.isArray(res.data?.existingMatchedMembers)
-          ? res.data.existingMatchedMembers
+          ? res.data.existingMatchedMembers.map(normalizeReturnedTripMember)
           : [];
         const updatedAtIso =
           typeof res.data?.updatedAtIso === 'string' ? res.data.updatedAtIso : '';
@@ -3061,21 +3098,14 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
           updatedAtIso,
         };
       } catch (err: unknown) {
-        const errObj = err as { code?: unknown; message?: unknown } | null;
-        const rawCode = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
-        const normalizedCode = rawCode.includes('/') ? rawCode.split('/').pop() ?? rawCode : rawCode;
-        const rawMessage =
-          typeof errObj?.message === 'string'
-            ? errObj.message
-            : err instanceof Error
+        if (isManageTripMembersBatchSkewError(err)) {
+          const msg =
+            err instanceof Error
               ? err.message
-              : '';
-        if (
-          normalizedCode === 'invalid-argument' &&
-          rawMessage.includes('manageTripMembers action must be') &&
-          !rawMessage.includes('"add-batch"')
-        ) {
-          throw new SyncEngineError('SERVER_UPDATE_PENDING', rawMessage);
+              : typeof (err as { message?: unknown } | null)?.message === 'string'
+                ? String((err as { message?: unknown }).message)
+                : 'manageTripMembers add-batch update pending';
+          throw new SyncEngineError('SERVER_UPDATE_PENDING', msg);
         }
         throw mapFirebaseCallableError(err);
       }

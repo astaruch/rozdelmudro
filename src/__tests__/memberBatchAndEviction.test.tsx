@@ -8,6 +8,7 @@ import {
 import type { TripMember } from '../domain/types';
 import { formatLocalizedError } from '../i18n/errorMessages';
 import { createLocalRepository } from '../sync/localRepository';
+import { isManageTripMembersBatchSkewError } from '../sync/firebaseRepository';
 import { drainTripOutbox } from '../sync/outboxDrainer';
 import { clearAllOutboxMutations, enqueueOutboxMutation } from '../storage';
 import { SyncEngineError } from '../sync/types';
@@ -72,8 +73,9 @@ describe('Member Batch Parser, Local Batch Repository & Outbox Eviction Reportin
     ]);
     expect(res.existingMatchedMembers.map((m) => m.nickname)).toEqual(['Tomino']);
     expect(res.addedMembers.map((m) => m.nickname)).toEqual(['Katka', 'Palo']);
-    expect(res.addedMembers[0]?.createdAtIso).toBe('2026-12-30T12:00:00.000Z');
-    expect(res.addedMembers[1]?.createdAtIso).toBe('2026-12-30T12:00:00.001Z');
+    // Monotonic baseMs advances strictly past trip.updatedAtIso (12:00:00.000Z) with +1ms ordering
+    expect(res.addedMembers[0]?.createdAtIso).toBe('2026-12-30T12:00:00.001Z');
+    expect(res.addedMembers[1]?.createdAtIso).toBe('2026-12-30T12:00:00.002Z');
 
     const ws = await repo.getTripWorkspace(created.trip.id);
     expect(ws.activity.some((a) => a.action === 'members_added' && a.summaryText === 'Katka, Palo')).toBe(
@@ -176,5 +178,34 @@ describe('Member Batch Parser, Local Batch Repository & Outbox Eviction Reportin
       { opId: queuedTerm!.opId, code: 'PERMISSION_DENIED', message: 'rule rejected' },
     ]);
     await clearAllOutboxMutations();
+  });
+
+  it('classifies reverse deploy-skew on manageTripMembers add-batch strictly across all three signals', () => {
+    expect(
+      isManageTripMembersBatchSkewError({
+        code: 'functions/invalid-argument',
+        message:
+          'manageTripMembers action must be "add", "release-claim", "set-admin", or "sync-account-claim".',
+      }),
+    ).toBe(true);
+    expect(
+      isManageTripMembersBatchSkewError({
+        code: 'functions/invalid-argument',
+        message:
+          'manageTripMembers action must be "add", "add-batch", "release-claim", "set-admin", or "sync-account-claim".',
+      }),
+    ).toBe(false);
+    expect(
+      isManageTripMembersBatchSkewError({
+        code: 'functions/permission-denied',
+        message: 'manageTripMembers action must be "add".',
+      }),
+    ).toBe(false);
+    expect(
+      isManageTripMembersBatchSkewError({
+        code: 'functions/invalid-argument',
+        message: 'nicknames must contain 1 to 50 items.',
+      }),
+    ).toBe(false);
   });
 });

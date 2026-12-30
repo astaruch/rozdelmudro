@@ -8179,7 +8179,9 @@ export function SyncProvider({
                 }
                 void refreshTripScopedAfterSave(drainTripId, {
                   drainedOnline:
-                    lateReport.committedCount > 0 || lateReport.conflictCount > 0,
+                    lateReport.committedCount > 0 ||
+                    lateReport.conflictCount > 0 ||
+                    lateReport.evictedOps.length > 0,
                 }).catch(() => undefined);
               })
               .catch(() => undefined);
