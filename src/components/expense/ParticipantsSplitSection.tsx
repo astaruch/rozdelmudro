@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MutableRefObject } from 'react';
+import type { KeyboardEvent, MutableRefObject, RefObject } from 'react';
 import { formatMinorUnits } from '../../domain/math';
 import type {
   SplitMode,
@@ -6,6 +6,7 @@ import type {
   TripMember,
   TripSubgroup,
 } from '../../domain/types';
+import { getAddMembersModalStrings } from '../../i18n/addMembersModalStrings';
 import { getExpenseFormStrings } from '../../i18n/expenseFormStrings';
 import { useI18n } from '../../i18n/I18nContext';
 import {
@@ -14,7 +15,9 @@ import {
   Button,
   Callout,
   CheckIcon,
+  CloseIcon,
   SegmentedControl,
+  UserPlusIcon,
 } from '../ui';
 import { formatMinorForInput, type ExactSplitEval } from './expenseFormHelpers';
 
@@ -54,6 +57,12 @@ export interface ParticipantsSplitSectionProps {
   onCancelInlineSubgroup: () => void;
   onExactSplitFocus: (memberId: string) => void;
   onSplitInputChange: (memberId: string, val: string) => void;
+  archivedDisambiguationIds?: ReadonlySet<string>;
+  canAddMembers?: boolean;
+  addMembersTriggerRef?: RefObject<HTMLButtonElement | null>;
+  addMembersNotice?: string | null;
+  onOpenAddMembers?: (triggerEl: HTMLButtonElement) => void;
+  onDismissAddMembersNotice?: () => void;
 }
 
 export function ParticipantsSplitSection({
@@ -92,9 +101,16 @@ export function ParticipantsSplitSection({
   onCancelInlineSubgroup,
   onExactSplitFocus,
   onSplitInputChange,
+  archivedDisambiguationIds,
+  canAddMembers = false,
+  addMembersTriggerRef,
+  addMembersNotice = null,
+  onOpenAddMembers,
+  onDismissAddMembersNotice,
 }: ParticipantsSplitSectionProps) {
   const { locale } = useI18n();
   const s = getExpenseFormStrings(locale);
+  const ams = getAddMembersModalStrings(locale);
 
   return (
     <div className="space-y-3 pt-1 border-t border-[var(--rm-border)]">
@@ -356,7 +372,9 @@ export function ParticipantsSplitSection({
         role="group"
         aria-labelledby="expense-participants-label"
         className={
-          splitMode === 'equal' ? 'grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-2' : 'space-y-1.5 pb-2'
+          splitMode === 'equal'
+            ? `grid grid-cols-1 sm:grid-cols-2 gap-1.5${canAddMembers ? '' : ' pb-2'}`
+            : `space-y-1.5${canAddMembers ? '' : ' pb-2'}`
         }
       >
         {displayedMembers.map((member) => {
@@ -401,6 +419,11 @@ export function ParticipantsSplitSection({
                     {isChecked && <CheckIcon className="w-3 h-3" />}
                   </span>
                   <span className="text-sm font-semibold truncate">{member.nickname}</span>
+                  {archivedDisambiguationIds?.has(member.id) && (
+                    <span className="shrink-0 text-xs font-normal text-[var(--rm-muted)]">
+                      ({ams.archivedMemberSuffix})
+                    </span>
+                  )}
                 </span>
 
                 <span
@@ -502,6 +525,50 @@ export function ParticipantsSplitSection({
           );
         })}
       </div>
+
+      {/* Add Members to Trip Trigger + Persistent Pre-Mounted Status Region */}
+      {canAddMembers && onOpenAddMembers && (
+        <div>
+          <Button
+            ref={addMembersTriggerRef}
+            variant="secondary"
+            fullWidth
+            disabled={isFormReadOnly}
+            leftIcon={<UserPlusIcon className="h-4 w-4 shrink-0" />}
+            data-testid="expense-add-members-btn"
+            onClick={(e) => {
+              e.currentTarget.focus();
+              onOpenAddMembers(e.currentTarget);
+            }}
+          >
+            {ams.triggerExpenseParticipantsBtn}
+          </Button>
+          <div role="status" aria-live="polite" data-testid="expense-add-members-status">
+            {addMembersNotice && (
+              <div className="mt-2 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <CheckIcon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                    {addMembersNotice}
+                  </span>
+                </span>
+                {onDismissAddMembersNotice && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={ams.dismissNoticeAriaLabel}
+                    data-testid="expense-add-members-status-dismiss"
+                    onClick={onDismissAddMembersNotice}
+                    className="-my-2 -mr-2 shrink-0"
+                  >
+                    <CloseIcon className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

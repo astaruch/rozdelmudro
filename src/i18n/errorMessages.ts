@@ -48,6 +48,7 @@ interface ErrorCopy {
   guestTransferTokenUnavailable: string;
   outboxSyncing: string;
   flagsRevisionConflict: string;
+  serverUpdatePending: string;
   accountLocked: string;
   openSlotConfirmTakeoverRequired: string;
   openSlotConfirmEvictRequired: string;
@@ -114,6 +115,8 @@ const ERROR_COPY: Record<Locale, ErrorCopy> = {
     outboxSyncing: 'Tento výdavok sa práve synchronizuje. Skúste to znova o chvíľu.',
     flagsRevisionConflict:
       'Nastavenia funkcií boli medzitým uložené v inom okne alebo iným správcom. Načítajte najnovšiu verziu a zmenu zopakujte.',
+    serverUpdatePending:
+      'Služba sa práve aktualizuje. Skúste to znova o chvíľu alebo obnovte aplikáciu.',
     accountLocked:
       'Toto meno je zamknuté na iný účet. Otvoriť ho môže iba vlastník tohto účtu po prihlásení.',
     openSlotConfirmTakeoverRequired:
@@ -182,6 +185,8 @@ const ERROR_COPY: Record<Locale, ErrorCopy> = {
     outboxSyncing: 'Tento výdaj se právě synchronizuje. Zkuste to znovu za chvíli.',
     flagsRevisionConflict:
       'Nastavení funkcí bylo mezitím uloženo v jiném okně nebo jiným správcem. Načtěte nejnovější verzi a změnu zopakujte.',
+    serverUpdatePending:
+      'Služba se právě aktualizuje. Zkuste to znovu za chvíli nebo obnovte aplikaci.',
     accountLocked:
       'Toto jméno je zamknuté na jiný účet. Otevřít jej může pouze vlastník tohoto účtu po přihlášení.',
     openSlotConfirmTakeoverRequired:
@@ -250,6 +255,8 @@ const ERROR_COPY: Record<Locale, ErrorCopy> = {
     outboxSyncing: 'This expense is currently syncing. Please try again in a moment.',
     flagsRevisionConflict:
       'Feature settings were updated in another tab or by another admin. Reload the latest version and try saving again.',
+    serverUpdatePending:
+      'The service is updating. Please try again in a moment or refresh the app.',
     accountLocked:
       'This name is locked to another account. Only the account owner can open it after logging in.',
     openSlotConfirmTakeoverRequired:
@@ -301,6 +308,8 @@ export function formatLocalizedError(
         return c.outboxSyncing;
       case 'FLAGS_REVISION_CONFLICT':
         return c.flagsRevisionConflict;
+      case 'SERVER_UPDATE_PENDING':
+        return c.serverUpdatePending;
       default:
         break;
     }

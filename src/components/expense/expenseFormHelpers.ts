@@ -4,6 +4,10 @@ import {
   getCurrencyDecimals,
 } from '../../domain/math';
 import {
+  cleanMemberNickname,
+  normalizeMemberNicknameFolded,
+} from '../../domain/memberBatch';
+import {
   CURRENCY_DECIMALS,
   type Expense,
   type SupportedCurrency,
@@ -173,4 +177,27 @@ export function getDisplayedMembersForForm(
   }
   const filtered = members.filter((m) => !m.isArchived || referencedInEdit.has(m.id));
   return filtered.length > 0 ? filtered : [...members];
+}
+
+/**
+ * Returns IDs of archived members in `displayedMembers` whose normalized nickname
+ * collides with at least one active member, so Edit mode can disambiguate them.
+ */
+export function getArchivedDisambiguationIds(displayedMembers: readonly TripMember[]): Set<string> {
+  const activeFolded = new Set<string>();
+  for (const m of displayedMembers) {
+    if (!m.isArchived) {
+      activeFolded.add(normalizeMemberNicknameFolded(cleanMemberNickname(m.nickname)));
+    }
+  }
+  const collisions = new Set<string>();
+  for (const m of displayedMembers) {
+    if (m.isArchived) {
+      const folded = normalizeMemberNicknameFolded(cleanMemberNickname(m.nickname));
+      if (activeFolded.has(folded)) {
+        collisions.add(m.id);
+      }
+    }
+  }
+  return collisions;
 }

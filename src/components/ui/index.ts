@@ -49,5 +49,7 @@ export {
   SnowflakeIcon,
   SpinnerIcon,
   UserIcon,
+  UserPlusIcon,
+  WifiOffIcon,
   type IconProps,
 } from './icons';

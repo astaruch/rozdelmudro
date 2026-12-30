@@ -369,6 +369,11 @@ export default defineConfig(({ mode }) => {
         manifest: pwaManifest,
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+          // Keep production strictly at Workbox's default 2 MiB precache guard; only unminified
+          // visual-coverage builds (`--mode visual-coverage --minify false`) may exceed 2 MiB.
+          ...(mode === 'visual-coverage'
+            ? { maximumFileSizeToCacheInBytes: 8 * 1024 * 1024 }
+            : {}),
         },
       }),
       buildIdMetaPlugin(appVersion, pwaManifest),

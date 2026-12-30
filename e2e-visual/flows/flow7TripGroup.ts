@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { setSimulatedOffline } from '../determinism';
 import {
   SYNTHETIC_PAYMENT,
   addSharedExpense,
@@ -7,6 +8,7 @@ import {
   enablePinForCurrentMember,
   goToMobileTab,
   gotoApp,
+  seedMemberJoinedUnderApprovalGate,
 } from '../driver';
 import type { FlowMeta, VisualScenario } from '../types';
 
@@ -31,6 +33,8 @@ export const FLOW_7_SCENARIOS: VisualScenario[] = [
     nodeKind: 'start',
     next: [
       { to: 'G03', label: 'Add member', kind: 'branch' },
+      { to: 'G09', label: 'Add >10 modal', kind: 'branch' },
+      { to: 'G10', label: 'Add offline', kind: 'error' },
       { to: 'G05', label: 'New subgroup', kind: 'branch' },
       { to: 'G06', label: 'My payment & PIN', kind: 'branch' },
       { to: 'G08', label: 'Archive unsettled', kind: 'error' },
@@ -63,9 +67,18 @@ export const FLOW_7_SCENARIOS: VisualScenario[] = [
       await gotoApp(page);
       await createOwnTrip(page, { name: 'Tatry Skupina', creator: 'Adam', members: 'Martin, Lucia' });
       await goToMobileTab(page, 'group');
-      await page.getByTestId('add-trip-member-input').fill('Petra');
-      await page.getByTestId('add-trip-member-btn').click();
-      await expect(page.getByTestId('member-mgmt-notice')).toBeVisible();
+      const modalTrigger = page.getByTestId('open-add-trip-members-btn');
+      if ((await modalTrigger.count()) > 0) {
+        await modalTrigger.click();
+        await page.getByTestId('add-trip-members-textarea').fill('Petra');
+        await page.getByTestId('add-members-submit-btn').click();
+        await expect(page.getByTestId('trip-members-add-status')).toContainText('Petra');
+      } else {
+        // Fallback for base origin/main before AddTripMembersModal replaced the inline input
+        await page.getByTestId('add-trip-member-input').fill('Petra');
+        await page.getByTestId('add-trip-member-btn').click();
+        await expect(page.getByTestId('member-mgmt-notice')).toBeVisible();
+      }
     },
   },
   {
@@ -171,6 +184,57 @@ export const FLOW_7_SCENARIOS: VisualScenario[] = [
       await enablePinForCurrentMember(page, '1234');
       await expect(page.getByTestId('update-pin-btn')).toBeVisible();
       await expect(page.getByTestId('disable-pin-btn')).toBeVisible();
+    },
+  },
+  {
+    id: 'G09',
+    flow: 7,
+    flowTitle: FLOW_TITLE,
+    title: 'Group tab: Add members modal (>10 confirm)',
+    shortLabel: 'Add >10 modal',
+    summary:
+      'Shared AddTripMembersModal opened from Trip Menu showing the 2-step confirmation footer for adding >10 members at once.',
+    nodeKind: 'modal',
+    phase: 'P2',
+    componentFile: 'src/components/trip/AddTripMembersModal.tsx',
+    routeHint: '#/t/<tripId> (Add members >10)',
+    captureMode: 'viewport',
+    tallModal: true,
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Chata', creator: 'Adam', members: 'Martin, Lucia' });
+      await goToMobileTab(page, 'group');
+      await page.getByTestId('open-add-trip-members-btn').click();
+      await expect(page.getByTestId('add-trip-members-modal')).toBeVisible();
+      const elevenNames = Array.from({ length: 11 }, (_, i) => `Hosť ${i + 1}`).join(', ');
+      await page.getByTestId('add-trip-members-textarea').fill(elevenNames);
+      await page.getByTestId('add-members-submit-btn').click();
+      await expect(page.getByTestId('add-members-large-batch-confirm')).toBeVisible();
+    },
+  },
+  {
+    id: 'G10',
+    flow: 7,
+    flowTitle: FLOW_TITLE,
+    title: 'Group tab: Add members modal (offline)',
+    shortLabel: 'Add offline',
+    summary:
+      'Shared AddTripMembersModal opened from Trip Menu while offline in cloud mode showing Wi-Fi-off callout and disabled submit.',
+    nodeKind: 'error',
+    phase: 'P2',
+    componentFile: 'src/components/trip/AddTripMembersModal.tsx',
+    routeHint: '#/t/<tripId> (Add members offline)',
+    captureMode: 'viewport',
+    tallModal: true,
+    run: async (page) => {
+      await seedMemberJoinedUnderApprovalGate(page, { tripName: 'Tatry Skupina Offline' });
+      await goToMobileTab(page, 'group');
+      await setSimulatedOffline(page, true);
+      await page.getByTestId('open-add-trip-members-btn').click();
+      await expect(page.getByTestId('add-trip-members-modal')).toBeVisible();
+      await page.getByTestId('add-trip-members-textarea').fill('Katka');
+      await expect(page.getByTestId('add-members-offline-callout')).toBeVisible();
+      await expect(page.getByTestId('add-members-submit-btn')).toBeDisabled();
     },
   },
 ];

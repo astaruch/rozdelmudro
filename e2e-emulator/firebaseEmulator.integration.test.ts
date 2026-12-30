@@ -1572,6 +1572,10 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
     // Join as Bob (verified email member) via real SDK repo to test Option A addTripMember & P3-1 24h cap
     const bobRepo = createFirebaseRepository(EMULATOR_CONFIG);
     activeRepo = bobRepo;
+    // Before joining, a signed-in non-member must be denied by manageTripMembers add-batch
+    await expect(
+      bobRepo.addTripMembersBatch(trip.id, ['Intruder']),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     await bobRepo.joinTrip({ tripId: trip.id, inviteSecret, memberId: bobId });
     const bobLinked = await bobRepo.linkEmailAccount('bob@example.com', 'bob-bezpecne-heslo-14');
     await markEmailVerifiedInAuthEmulator(bobLinked.uid);
@@ -1584,6 +1588,20 @@ describe('Real Firebase Emulator Suite Integration (Auth :9099 + Firestore Rules
     const addedViaCallable = await bobRepo.addTripMember(trip.id, 'Dana');
     expect(addedViaCallable.nickname).toBe('Dana');
     expect(addedViaCallable.claimedByUids).toEqual([]);
+
+    // Live emulator integration for manageTripMembers action: 'add-batch'
+    // Reuses live active member ('Dana'), creates new slots atomically, and writes scrubbed members_added activity
+    const batchRes = await bobRepo.addTripMembersBatch(trip.id, ['Dana', 'Eva', 'Filip']);
+    expect(batchRes.addedMembers.map((m) => m.nickname)).toEqual(['Eva', 'Filip']);
+    expect(batchRes.addedMembers.every((m) => m.protectionMode === 'open')).toBe(true);
+    expect(batchRes.existingMatchedMembers.map((m) => m.id)).toEqual([addedViaCallable.id]);
+    const wsAfterBatch = await bobRepo.getTripWorkspace(trip.id, {
+      bypassLedgerCache: true,
+      includeActivity: true,
+    });
+    const batchActivity = wsAfterBatch.activity.find((a) => a.action === 'members_added');
+    expect(batchActivity?.summaryText).toBe('Eva, Filip');
+    expect(batchActivity?.actorMemberId).toBe(bobId);
 
     // Save Bob's IBAN & PIN so we can prove Trip Admin releaseMemberClaim wipes both cleanly
     await bobRepo.savePaymentProfile(trip.id, bobId, {

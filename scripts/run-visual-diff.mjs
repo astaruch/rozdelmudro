@@ -373,9 +373,14 @@ async function buildBundle(sourceDir, outDir, extraArgs = []) {
   const viteBin = existsSync(localViteBin)
     ? localViteBin
     : resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
+  const isUnminifiedCoverageBuild =
+    extraArgs.includes('--minify') && extraArgs.includes('false');
+  const viteArgs = isUnminifiedCoverageBuild
+    ? [viteBin, 'build', '--mode', 'visual-coverage', '--outDir', outDir, '--emptyOutDir', ...extraArgs]
+    : [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs];
   const status = await runChildProcess(
     process.execPath,
-    [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs],
+    viteArgs,
     { cwd: sourceDir, env: VISUAL_BUILD_ENV },
   );
   if (status !== 0) {

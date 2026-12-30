@@ -163,6 +163,16 @@ function createBaseMockRepo(
     }),
     renameMember: async (_t, _m, nick) => ({ ...workspace.members[0]!, nickname: nick }),
     addTripMember: async (_t, nick) => ({ ...workspace.members[0]!, id: 'm_new', nickname: nick }),
+    addTripMembersBatch: async (_t, nicks) => ({
+      addedMembers: nicks.map((nick, i) => ({
+        ...workspace.members[0]!,
+        id: `m_new_${i}`,
+        nickname: nick,
+        claimedByUids: [],
+      })),
+      existingMatchedMembers: [],
+      updatedAtIso: '2026-12-23T10:00:00.000Z',
+    }),
     renameTrip: async (_t, name) => ({ ...workspace.trip, name }),
     setMemberAdmin: async () => workspace.trip,
     saveSubgroup: async (_t, input) => ({

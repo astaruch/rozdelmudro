@@ -25,6 +25,7 @@ import {
 import {
   buildSeededUserProfileRecord,
   handleAddTripMember,
+  handleAddTripMembersBatch,
   handleBillingBudgetAlert,
   handleCancelTripRequest,
   handleCreateTripInvite,
@@ -42,7 +43,9 @@ import {
   handleVerifyOrSetPin,
   isPlainObject,
   RpcError,
+  validateAddTripMembersBatchPayload,
   type AddTripMemberOutput,
+  type AddTripMembersBatchOutput,
   type BackendActivityRecord,
   type BackendExpenseRecord,
   type BackendMemberRecord,
@@ -620,20 +623,22 @@ export const mergeMembers = definePolicyActionRouter<
 
 /**
  * Server-enforced member lifecycle callable:
- * - `action: 'add'` (any joined member): creates an unclaimed member enforcing <= 50 total members (P1-1 Option A)
+ * - `action: 'add'` (any joined member): creates an unclaimed member enforcing <= 50 active / <= 100 total members
+ * - `action: 'add-batch'` (any joined member, rate-limited): atomically adds 1..50 unclaimed members while reusing live active matches
  * - `action: 'release-claim'` (Trip Admin only): resets claim to open, clearing PIN & paymentProfile
  * - `action: 'set-admin'` (Trip Admin only): promotes/demotes Account-owned member (adds only accountOwnerUid)
  * - `action: 'sync-account-claim'` (live Email/Password account): upgrades own open/pin slots to account/account_pin
  */
 export const manageTripMembers = definePolicyActionRouter<
   | AddTripMemberOutput
+  | AddTripMembersBatchOutput
   | ReleaseMemberClaimOutput
   | SetTripMemberAdminOutput
   | SyncAccountClaimOutput
 >({
   callableName: 'manageTripMembers',
   invalidActionMessage:
-    'manageTripMembers action must be "add", "release-claim", "set-admin", or "sync-account-claim".',
+    'manageTripMembers action must be "add", "add-batch", "release-claim", "set-admin", or "sync-account-claim".',
   actions: {
     add: policyAction({
       policyId: 'rpc:manageTripMembers.add',
@@ -642,6 +647,16 @@ export const manageTripMembers = definePolicyActionRouter<
           uid,
           tripId: payload['tripId'] as string,
           nickname: payload['nickname'] as string,
+        }),
+    }),
+    'add-batch': policyAction({
+      policyId: 'rpc:manageTripMembers.add-batch',
+      validatePayload: (payload) => validateAddTripMembersBatchPayload(payload),
+      handler: ({ uid, payload }) =>
+        handleAddTripMembersBatch(createFirestoreBackendStore(), {
+          uid,
+          tripId: payload.tripId,
+          nicknames: payload.nicknames,
         }),
     }),
     'release-claim': policyAction({

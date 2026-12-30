@@ -29,6 +29,7 @@ export const SHIPPED_PATH_PATTERNS = [
   /^tsconfig\.app\.json$/,
   /^src\//,
   /^functions\/src\/accessPolicy\.ts$/,
+  /^functions\/src\/memberBatchCore\.ts$/,
 ];
 
 export const NON_SHIPPED_SRC_PATTERNS = [

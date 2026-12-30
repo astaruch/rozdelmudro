@@ -52,6 +52,7 @@ export type SyncErrorCode =
   | 'GUEST_TRANSFER_TOKEN_UNAVAILABLE'
   | 'OUTBOX_SYNCING'
   | 'FLAGS_REVISION_CONFLICT'
+  | 'SERVER_UPDATE_PENDING'
   | 'CONFLICT'
   | 'AUTH_ERROR'
   | 'NETWORK_ERROR';
@@ -345,6 +346,12 @@ export interface MergeMembersResult {
   updatedExpenseCount: number;
 }
 
+export interface AddTripMembersBatchResult {
+  addedMembers: TripMember[];
+  existingMatchedMembers: TripMember[];
+  updatedAtIso: string;
+}
+
 export interface ReleaseMemberClaimResult {
   member: TripMember;
   clearedPaymentProfile: boolean;
@@ -437,6 +444,7 @@ export interface TripRepository {
   joinTrip(input: JoinTripInput): Promise<JoinTripResult>;
   renameMember(tripId: string, memberId: string, newNickname: string): Promise<TripMember>;
   addTripMember(tripId: string, nickname: string): Promise<TripMember>;
+  addTripMembersBatch(tripId: string, nicknames: string[]): Promise<AddTripMembersBatchResult>;
   releaseMemberClaim?(tripId: string, memberId: string): Promise<ReleaseMemberClaimResult>;
   syncAccountClaims?(
     pairs: SyncAccountClaimPair[],

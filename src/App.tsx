@@ -2055,6 +2055,8 @@ function AppShellContent() {
             <ExpenseFormView
               editingExpense={editingExpense}
               duplicateDraftExpense={duplicatingExpense}
+              isHidden={route !== 'add'}
+              hasPendingUnsavedNav={Boolean(pendingUnsavedNav)}
               onSaved={() => {
                 setEditingExpense(null);
                 setDuplicatingExpense(null);
@@ -2357,6 +2359,7 @@ function AppShellContent() {
             onReloadApp={handleApplyAppUpdate}
             isReloadDisabled={!canReloadAppNow || appUpdateState.isReloading}
             hasUnsavedDraft={hasUnsavedUpdateDraft}
+            hasPendingUnsavedNav={Boolean(pendingUnsavedNav)}
           />
         ) : (
           <StatsView key={activeTrip?.id ?? 'none'} onAddExpense={handleStartAddExpense} />
@@ -2396,7 +2399,7 @@ function AppShellContent() {
           adminPendingRequests={adminPendingRequests}
           pushEnabled={pushEnabled}
           hasUnsavedExpenseDraft={() =>
-            hasUnsavedExpenseDraft() || hasUnsavedViewDraft(accountContainerRef.current)
+            hasUnsavedUpdateDraft() || hasUnsavedViewDraft(accountContainerRef.current)
           }
           onMarkItemRead={markInboxItemRead}
           onMarkAllRead={markAllInboxRead}

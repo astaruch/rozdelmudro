@@ -48,6 +48,7 @@ import {
   SERVER_MERGE_ACTOR_UID,
   buildSeededUserProfileRecord,
   handleAddTripMember,
+  handleAddTripMembersBatch,
   handleBillingBudgetAlert,
   handleCancelTripRequest,
   handleCreateTripInvite,
@@ -65,12 +66,19 @@ import {
   handleTransferAnonymousSession,
   handleVerifyOrSetPin,
   resolvePlatformAdminUids,
+  validateAddTripMembersBatchPayload,
   type BackendExpenseRecord,
   type BackendMemberRecord,
   type BackendStoreAdapter,
   type BackendTransaction,
   type BackendTripRecord,
 } from '../../functions/src/handlers';
+import {
+  formatMembersAddedSummary,
+  getMaxExpenseParticipants,
+  selectBestMatchingActiveMember,
+} from '../../functions/src/memberBatchCore';
+import { ACTION_ACCESS_POLICY } from '../../functions/src/accessPolicy';
 import {
   dispatchTripApprovalPush,
   handleExpenseWrittenPush,
@@ -282,12 +290,14 @@ describe('Firebase Configuration & Structural Security Invariants', () => {
       'functions/tsconfig.json',
       'functions/src/firebase-functions-ambient.d.ts',
       'functions/src/accessPolicy.ts',
+      'functions/src/memberBatchCore.ts',
       'functions/src/runtime.ts',
       'functions/src/policyCallable.ts',
       'functions/src/crypto.ts',
       'functions/src/handlers.ts',
       'functions/src/index.ts',
       'src/domain/security/accessPolicy.ts',
+      'src/domain/memberBatch.ts',
       'src/domain/security/firestoreRuleEvaluator.ts',
       'src/domain/security/index.ts',
     ];
@@ -3307,6 +3317,247 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       await expect(
         handleAddTripMember(s, { uid: 'u_owner', tripId: 'trip_cap', nickname: 'Overflow' }),
       ).rejects.toMatchObject({ code: 'resource-exhausted' });
+    });
+
+    it('add-batch: atomically adds multiple members with +1ms ordering, matches live active members deterministically, logs members_added only for claimed callers, and enforces caps & rate limits', async () => {
+      // Policy & split-cap parity checks
+      expect(ACTION_ACCESS_POLICY['rpc:manageTripMembers.add-batch']).toMatchObject({
+        callableName: 'manageTripMembers',
+        actionKey: 'add-batch',
+        callerAuth: 'signed_in',
+        appCheckMode: 'standard',
+        rateLimitPerMin: 15,
+      });
+      expect(getMaxExpenseParticipants('equal', true)).toBe(30);
+      expect(getMaxExpenseParticipants('equal', false)).toBe(30);
+      expect(getMaxExpenseParticipants('exact', true)).toBe(30);
+      expect(getMaxExpenseParticipants('exact', false)).toBe(20);
+      expect(getMaxExpenseParticipants('shares', true)).toBe(20);
+      expect(getMaxExpenseParticipants('percentage', true)).toBe(20);
+      expect(
+        formatMembersAddedSummary(
+          Array.from({ length: 40 }, (_, i) => `LongMemberName_${i}`),
+          300,
+        ).length,
+      ).toBeLessThanOrEqual(300);
+
+      // Deterministic tie-breaker: exact case-insensitive > diacritic-folded; claimed > protected > earliest > id
+      const picked = selectBestMatchingActiveMember('Tomas', [
+        {
+          id: 'm_unclaimed',
+          nickname: 'Tomáš',
+          claimedByUids: [],
+          protectionMode: 'open',
+          createdAtIso: '2026-12-01T08:00:00.000Z',
+        },
+        {
+          id: 'm_claimed',
+          nickname: 'Tomáš',
+          claimedByUids: ['u_tomas'],
+          protectionMode: 'account',
+          createdAtIso: '2026-12-01T09:00:00.000Z',
+        },
+      ]);
+      expect(picked?.id).toBe('m_claimed');
+
+      const s = new InMemoryBackendStore();
+      s.seedTrip({
+        id: 'trip_batch',
+        name: 'Silvester',
+        baseCurrency: 'EUR',
+        createdAtIso: '2026-12-01T10:00:00.000Z',
+        updatedAtIso: '2026-12-01T10:00:00.000Z',
+        isSettled: false,
+        adminUids: ['u_owner'],
+        allowedUids: ['u_owner', 'u_guest', 'u_unclaimed'],
+      });
+      s.seedMember('trip_batch', {
+        id: 'm_owner',
+        nickname: 'Andrej',
+        claimedByUids: ['u_owner'],
+        protectionMode: 'account',
+        accountOwnerUid: 'u_owner',
+        isLocked: true,
+        isArchived: false,
+        createdAtIso: '2026-12-01T10:00:00.000Z',
+      });
+      s.seedMember('trip_batch', {
+        id: 'm_katka',
+        nickname: 'Katka',
+        claimedByUids: ['u_katka'],
+        protectionMode: 'open',
+        accountOwnerUid: null,
+        isLocked: false,
+        isArchived: false,
+        createdAtIso: '2026-12-01T10:01:00.000Z',
+      });
+      s.seedMember('trip_batch', {
+        id: 'm_archived_palo',
+        nickname: 'Palo',
+        claimedByUids: [],
+        protectionMode: 'open',
+        accountOwnerUid: null,
+        isLocked: false,
+        isArchived: true,
+        createdAtIso: '2026-12-01T10:02:00.000Z',
+      });
+
+      // Pre-transaction payload guards (zero Firestore reads)
+      expect(() =>
+        validateAddTripMembersBatchPayload({ tripId: 'trip_batch', nicknames: [] }),
+      ).toThrow(/1 to 50/);
+      expect(() =>
+        validateAddTripMembersBatchPayload({
+          tripId: 'trip_batch',
+          nicknames: ['x'.repeat(201)],
+        }),
+      ).toThrow(/200 raw characters/);
+      await expect(
+        handleAddTripMembersBatch(s, {
+          uid: 'u_owner',
+          tripId: 'trip_batch',
+          nicknames: ['\u0301'],
+        }),
+      ).rejects.toMatchObject({ code: 'invalid-argument' });
+
+      // Stranger rejected before member reads
+      await expect(
+        handleAddTripMembersBatch(s, {
+          uid: 'u_stranger',
+          tripId: 'trip_batch',
+          nicknames: ['Mišo'],
+        }),
+      ).rejects.toMatchObject({ code: 'permission-denied' });
+
+      // Mixed batch: matches live Katka (concurrent join), ignores archived Palo so creates new Palo + Mišo, dedupes in-batch
+      const res = await handleAddTripMembersBatch(
+        s,
+        {
+          uid: 'u_owner',
+          tripId: 'trip_batch',
+          nicknames: ['katka', 'Palo\u202E', 'Mišo', 'miso'],
+        },
+        { now: () => Date.parse('2026-12-30T12:00:00.000Z') },
+      );
+      expect(res.existingMatchedMembers.map((m) => m.id)).toEqual(['m_katka']);
+      expect(res.addedMembers.map((m) => m.nickname)).toEqual(['Palo', 'Mišo']);
+      expect(res.addedMembers[0]?.createdAtIso).toBe('2026-12-30T12:00:00.000Z');
+      expect(res.addedMembers[1]?.createdAtIso).toBe('2026-12-30T12:00:00.001Z');
+      expect(res.updatedAtIso).toBe('2026-12-30T12:00:00.001Z');
+
+      const activities = s.peekActivities('trip_batch');
+      expect(activities).toHaveLength(1);
+      expect(activities[0]?.action).toBe('members_added');
+      expect(activities[0]?.actorMemberId).toBe('m_owner');
+      expect(activities[0]?.summaryText).toBe('Palo, Mišo');
+
+      // Unclaimed caller adds Zuzka without leaking raw Auth UID into activity log
+      const resUnclaimed = await handleAddTripMembersBatch(
+        s,
+        {
+          uid: 'u_unclaimed',
+          tripId: 'trip_batch',
+          nicknames: ['Zuzka'],
+        },
+        { now: () => Date.parse('2026-12-30T12:05:00.000Z') },
+      );
+      expect(resUnclaimed.addedMembers.map((m) => m.nickname)).toEqual(['Zuzka']);
+      expect(s.peekActivities('trip_batch')).toHaveLength(1);
+
+      // Fill up to 50 active members (currently 5 active: Andrej, Katka, Palo, Mišo, Zuzka)
+      for (let i = 0; i < 45; i++) {
+        s.seedMember('trip_batch', {
+          id: `m_fill_${i}`,
+          nickname: `Guest ${i}`,
+          claimedByUids: [],
+          protectionMode: 'open',
+          accountOwnerUid: null,
+          isLocked: false,
+          isArchived: false,
+          createdAtIso: '2026-12-01T11:00:00.000Z',
+        });
+      }
+
+      // Matching existing at 50/50 succeeds without bumping updatedAtIso
+      const prevUpdatedAt = s.peekTrip('trip_batch')!.updatedAtIso;
+      const matchAtCap = await handleAddTripMembersBatch(s, {
+        uid: 'u_owner',
+        tripId: 'trip_batch',
+        nicknames: ['Katka'],
+      });
+      expect(matchAtCap.addedMembers).toEqual([]);
+      expect(matchAtCap.existingMatchedMembers.map((m) => m.id)).toEqual(['m_katka']);
+      expect(s.peekTrip('trip_batch')!.updatedAtIso).toBe(prevUpdatedAt);
+
+      // Exceeding 50 active members rejects atomically with MAX_TRIP_MEMBERS_REACHED and zero echoed nickname
+      await expect(
+        handleAddTripMembersBatch(s, {
+          uid: 'u_owner',
+          tripId: 'trip_batch',
+          nicknames: ['Ibanez'],
+        }),
+      ).rejects.toSatisfy((err: unknown) => {
+        const rpcErr = err as { code?: string; message?: string };
+        return (
+          rpcErr.code === 'resource-exhausted' &&
+          Boolean(rpcErr.message?.includes('MAX_TRIP_MEMBERS_REACHED')) &&
+          Boolean(rpcErr.message?.includes('50 active members')) &&
+          !rpcErr.message?.includes('Ibanez')
+        );
+      });
+    });
+
+    it('scrubs accidental PII from members_added activity summaries, clamps trip.updatedAtIso monotonically, and rate-limits legacy manageTripMembers.add', async () => {
+      expect(ACTION_ACCESS_POLICY['rpc:manageTripMembers.add'].rateLimitPerMin).toBe(15);
+      expect(
+        formatMembersAddedSummary([
+          'user@example.com',
+          'SK8911000000002612345678',
+          '+41791234567',
+          'Katka',
+        ]),
+      ).toBe('[REDACTED], [REDACTED], [REDACTED], Katka');
+
+      const s = new InMemoryBackendStore();
+      await s.runTransaction(async (tx) => {
+        tx.setTrip({
+          id: 'trip_mono',
+          name: 'Monotonic Trip',
+          baseCurrency: 'EUR',
+          allowedUids: ['u_owner'],
+          adminUids: ['u_owner'],
+          isSettled: false,
+          createdAtIso: '2026-12-01T10:00:00.000Z',
+          updatedAtIso: '2026-12-01T12:00:00.500Z',
+        });
+        tx.setMember('trip_mono', {
+          id: 'm_owner',
+          nickname: 'Andrej',
+          claimedByUids: ['u_owner'],
+          protectionMode: 'account',
+          accountOwnerUid: 'u_owner',
+          isLocked: true,
+          isArchived: false,
+          createdAtIso: '2026-12-01T10:00:00.000Z',
+        });
+      });
+
+      // Clock skewed earlier than existing trip.updatedAtIso must still advance monotonically
+      const res = await handleAddTripMembersBatch(
+        s,
+        {
+          uid: 'u_owner',
+          tripId: 'trip_mono',
+          nicknames: ['test@example.com', 'Lukas'],
+        },
+        { now: () => Date.parse('2026-12-01T12:00:00.000Z') },
+      );
+
+      expect(res.addedMembers).toHaveLength(2);
+      expect(Date.parse(res.updatedAtIso)).toBeGreaterThan(Date.parse('2026-12-01T12:00:00.500Z'));
+      const act = s.peekActivities('trip_mono').find((a) => a.action === 'members_added');
+      expect(act?.summaryText).toBe('[REDACTED], Lukas');
+      expect(act?.summaryText).not.toContain('test@example.com');
     });
 
     it('P1-2: handleBillingBudgetAlert writes _secrets/killSwitch at >= 100% and FirestoreRuleSimulator blocks client reads/writes while active', async () => {

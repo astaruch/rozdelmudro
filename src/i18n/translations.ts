@@ -215,6 +215,7 @@ export interface Dictionary {
   activityActionRestored: string;
   activityActionSettlement: string;
   activityActionMemberRenamed: string;
+  activityActionMembersAdded: string;
   activityActionSubgroupSaved: string;
   activityUndoBtn: string;
   activityUndoDoneNotice: string;
@@ -486,6 +487,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     activityActionRestored: 'Obnovený výdavok',
     activityActionSettlement: 'Zaznamenané vyrovnanie',
     activityActionMemberRenamed: 'Premenovanie / zlúčenie člena',
+    activityActionMembersAdded: 'Pridané do výletu',
     activityActionSubgroupSaved: 'Uložená podskupina',
     activityUndoBtn: 'Vrátiť späť',
     activityUndoDoneNotice: 'Zmena bola vrátená späť.',
@@ -755,6 +757,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     activityActionRestored: 'Obnovený výdaj',
     activityActionSettlement: 'Zaznamenáno vyrovnání',
     activityActionMemberRenamed: 'Přejmenování / sloučení člena',
+    activityActionMembersAdded: 'Přidáno do výletu',
     activityActionSubgroupSaved: 'Uložena podskupina',
     activityUndoBtn: 'Vrátit zpět',
     activityUndoDoneNotice: 'Změna byla vrácena zpět.',
@@ -1015,6 +1018,7 @@ export const TRANSLATIONS: Record<Locale, Dictionary> = {
     activityActionRestored: 'Restored expense',
     activityActionSettlement: 'Recorded settlement',
     activityActionMemberRenamed: 'Renamed / merged member',
+    activityActionMembersAdded: 'Added to trip',
     activityActionSubgroupSaved: 'Saved sub-group',
     activityUndoBtn: 'Undo',
     activityUndoDoneNotice: 'Change undone.',

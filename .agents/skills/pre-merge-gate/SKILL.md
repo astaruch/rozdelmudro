@@ -97,6 +97,7 @@ VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all
 #         matches `git merge-base HEAD origin/main | cut -c1-7` (with `origin/main` or `main` ref, never `HEAD^1`).
 #    Exit codes: 0 = 0 changed (does NOT guarantee zero axe/overflow/console findings — inspect manifest.json),
 #    2 = N changed / new-no-baseline / partial base-failed (reviewable), 1 = hard failure / base crash / total base failure.
+#    A minified `visual:diff` fallback never satisfies Step 6 — keep Step 6 `FAIL` until `--with-coverage` gives `coverageDelta.status === "ok"`.
 npm run visual:diff -- --with-coverage
 ```
 

@@ -32,6 +32,7 @@ import {
   minorToMajorNumber,
   tryApportionSplitsMinorUnits,
 } from '../domain/math';
+import { getMaxExpenseParticipants } from '../domain/memberBatch';
 import { isMemberProtected } from '../domain/security/accessPolicy';
 import type {
   Expense,
@@ -41,6 +42,7 @@ import type {
   TripMember,
 } from '../domain/types';
 import { useAsyncAction } from '../hooks/useAsyncAction';
+import { getAddMembersModalStrings } from '../i18n/addMembersModalStrings';
 import { formatLocalizedError } from '../i18n/errorMessages';
 import { getExpenseFormStrings } from '../i18n/expenseFormStrings';
 import { useI18n } from '../i18n/I18nContext';
@@ -49,13 +51,14 @@ import { generateRandomId } from '../sync/cryptoClient';
 import { stripControlAndBidiChars } from '../sync/localRepository';
 import { isOwnCommittedExpense, subscribeOwnCommits } from '../sync/outboxDrainer';
 import { useSync } from '../sync/SyncContext';
-import { SyncEngineError, type TripWorkspace } from '../sync/types';
+import { SyncEngineError, type AddTripMembersBatchResult, type TripWorkspace } from '../sync/types';
 import { ExpenseFormBanners } from './expense/ExpenseFormBanners';
 import {
   buildEvenPercentageStrings,
   evaluateExactSplitStringToMinor,
   formatCleanPercentageSum,
   formatMinorForInput,
+  getArchivedDisambiguationIds,
   getDisplayedMembersForForm,
   getTodayLocalIsoDate,
   ISO_DATE_REGEX,
@@ -68,6 +71,10 @@ import {
 } from './expense/expenseFormHelpers';
 import { FxOverridePanel } from './expense/FxOverridePanel';
 import { ParticipantsSplitSection } from './expense/ParticipantsSplitSection';
+import {
+  AddTripMembersModal,
+  type AddTripMembersSuccessMeta,
+} from './trip/AddTripMembersModal';
 import { Button, Callout, Card } from './ui';
 
 export interface ExpenseFormViewProps {
@@ -75,6 +82,10 @@ export interface ExpenseFormViewProps {
   editingExpense?: Expense | null;
   /** Non-null when pre-filling a new draft copied from an existing expense */
   duplicateDraftExpense?: Expense | null;
+  /** True when ExpenseFormView stays mounted inside `<div hidden>` while Profile is open */
+  isHidden?: boolean;
+  /** True when an app-level unsaved-navigation banner needs visibility above modals */
+  hasPendingUnsavedNav?: boolean;
   /** Called after the expense is saved/enqueued so App can navigate back to Expenses list */
   onSaved: () => void;
   /** Called when the user cancels creating/editing */
@@ -84,6 +95,8 @@ export interface ExpenseFormViewProps {
 export function ExpenseFormView({
   editingExpense = null,
   duplicateDraftExpense = null,
+  isHidden = false,
+  hasPendingUnsavedNav = false,
   onSaved,
   onCancel,
 }: ExpenseFormViewProps) {
@@ -110,6 +123,8 @@ export function ExpenseFormView({
       workspace={activeWorkspace}
       editingExpense={editingExpense}
       duplicateDraftExpense={duplicateDraftExpense}
+      isHidden={isHidden}
+      hasPendingUnsavedNav={hasPendingUnsavedNav}
       onSaved={onSaved}
       onCancel={onCancel}
     />
@@ -120,6 +135,8 @@ interface ExpenseFormInnerProps {
   workspace: TripWorkspace;
   editingExpense: Expense | null;
   duplicateDraftExpense: Expense | null;
+  isHidden: boolean;
+  hasPendingUnsavedNav: boolean;
   onSaved: () => void;
   onCancel: () => void;
 }
@@ -128,20 +145,28 @@ function ExpenseFormInner({
   workspace,
   editingExpense,
   duplicateDraftExpense,
+  isHidden,
+  hasPendingUnsavedNav,
   onSaved,
   onCancel,
 }: ExpenseFormInnerProps) {
   const { locale } = useI18n();
   const s = getExpenseFormStrings(locale);
+  const ams = getAddMembersModalStrings(locale);
   const {
     account,
+    addTripMembersBatch,
     isOnline,
+    isReadOnlyDemo,
     outboxMutations,
+    repository,
     saveSubgroup,
     setConflictModalOpen,
     submitExpenseMutation,
   } = useSync();
 
+  const isCloudMode =
+    repository.mode === 'firebase' || Boolean(repository.isApprovalGateActive);
   const seedExpense = editingExpense ?? duplicateDraftExpense;
   const trip = workspace.trip;
   const fullMembers = useMemo(
@@ -171,6 +196,22 @@ function ExpenseFormInner({
     () => getDisplayedMembersForForm(fullMembers, anchorExpense ?? editingExpense),
     [anchorExpense, editingExpense, fullMembers],
   );
+  const archivedDisambiguationIds = useMemo(
+    () => getArchivedDisambiguationIds(displayedMembers),
+    [displayedMembers],
+  );
+  const [addMembersModalOpen, setAddMembersModalOpen] = useState<boolean>(false);
+  const [addMembersRawInput, setAddMembersRawInput] = useState<string>('');
+  const [participantsAddNotice, setParticipantsAddNotice] = useState<string | null>(null);
+  const participantsAddTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const suppressAddModalFocusRef = useRef<boolean>(false);
+  suppressAddModalFocusRef.current = isHidden || hasPendingUnsavedNav;
+
+  useEffect(() => {
+    if (isHidden && addMembersModalOpen) {
+      setAddMembersModalOpen(false);
+    }
+  }, [addMembersModalOpen, isHidden]);
   const [seededAutoEcbSource, setSeededAutoEcbSource] = useState<Expense | null>(
     () => editingExpense,
   );
@@ -1114,6 +1155,17 @@ function ExpenseFormInner({
       return;
     }
 
+    const maxAllowedParticipants = getMaxExpenseParticipants(
+      splitMode,
+      originalCurrency === trip.baseCurrency,
+    );
+    if (orderedCheckedIds.length > maxAllowedParticipants) {
+      setFormError(
+        ams.expenseParticipantCapError(orderedCheckedIds.length, maxAllowedParticipants),
+      );
+      return;
+    }
+
     if (splitEvaluation.hasNegativeInput) {
       setFormError(s.errNegativeSplitInput);
       return;
@@ -1318,15 +1370,25 @@ function ExpenseFormInner({
           count: (prev?.count ?? 0) + 1,
           prefillReset: false,
         }));
+        setAddMembersRawInput('');
+        setAddMembersModalOpen(false);
+        setParticipantsAddNotice(null);
         if (typeof formSectionRef.current?.scrollIntoView === 'function') {
           formSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         descriptionInputRef.current?.focus({ preventScroll: true });
       } else {
+        setAddMembersRawInput('');
+        setAddMembersModalOpen(false);
         onSaved();
       }
     } catch (err: unknown) {
-      if (err instanceof SyncEngineError && err.code === 'PERMISSION_DENIED') {
+      if (
+        editingExpense &&
+        err instanceof SyncEngineError &&
+        err.code === 'PERMISSION_DENIED' &&
+        (isPinLockedReadOnly || /pin-locked/i.test(err.message))
+      ) {
         setFormError(s.pinLockReadOnlyTitle);
       } else if (
         (err instanceof SyncEngineError && err.code === 'CONFLICT') ||
@@ -1363,10 +1425,133 @@ function ExpenseFormInner({
     ? mainAmountEval.amountMinor - splitEvaluation.exactEnteredMinorSum
     : null;
 
+  const splitModeRef = useRef<SplitMode>(splitMode);
+  splitModeRef.current = splitMode;
+  const orderedCheckedIdsRef = useRef<readonly string[]>(orderedCheckedIds);
+  orderedCheckedIdsRef.current = orderedCheckedIds;
+  const percentageInputMapRef = useRef<Record<string, string>>(percentageInputMap);
+  percentageInputMapRef.current = percentageInputMap;
+  const exactInputMapRef = useRef<Record<string, string>>(exactInputMap);
+  exactInputMapRef.current = exactInputMap;
+
+  const maxExpenseParticipants = getMaxExpenseParticipants(
+    splitMode,
+    originalCurrency === trip.baseCurrency,
+  );
+
+  function openAddMembersModal() {
+    setFormError(null);
+    setAddMembersModalOpen(true);
+  }
+
+  function handleAddMembersSuccess(
+    result: AddTripMembersBatchResult,
+    meta: AddTripMembersSuccessMeta,
+  ) {
+    const resolvedById = new Map<string, TripMember>();
+    for (const m of result.addedMembers) resolvedById.set(m.id, m);
+    for (const m of result.existingMatchedMembers) resolvedById.set(m.id, m);
+    const resolvedMembers = Array.from(resolvedById.values());
+    const resolvedIds = resolvedMembers.map((m) => m.id);
+
+    const prevCheckedIds = orderedCheckedIdsRef.current;
+    const prevCheckedSet = new Set(prevCheckedIds);
+    const newlyCheckedMembers = resolvedMembers.filter((m) => !prevCheckedSet.has(m.id));
+    const newlyCheckedIds = newlyCheckedMembers.map((m) => m.id);
+    const currentMode = splitModeRef.current;
+    let zeroShareHint = '';
+
+    if (meta.includeInExpense && resolvedIds.length > 0) {
+      setCheckedMemberIds((prev) => Array.from(new Set([...prev, ...resolvedIds])));
+
+      if (newlyCheckedIds.length > 0) {
+        if (currentMode === 'shares') {
+          setSharesInputMap((prev) => {
+            const next = { ...prev };
+            for (const id of newlyCheckedIds) {
+              if (!next[id]) next[id] = '1';
+            }
+            return next;
+          });
+        } else if (currentMode === 'percentage') {
+          const prevEven = buildEvenPercentageStrings(prevCheckedIds);
+          const wasPreviouslyEven =
+            prevCheckedIds.length === 0 ||
+            prevCheckedIds.every(
+              (id) => (percentageInputMapRef.current[id] ?? '').trim() === (prevEven[id] ?? ''),
+            );
+          if (wasPreviouslyEven) {
+            const mergedOrder = [...prevCheckedIds, ...newlyCheckedIds];
+            setPercentageInputMap((prev) => ({
+              ...prev,
+              ...buildEvenPercentageStrings(mergedOrder),
+            }));
+          } else {
+            const zeroShareMembers = newlyCheckedMembers.filter((m) => {
+              const rawVal = (percentageInputMapRef.current[m.id] ?? '').trim();
+              if (!rawVal) return true;
+              const num = Number(rawVal.replace(',', '.'));
+              return Number.isFinite(num) && num === 0;
+            });
+            setPercentageInputMap((prev) => {
+              const next = { ...prev };
+              for (const id of newlyCheckedIds) {
+                if (next[id] === undefined) next[id] = '0';
+              }
+              return next;
+            });
+            if (zeroShareMembers.length > 0) {
+              zeroShareHint = ams.zeroSharePercentageHint(
+                zeroShareMembers.map((m) => m.nickname).join(', '),
+              );
+            }
+          }
+        } else if (currentMode === 'exact') {
+          const zeroShareMembers = newlyCheckedMembers.filter((m) => {
+            const rawVal = (exactInputMapRef.current[m.id] ?? '').trim();
+            if (!rawVal) return true;
+            const num = Number(rawVal.replace(',', '.'));
+            return Number.isFinite(num) && num === 0;
+          });
+          if (zeroShareMembers.length > 0) {
+            zeroShareHint = ams.zeroShareExactHint(
+              zeroShareMembers.map((m) => m.nickname).join(', '),
+            );
+          }
+        }
+      }
+    }
+
+    const addedNamesStr = result.addedMembers.map((m) => m.nickname).join(', ');
+    const matchedNamesStr = result.existingMatchedMembers.map((m) => m.nickname).join(', ');
+    let noticeText = '';
+    if (result.addedMembers.length > 0 && result.existingMatchedMembers.length > 0) {
+      noticeText = ams.successAddedMixedNotice(addedNamesStr, matchedNamesStr);
+    } else if (result.addedMembers.length > 0) {
+      noticeText = meta.includeInExpense
+        ? ams.successAddedIncludedNotice(addedNamesStr)
+        : ams.successAddedTripOnlyNotice(addedNamesStr);
+    } else if (result.existingMatchedMembers.length > 0) {
+      noticeText = ams.successMatchedOnlyNotice(
+        matchedNamesStr,
+        result.existingMatchedMembers.length,
+      );
+    }
+    if (zeroShareHint) {
+      noticeText = noticeText ? `${noticeText} ${zeroShareHint}` : zeroShareHint;
+    }
+
+    setAddMembersRawInput('');
+    setAddMembersModalOpen(false);
+    setFormError(null);
+    setParticipantsAddNotice(noticeText || null);
+  }
+
   return (
     <section
       ref={formSectionRef}
       data-testid="expense-form-view"
+      data-rm-unsaved-draft={addMembersRawInput.trim().length > 0 ? 'true' : undefined}
       className="max-w-2xl mx-auto space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rm-border)] pb-2">
@@ -1411,7 +1596,9 @@ function ExpenseFormInner({
           >
             {displayedMembers.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.nickname}
+                {archivedDisambiguationIds.has(m.id)
+                  ? `${m.nickname} (${ams.archivedMemberSuffix})`
+                  : m.nickname}
               </option>
             ))}
           </select>
@@ -1680,6 +1867,12 @@ function ExpenseFormInner({
               setPercentageInputMap((prev) => ({ ...prev, [memberId]: val }));
             }
           }}
+          archivedDisambiguationIds={archivedDisambiguationIds}
+          canAddMembers={!isReadOnlyDemo}
+          addMembersTriggerRef={participantsAddTriggerRef}
+          addMembersNotice={participantsAddNotice}
+          onOpenAddMembers={() => openAddMembersModal()}
+          onDismissAddMembersNotice={() => setParticipantsAddNotice(null)}
         />
 
         {/* Unified In-Flow Save Footer (consistent Create & Edit action structure, preserving batch Done) */}
@@ -1745,6 +1938,32 @@ function ExpenseFormInner({
           </div>
         </div>
       </form>
+
+      {/* Shared AddTripMembersModal rendered OUTSIDE </form> to avoid nested-form submit hazards */}
+      {addMembersModalOpen && !isHidden && !hasPendingUnsavedNav && (
+        <AddTripMembersModal
+          tripId={trip.id}
+          members={activeNonArchivedMembers}
+          totalMembersCount={fullMembers.length}
+          mode="expense-participants"
+          isOnline={isOnline}
+          isCloudMode={isCloudMode}
+          currentExpenseCheckedCount={orderedCheckedIds.length}
+          currentExpenseCheckedIds={orderedCheckedIds}
+          maxExpenseParticipants={maxExpenseParticipants}
+          rawInput={addMembersRawInput}
+          onRawInputChange={setAddMembersRawInput}
+          returnFocusRef={participantsAddTriggerRef}
+          suppressReturnFocusRef={suppressAddModalFocusRef}
+          onSubmitBatch={addTripMembersBatch}
+          onSuccess={handleAddMembersSuccess}
+          onCancel={() => {
+            setAddMembersRawInput('');
+            setAddMembersModalOpen(false);
+          }}
+          onClose={() => setAddMembersModalOpen(false)}
+        />
+      )}
     </section>
   );
 }

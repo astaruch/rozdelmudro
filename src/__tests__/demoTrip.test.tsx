@@ -90,7 +90,7 @@ describe('Read-Only 10-Member Demo Trip (A–J, Zero DB Writes)', () => {
     expect(await screen.findByTestId('demo-group-readonly-note')).toBeInTheDocument();
     expect(screen.getByTestId('group-member-row-mem_demo_a')).toHaveTextContent('Adam');
     expect(screen.getByTestId('group-member-row-mem_demo_j')).toHaveTextContent('Jakub');
-    expect(screen.queryByTestId('add-trip-member-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('open-add-trip-members-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('trip-my-settings-card')).not.toBeInTheDocument();
 
     // 6. Clicking "+ Vytvoriť vlastný výlet" exits Demo Trip back to Home Create Trip form
@@ -123,6 +123,11 @@ describe('Read-Only 10-Member Demo Trip (A–J, Zero DB Writes)', () => {
     await capturedSync!.selectTrip(DEMO_TRIP_ID);
 
     await expect(capturedSync!.addTripMember(DEMO_TRIP_ID, 'Mallory')).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+    await expect(
+      capturedSync!.addTripMembersBatch(DEMO_TRIP_ID, ['Mallory', 'Eve']),
+    ).rejects.toMatchObject({
       code: 'PERMISSION_DENIED',
     });
     await expect(capturedSync!.renameTrip(DEMO_TRIP_ID, 'Hacked')).rejects.toMatchObject({

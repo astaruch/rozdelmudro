@@ -827,15 +827,21 @@ describe('Option A 2-Layer UX (Account / Group), Mandatory Creator Name & Trip A
               isAdmin
               isCloudMode
               isReadOnlyDemo={false}
-              onAddTripMember={vi.fn(async () => ({
-                id: 'm_new',
-                nickname: 'New',
-                claimedByUids: [],
-                protectionMode: 'open' as const,
-                accountOwnerUid: null,
-                isLocked: false,
-                isArchived: false,
-                createdAtIso: '2026-12-01T10:00:00.000Z',
+              onAddTripMembersBatch={vi.fn(async () => ({
+                addedMembers: [
+                  {
+                    id: 'm_new',
+                    nickname: 'New',
+                    claimedByUids: [],
+                    protectionMode: 'open' as const,
+                    accountOwnerUid: null,
+                    isLocked: false,
+                    isArchived: false,
+                    createdAtIso: '2026-12-01T10:00:00.000Z',
+                  },
+                ],
+                existingMatchedMembers: [],
+                updatedAtIso: '2026-12-01T10:00:00.000Z',
               }))}
               onSetMemberAdmin={vi.fn(async () => undefined)}
               onMergeMembers={vi.fn(async () => undefined)}

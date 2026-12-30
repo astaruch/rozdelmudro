@@ -23,6 +23,7 @@ import {
   FEATURE_FLAG_REGISTRY,
 } from '../flags/registry';
 import { extractFeatureFlagUrlOverrides } from '../flags/resolver';
+import { ADD_MEMBERS_MODAL_STRINGS } from '../i18n/addMembersModalStrings';
 import { ADMIN_FLAGS_STRINGS } from '../i18n/adminFlagsStrings';
 import { formatLocalizedError } from '../i18n/errorMessages';
 import { EXPENSE_FORM_STRINGS } from '../i18n/expenseFormStrings';
@@ -304,6 +305,7 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       ['STATS_STRINGS', STATS_STRINGS],
       ['PWA_PUSH_STRINGS', PWA_PUSH_STRINGS],
       ['ADMIN_FLAGS_STRINGS', ADMIN_FLAGS_STRINGS],
+      ['ADD_MEMBERS_MODAL_STRINGS', ADD_MEMBERS_MODAL_STRINGS],
     ];
 
     const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
@@ -497,6 +499,25 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       'do výletu Taliansko 2026',
     );
 
+    // 3-form Slavic accusative & nominative plurals for AddTripMembersModal
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.submitBtn(0)).toBe('Pridať členov');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.submitBtn(1)).toBe('Pridať 1 člena');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.submitBtn(3)).toBe('Pridať 3 členov');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.submitBtn(5)).toBe('Pridať 5 členov');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.submitBtn(0)).toBe('Přidat členy');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.submitBtn(1)).toBe('Přidat 1 člena');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.submitBtn(3)).toBe('Přidat 3 členy');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.submitBtn(5)).toBe('Přidat 5 členů');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.showMoreMembersBtn(1)).toBe('+1 ďalší');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.showMoreMembersBtn(3)).toBe('+3 ďalší');
+    expect(ADD_MEMBERS_MODAL_STRINGS.sk.showMoreMembersBtn(5)).toBe('+5 ďalších');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.showMoreMembersBtn(1)).toBe('+1 další');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.showMoreMembersBtn(3)).toBe('+3 další');
+    expect(ADD_MEMBERS_MODAL_STRINGS.cs.showMoreMembersBtn(5)).toBe('+5 dalších');
+    expect(ADD_MEMBERS_MODAL_STRINGS.en.submitBtn(0)).toBe('Add members');
+    expect(ADD_MEMBERS_MODAL_STRINGS.en.submitBtn(1)).toBe('Add 1 member');
+    expect(ADD_MEMBERS_MODAL_STRINGS.en.submitBtn(3)).toBe('Add 3 members');
+
     const mappedCodes: readonly SyncErrorCode[] = [
       'INVALID_INVITE',
       'INVALID_PIN',
@@ -516,6 +537,7 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       'GUEST_TRANSFER_TOKEN_UNAVAILABLE',
       'OUTBOX_SYNCING',
       'FLAGS_REVISION_CONFLICT',
+      'SERVER_UPDATE_PENDING',
       'NETWORK_ERROR',
     ];
     for (const code of mappedCodes) {

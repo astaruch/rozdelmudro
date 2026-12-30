@@ -122,6 +122,7 @@ import {
 import {
   isTerminalAccessError,
   SyncEngineError,
+  type AddTripMembersBatchResult,
   type AdminTripCreationRequest,
   type AnonymousGuestTripPreview,
   type CreateTripInput,
@@ -592,6 +593,7 @@ export interface SyncContextValue {
   updateProfileAndMemberName: (newName: string) => Promise<void>;
   renameTripMember: (tripId: string, memberId: string, newNickname: string) => Promise<void>;
   addTripMember: (tripId: string, nickname: string) => Promise<TripMember>;
+  addTripMembersBatch: (tripId: string, nicknames: string[]) => Promise<AddTripMembersBatchResult>;
   releaseMemberClaim: (tripId: string, memberId: string) => Promise<ReleaseMemberClaimResult>;
   lockMyMemberToAccount: (
     tripId: string,
@@ -5732,6 +5734,72 @@ export function SyncProvider({
     [assertTripWritable, refreshAfterCommittedMutation, repository, trackAsyncOp],
   );
 
+  const addTripMembersBatch = useCallback(
+    (tripId: string, nicknames: string[]): Promise<AddTripMembersBatchResult> =>
+      trackAsyncOp(async () => {
+        assertTripWritable(tripId);
+        const wipeSeq = wipeSeqRef.current;
+        const authEpoch = authEpochRef.current;
+        const res = await repository.addTripMembersBatch(tripId, nicknames);
+        const stillValid =
+          isMountedRef.current &&
+          !isNoSessionNow() &&
+          wipeSeq === wipeSeqRef.current &&
+          authEpoch === authEpochRef.current;
+
+        const resolvedIncoming = [...res.addedMembers, ...res.existingMatchedMembers];
+        if (stillValid && resolvedIncoming.length > 0) {
+          const mergeMembersList = (existing: readonly TripMember[]): TripMember[] => {
+            const byId = new Map<string, TripMember>();
+            for (const m of existing) byId.set(m.id, m);
+            for (const m of resolvedIncoming) byId.set(m.id, m);
+            return Array.from(byId.values()).sort((a, b) =>
+              a.createdAtIso !== b.createdAtIso
+                ? a.createdAtIso < b.createdAtIso
+                  ? -1
+                  : 1
+                : a.id.localeCompare(b.id),
+            );
+          };
+
+          const curWs = activeWorkspaceRef.current;
+          if (activeTripIdRef.current === tripId && curWs && curWs.trip.id === tripId) {
+            const nextAllMembers = mergeMembersList(curWs.allMembers ?? curWs.members);
+            const nextActiveMembers = nextAllMembers.filter((m) => !m.isArchived);
+            // Never advance `ws.trip.updatedAtIso` locally (preserves `probeTripVersion` for unseen remote edits).
+            const patchedWs: TripWorkspace = {
+              ...curWs,
+              members: nextActiveMembers,
+              allMembers: nextAllMembers,
+            };
+            lastCommittedWorkspaceGenRef.current = ++workspaceGenRef.current;
+            activeWorkspaceRef.current = patchedWs;
+            setActiveWorkspace(patchedWs);
+          }
+
+          if (rawTripsRef.current.some((t) => t.trip.id === tripId)) {
+            const patchedTrips = rawTripsRef.current.map((t) => {
+              if (t.trip.id !== tripId) return t;
+              const nextAllMembers = mergeMembersList(t.allMembers ?? t.members);
+              const nextActiveMembers = nextAllMembers.filter((m) => !m.isArchived);
+              return {
+                ...t,
+                members: nextActiveMembers,
+                allMembers: nextAllMembers,
+              };
+            });
+            lastCommittedTripsGenRef.current = ++tripsGenRef.current;
+            rawTripsRef.current = patchedTrips;
+            setRawTrips(patchedTrips);
+          }
+        }
+
+        await refreshAfterCommittedMutation({ tripId, scope: 'trip' });
+        return res;
+      }),
+    [assertTripWritable, isNoSessionNow, refreshAfterCommittedMutation, repository, trackAsyncOp],
+  );
+
   const releaseMemberClaim = useCallback(
     (tripId: string, memberId: string): Promise<ReleaseMemberClaimResult> =>
       trackAsyncOp(async () => {
@@ -7878,7 +7946,12 @@ export function SyncProvider({
   const executeExpenseMutationImmediate = useCallback(
     async (
       input: EnqueueOutboxMutationInput,
-    ): Promise<{ mutation: OutboxMutation | null; tripId: string; drainedOnline: boolean }> => {
+    ): Promise<{
+      mutation: OutboxMutation | null;
+      tripId: string;
+      drainedOnline: boolean;
+      evictedError: SyncEngineError | null;
+    }> => {
       assertTripWritable(input.tripId);
       const startWipeSeq = wipeSeqRef.current;
       const ws = activeWorkspaceRef.current;
@@ -7946,7 +8019,12 @@ export function SyncProvider({
           recordOwnCommittedExpense(fallbackOutcome.expense, fallbackMutation.opId);
         }
         updateLastSyncTimestamp();
-        return { mutation: fallbackMutation, tripId: input.tripId, drainedOnline: true };
+        return {
+          mutation: fallbackMutation,
+          tripId: input.tripId,
+          drainedOnline: true,
+          evictedError: null,
+        };
       }
 
       // Only re-anchor non-create baseRevision/baseSnapshot when the newer revision is a
@@ -8032,6 +8110,7 @@ export function SyncProvider({
       const onlineNow =
         isOnlineRef.current && (typeof navigator === 'undefined' || navigator.onLine);
       let drainedOnline = false;
+      let evictedError: SyncEngineError | null = null;
       if (queued !== null && onlineNow) {
         const drainStart = Date.now();
         const drainWipeSeq = wipeSeqRef.current;
@@ -8059,9 +8138,14 @@ export function SyncProvider({
           if (drainStillValid && drainReport.committedExpenses.length > 0) {
             patchCommittedExpensesLocally(drainTripId, drainReport.committedExpenses);
           }
+          const ownEvicted = drainReport.evictedOps.find((entry) => entry.opId === queued.opId);
+          if (ownEvicted) {
+            evictedError = new SyncEngineError(ownEvicted.code, ownEvicted.message);
+          }
           drainedOnline =
             drainReport.committedCount > 0 ||
             drainReport.conflictCount > 0 ||
+            drainReport.evictedOps.length > 0 ||
             drainReport.errors.length === 0;
           if (drainStillValid && drainReport.errors.length === 0) {
             updateLastSyncTimestamp();
@@ -8095,7 +8179,9 @@ export function SyncProvider({
                 }
                 void refreshTripScopedAfterSave(drainTripId, {
                   drainedOnline:
-                    lateReport.committedCount > 0 || lateReport.conflictCount > 0,
+                    lateReport.committedCount > 0 ||
+                    lateReport.conflictCount > 0 ||
+                    lateReport.evictedOps.length > 0,
                 }).catch(() => undefined);
               })
               .catch(() => undefined);
@@ -8105,7 +8191,7 @@ export function SyncProvider({
           drainedOnline = false;
         }
       }
-      return { mutation: queued, tripId: normalizedInput.tripId, drainedOnline };
+      return { mutation: queued, tripId: normalizedInput.tripId, drainedOnline, evictedError };
     },
     [
       account.uid,
@@ -8124,6 +8210,9 @@ export function SyncProvider({
       // Keep post-save refresh outside mutationChainRef so a stalled read after Expense A
       // can never block Expense B from reaching IndexedDB outbox.
       await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      if (result.evictedError) {
+        throw result.evictedError;
+      }
       return result.mutation;
     },
     [executeExpenseMutationImmediate, refreshTripScopedAfterSave, runSerializedMutation],
@@ -8175,6 +8264,9 @@ export function SyncProvider({
         });
       });
       await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      if (result.evictedError) {
+        throw result.evictedError;
+      }
     },
     [
       account.uid,
@@ -8230,6 +8322,9 @@ export function SyncProvider({
         });
       });
       await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      if (result.evictedError) {
+        throw result.evictedError;
+      }
     },
     [
       account.uid,
@@ -8340,6 +8435,9 @@ export function SyncProvider({
         return { settlementExpense, result };
       });
       await refreshTripScopedAfterSave(result.tripId, { drainedOnline: result.drainedOnline });
+      if (result.evictedError) {
+        throw result.evictedError;
+      }
       return settlementExpense;
     },
     [
@@ -8468,6 +8566,7 @@ export function SyncProvider({
       updateProfileAndMemberName,
       renameTripMember,
       addTripMember,
+      addTripMembersBatch,
       releaseMemberClaim,
       lockMyMemberToAccount,
       renameTrip,
@@ -8516,6 +8615,7 @@ export function SyncProvider({
       activeTripId,
       activeWorkspace,
       addTripMember,
+      addTripMembersBatch,
       adminCheckStatus,
       authRevokedNoSession,
       authSubEpoch,

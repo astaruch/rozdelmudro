@@ -19,7 +19,13 @@ import {
   removeOutboxMutationIfAttemptMatches,
   requeueOutboxMutationIfAttemptMatches,
 } from '../storage';
-import { SyncEngineError, type TripRepository } from './types';
+import { SyncEngineError, type SyncErrorCode, type TripRepository } from './types';
+
+export interface EvictedOutboxOp {
+  opId: string;
+  code: SyncErrorCode;
+  message: string;
+}
 
 export interface DrainOutboxReport {
   tripId: string;
@@ -28,6 +34,7 @@ export interface DrainOutboxReport {
   committedExpenses: Expense[];
   conflicts: OutboxMutation[];
   errors: string[];
+  evictedOps: EvictedOutboxOp[];
   processedOpIds: string[];
 }
 
@@ -431,6 +438,7 @@ async function executeDrainTripOutbox(
       committedExpenses: [],
       conflicts: [],
       errors: [],
+      evictedOps: [],
       processedOpIds: [],
     };
 
@@ -546,6 +554,7 @@ async function executeDrainTripOutbox(
             (isPermissionDeniedError && !isAuthorMismatchPermissionDenied);
 
           let attemptMatched = true;
+          let evictedThisAttempt = false;
           try {
             if (isTerminalEvictableError) {
               // Evict terminal unauthorized/invalid mutations only if this attempt still owns the record
@@ -553,6 +562,7 @@ async function executeDrainTripOutbox(
                 syncingRecord.opId,
                 attemptToken,
               );
+              evictedThisAttempt = attemptMatched;
             } else {
               // Safely restore transient network/transaction or session-mismatch failures back to 'queued'
               attemptMatched = await requeueOutboxMutationIfAttemptMatches(
@@ -565,6 +575,19 @@ async function executeDrainTripOutbox(
             // Ignore recovery errors if DB was concurrently wiped
           }
           report.errors.push(errorMessage);
+          if (evictedThisAttempt) {
+            const evictedCode: SyncErrorCode =
+              err instanceof SyncEngineError
+                ? err.code
+                : isPermissionDeniedError
+                  ? 'PERMISSION_DENIED'
+                  : 'VALIDATION_ERROR';
+            report.evictedOps.push({
+              opId: syncingRecord.opId,
+              code: evictedCode,
+              message: errorMessage,
+            });
+          }
           if (attemptMatched) {
             report.processedOpIds.push(syncingRecord.opId);
           } else {
