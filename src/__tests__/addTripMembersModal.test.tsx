@@ -392,10 +392,11 @@ describe('ExpenseFormView + AddTripMembersModal integration', () => {
       tripId: created.trip.id,
       type: 'expense' as const,
       description: 'Obed',
-      dateIso: '2026-12-30',
+      expenseDate: '2026-12-30',
       originalAmountMinor: 2000,
       originalCurrency: 'EUR' as const,
       fxRateToBase: 1,
+      fxRateSource: 'same-currency' as const,
       baseAmountMinor: 2000,
       baseCurrency: 'EUR' as const,
       payerMemberId: mAndrej.id,
@@ -429,9 +430,9 @@ describe('ExpenseFormView + AddTripMembersModal integration', () => {
       baseRevision: 0,
       baseSnapshot: null,
       proposedExpense: savedExpense,
-      createdAtIso: '2026-12-30T10:00:00.000Z',
-      attempts: 0,
-      status: 'pending',
+      queuedAtIso: '2026-12-30T10:00:00.000Z',
+      retryCount: 0,
+      status: 'queued',
     });
     rejectNext = true;
 

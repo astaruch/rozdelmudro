@@ -3524,10 +3524,9 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
           id: 'trip_mono',
           name: 'Monotonic Trip',
           baseCurrency: 'EUR',
-          inviteSecretHash: 'h',
           allowedUids: ['u_owner'],
           adminUids: ['u_owner'],
-          isArchived: false,
+          isSettled: false,
           createdAtIso: '2026-12-01T10:00:00.000Z',
           updatedAtIso: '2026-12-01T12:00:00.500Z',
         });
@@ -3551,7 +3550,7 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
           tripId: 'trip_mono',
           nicknames: ['test@example.com', 'Lukas'],
         },
-        { nowMs: Date.parse('2026-12-01T12:00:00.000Z') },
+        { now: () => Date.parse('2026-12-01T12:00:00.000Z') },
       );
 
       expect(res.addedMembers).toHaveLength(2);
