@@ -1,6 +1,11 @@
 import { expect } from '@playwright/test';
 import { setSimulatedOffline } from '../determinism';
-import { createOwnTrip, gotoApp, seedExpenseConflictViaBridge } from '../driver';
+import {
+  createOwnTrip,
+  gotoApp,
+  seedExpenseConflictViaBridge,
+  seedMemberJoinedUnderApprovalGate,
+} from '../driver';
 import type { FlowMeta, VisualScenario } from '../types';
 
 export const FLOW_4_META: FlowMeta = {
@@ -30,6 +35,7 @@ export const FLOW_4_SCENARIOS: VisualScenario[] = [
       { to: 'F04', label: 'Pick CZK', kind: 'branch' },
       { to: 'F05', label: 'Clear all', kind: 'branch' },
       { to: 'F06', label: 'Submit invalid offline', kind: 'error' },
+      { to: 'F15', label: 'Add members modal', kind: 'branch' },
     ],
     phase: 'P1',
     smoke: true,
@@ -359,6 +365,94 @@ export const FLOW_4_SCENARIOS: VisualScenario[] = [
       await page.getByTestId('mobile-header-add-expense-btn').click();
       await page.getByTestId('expense-currency-select').selectOption('CHF');
       await expect(page.getByTestId('fx-offline-uncached-alert')).toBeVisible();
+    },
+  },
+  {
+    id: 'F15',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'Add members modal: preview chips & validation',
+    shortLabel: 'Add members chips',
+    summary:
+      'Shared AddTripMembersModal opened from Pre koho showing new, existing, duplicate, and >40-char validation chips plus error callout.',
+    nodeKind: 'modal',
+    next: [
+      { to: 'F16', label: 'Offline modal', kind: 'error' },
+      { to: 'F17', label: 'Members added', kind: 'primary' },
+    ],
+    phase: 'P2',
+    componentFile: 'src/components/trip/AddTripMembersModal.tsx',
+    routeHint: '#/t/<tripId> (Add members modal)',
+    captureMode: 'viewport',
+    tallModal: true,
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, {
+        name: 'Tatry Chata',
+        creator: 'Adam',
+        members: 'Martin, Lucia, Petra, Juraj, Zuzka, Marek, Ema',
+      });
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await expect(page.getByTestId('expense-form-view')).toBeVisible();
+      await page.getByTestId('expense-add-members-btn').click();
+      await expect(page.getByTestId('add-trip-members-modal')).toBeVisible();
+      await page
+        .getByTestId('add-trip-members-textarea')
+        .fill('Katka, Martin, katka, VeľmiDlhéMenoČlenaKtoréPrekračujeŠtyridsaťZnakov');
+      await expect(page.getByTestId('add-members-too-long-warning')).toBeVisible();
+      await expect(page.getByTestId('add-members-roster-toggle-btn')).toBeVisible();
+    },
+  },
+  {
+    id: 'F16',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'Add members modal: offline warning (Expense)',
+    shortLabel: 'Add members offline',
+    summary:
+      'Shared AddTripMembersModal opened from Expense Form while offline in cloud mode showing Wi-Fi-off guidance with preserved draft.',
+    nodeKind: 'error',
+    phase: 'P2',
+    componentFile: 'src/components/trip/AddTripMembersModal.tsx',
+    routeHint: '#/t/<tripId> (Add members offline)',
+    captureMode: 'viewport',
+    tallModal: true,
+    run: async (page) => {
+      await seedMemberJoinedUnderApprovalGate(page, { tripName: 'Tatry Offline Členovia' });
+      await setSimulatedOffline(page, true);
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await expect(page.getByTestId('expense-form-view')).toBeVisible();
+      await page.getByTestId('expense-add-members-btn').click();
+      await expect(page.getByTestId('add-trip-members-modal')).toBeVisible();
+      await page.getByTestId('add-trip-members-textarea').fill('Katka');
+      await expect(page.getByTestId('add-members-offline-callout')).toBeVisible();
+      await expect(page.getByTestId('add-members-submit-btn')).toBeDisabled();
+    },
+  },
+  {
+    id: 'F17',
+    flow: 4,
+    flowTitle: FLOW_TITLE,
+    title: 'Expense form after batch-adding members',
+    shortLabel: 'Members added',
+    summary:
+      'Expense form after submitting AddTripMembersModal: draft preserved, newly added members auto-checked, and inline confirmation shown.',
+    nodeKind: 'state',
+    phase: 'P2',
+    componentFile: 'src/components/ExpenseFormView.tsx',
+    routeHint: '#/t/<tripId> (Members added)',
+    captureMode: 'fullPage',
+    run: async (page) => {
+      await gotoApp(page);
+      await createOwnTrip(page, { name: 'Tatry Dávka Členov', creator: 'Adam', members: 'Martin' });
+      await page.getByTestId('mobile-header-add-expense-btn').click();
+      await page.getByTestId('expense-description-input').fill('Nákup Lidl');
+      await page.getByTestId('expense-amount-input').fill('80');
+      await page.getByTestId('expense-add-members-btn').click();
+      await page.getByTestId('add-trip-members-textarea').fill('Katka, Palo');
+      await page.getByTestId('add-members-submit-btn').click();
+      await expect(page.getByTestId('add-trip-members-modal')).toHaveCount(0);
+      await expect(page.getByTestId('expense-add-members-status')).toContainText('Katka, Palo');
     },
   },
 ];
