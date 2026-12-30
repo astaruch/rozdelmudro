@@ -5,7 +5,7 @@
  *  - Slovak SBA `PAY by square` (LZMA + CRC32 + base32hex via `bysquare`)
  *  - Czech ČBA `QR Platba` (`SPD*1.0*`)
  *  - European EPC SEPA Credit Transfer QR (`BCD` v002 — strictly EUR-only)
- *  - Revolut `revolut.me` deep link (path-injection hardened)
+ *  - Revolut `revolut.me` deep link (`?currency=<ISO>&amount=<isoMinor>&note=<encoded>`, injection-hardened)
  *  - Swiss TWINT `+41` phone & CHF conversion helper
  *  - Offline SVG QR renderer (`qrcode`)
  */
@@ -38,6 +38,25 @@ const NON_EEA_SEPA_COUNTRIES_REQUIRING_BIC = new Set<string>([
 
 const MAX_PAYMENT_MINOR_UNITS = 99_999_999_999; // 999,999,999.99 (EPC max)
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Revolut `revolut.me` `?amount=<minorUnits>` expects ISO 4217 minor units:
+ * - `HUF` uses 2 decimals in ISO 4217 (empirically verified 2026-12-29: `currency=HUF&amount=1000`
+ *   opens as `10 Ft` in the Revolut app), whereas RozdelMúdro stores `HUF` with 0 decimals
+ *   (`1000` = `1 000 Ft`) -> multiply by 100.
+ * - `JPY` uses 0 decimals in both RozdelMúdro and ISO 4217 (`amount=1000` -> `1 000 ¥`) -> multiply by 1.
+ * - All other supported currencies (`EUR`, `CHF`, `CZK`, `PLN`, `GBP`, `USD`) use 2 decimals in both -> multiply by 1.
+ */
+const REVOLUT_ISO_MINOR_MULTIPLIER: Readonly<Record<SupportedCurrency, 1 | 100>> = {
+  EUR: 1,
+  CHF: 1,
+  CZK: 1,
+  PLN: 1,
+  HUF: 100,
+  GBP: 1,
+  USD: 1,
+  JPY: 1,
+};
 
 export interface SlovakPayBySquareInput {
   iban: string;
@@ -117,8 +136,11 @@ export type RevolutPayUrlResult =
   | {
       ok: true;
       url: string;
+      profileUrl: string;
       revtag: string;
-      formattedAmountParam: string;
+      currency: SupportedCurrency;
+      revolutAmountMinor: number;
+      formattedAmount: string;
       sanitizedNote: string;
     }
   | {
@@ -479,9 +501,14 @@ export function encodeSepaEpcQr(input: SepaEpcQrInput): SepaEpcQrResult {
 }
 
 /**
- * Builds a hardened Revolut deep link `https://revolut.me/<revtag>/<ccy><amount>[/<note>]`.
- * Blocks path/query/fragment injection on both `revtag` and `note`, respects `CURRENCY_DECIMALS`,
- * and verifies parsed URL origin and path segment count.
+ * Builds a hardened Revolut deep link
+ * `https://revolut.me/<revtag>?currency=<ISO>&amount=<isoMinorUnits>[&note=<percentEncoded>]`.
+ * Empirically verified on iOS Revolut app (2026-12-29): query params open directly into the
+ * Send flow with recipient, currency, ISO 4217 minor-unit amount, and note prefilled (whereas
+ * legacy `/<ccy><amount>/<note>` paths drop users on the Revolut home screen).
+ * Uses `%20` percent-encoding (`encodeURIComponent`, never `+`), blocks path/query/fragment
+ * injection on `revtag`, scales HUF (`×100`) to ISO 4217 minor units, and structurally verifies
+ * the parsed URL origin, pathname, hash, and exact query parameter entries.
  */
 export function buildRevolutPayUrl(input: RevolutPayUrlInput): RevolutPayUrlResult {
   if (!isSupportedCurrency(input.currency)) {
@@ -498,41 +525,40 @@ export function buildRevolutPayUrl(input: RevolutPayUrlInput): RevolutPayUrlResu
     return { ok: false, error: revCheck.error ?? 'Invalid Revolut tag' };
   }
 
-  const formattedMajor = formatMinorUnitsForPayment(input.amountMinor, input.currency);
-  const formattedAmountParam = `${input.currency.toLowerCase()}${formattedMajor}`;
-
-  let sanitizedNote = transliterateToAscii(stripLineAndTabDelimiters(input.note))
-    // Strip URL path/query/fragment/escape delimiters (including backslash treated as '/' by WHATWG URL)
-    .replace(/[/\\?#%&]+/g, '')
-    // Replace spaces with underscores
-    .replace(/\s+/g, '_')
-    // Keep only safe URL path characters
-    .replace(/[^a-zA-Z0-9._:-]/g, '')
-    .slice(0, 40);
-
-  if (sanitizedNote === '.' || sanitizedNote === '..' || /^\.+$/.test(sanitizedNote)) {
-    sanitizedNote = '';
+  const revolutAmountMinor = input.amountMinor * REVOLUT_ISO_MINOR_MULTIPLIER[input.currency];
+  if (!Number.isSafeInteger(revolutAmountMinor) || revolutAmountMinor <= 0) {
+    return { ok: false, error: 'Amount exceeds maximum supported payment limit' };
   }
 
-  const url =
-    sanitizedNote.length > 0
-      ? `https://revolut.me/${revCheck.revtag}/${formattedAmountParam}/${sanitizedNote}`
-      : `https://revolut.me/${revCheck.revtag}/${formattedAmountParam}`;
+  const formattedAmount = formatMinorUnitsForPayment(input.amountMinor, input.currency);
+  const sanitizedNote = transliterateToAscii(stripLineAndTabDelimiters(input.note))
+    .slice(0, 40)
+    .trim();
+
+  const profileUrl = `https://revolut.me/${revCheck.revtag}`;
+  const queryParts = [
+    `currency=${encodeURIComponent(input.currency)}`,
+    `amount=${encodeURIComponent(String(revolutAmountMinor))}`,
+  ];
+  if (sanitizedNote.length > 0) {
+    queryParts.push(`note=${encodeURIComponent(sanitizedNote)}`);
+  }
+  const url = `${profileUrl}?${queryParts.join('&')}`;
 
   // Defense-in-depth structural URL verification
   const parsed = new URL(url);
-  const expectedSegments =
-    sanitizedNote.length > 0
-      ? [revCheck.revtag, formattedAmountParam, sanitizedNote]
-      : [revCheck.revtag, formattedAmountParam];
-
-  const actualSegments = parsed.pathname.split('/').filter(Boolean);
+  const expectedParamCount = sanitizedNote.length > 0 ? 3 : 2;
+  const actualKeys = Array.from(parsed.searchParams.keys());
   if (
     parsed.origin !== 'https://revolut.me' ||
-    parsed.search !== '' ||
+    parsed.pathname !== `/${revCheck.revtag}` ||
     parsed.hash !== '' ||
-    actualSegments.length !== expectedSegments.length ||
-    actualSegments.some((seg, idx) => seg !== expectedSegments[idx])
+    actualKeys.length !== expectedParamCount ||
+    parsed.searchParams.get('currency') !== input.currency ||
+    parsed.searchParams.get('amount') !== String(revolutAmountMinor) ||
+    (sanitizedNote.length > 0
+      ? parsed.searchParams.get('note') !== sanitizedNote
+      : parsed.searchParams.has('note'))
   ) {
     return { ok: false, error: 'Constructed Revolut URL failed safety verification' };
   }
@@ -540,8 +566,11 @@ export function buildRevolutPayUrl(input: RevolutPayUrlInput): RevolutPayUrlResu
   return {
     ok: true,
     url,
+    profileUrl,
     revtag: revCheck.revtag,
-    formattedAmountParam,
+    currency: input.currency,
+    revolutAmountMinor,
+    formattedAmount,
     sanitizedNote,
   };
 }

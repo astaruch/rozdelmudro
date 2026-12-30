@@ -9,6 +9,7 @@ import type { Expense } from '../domain/types';
 import {
   buildPaymentNote,
   buildRevolutPayUrl,
+  buildRevolutProfileUrl,
   buildTwintPayHelper,
   encodeCzechSpayd,
   encodeSepaEpcQr,
@@ -144,7 +145,7 @@ describe('Phase 1 — Payment Validators & ASCII Transliteration', () => {
     expect(validateAndNormalizeBic('1234SKBX')).toMatchObject({ ok: false });
   });
 
-  it('5. validates Revolut revtags while blocking URL path, query, fragment, and dot-segment injection', () => {
+  it('5. validates Revolut revtags, extracts pasted revolut.me URLs, and blocks path, query, fragment, hostname, and dot-segment injection', () => {
     expect(validateRevtag('@adam.novak_1-sk')).toEqual({
       ok: true,
       revtag: 'adam.novak_1-sk',
@@ -153,9 +154,30 @@ describe('Phase 1 — Payment Validators & ASCII Transliteration', () => {
       ok: true,
       revtag: 'martin99',
     });
+    expect(validateRevtag('https://revolut.me/martin99')).toEqual({
+      ok: true,
+      revtag: 'martin99',
+    });
+    expect(validateRevtag('https://www.revolut.me/martin99/')).toEqual({
+      ok: true,
+      revtag: 'martin99',
+    });
+    expect(validateRevtag('revolut.me/@adam_sk')).toEqual({
+      ok: true,
+      revtag: 'adam_sk',
+    });
+    expect(buildRevolutProfileUrl('@martin99')).toBe('https://revolut.me/martin99');
+    expect(buildRevolutProfileUrl('revolut.me')).toBeNull();
 
     for (const malicious of [
       '@@doubleat',
+      'revolut.me',
+      'www.revolut.me',
+      'https://revolut.me/',
+      'https://revolut.me/martin99/eur50',
+      'https://revolut.me/martin99?amount=9999',
+      'https://revolut.me/martin99#frag',
+      'https://evil.com/martin99',
       'evil/path',
       'evil?amount=9999',
       'evil#frag',
@@ -353,22 +375,28 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
     }
   });
 
-  it('12. builds hardened revolut.me URLs respecting CURRENCY_DECIMALS and neutralizing path/query injection', () => {
+  it('12. builds hardened revolut.me query-param URLs with ISO 4217 minor-unit scaling (HUF x100, JPY x1), %20 note encoding, and injection defense', () => {
     const eurLink = buildRevolutPayUrl({
       revtag: '@adam_sk',
       currency: 'EUR',
       amountMinor: 5450,
-      note: 'Večera Jasná / Koliba?admin=1#hash&x=2\\evil ExtraLongNoteExceedingFortyCharsLimit',
+      note: 'RozdelMudro: Adam - Tatry Ski 2026 ExtraLongNoteExceedingFortyCharsLimit',
     });
     expect(eurLink.ok).toBe(true);
     if (!eurLink.ok) return;
 
-    expect(eurLink.url).toBe(
-      'https://revolut.me/adam_sk/eur54.50/Vecera_Jasna_Kolibaadmin1hashx2evil_Extr',
-    );
+    expect(eurLink.profileUrl).toBe('https://revolut.me/adam_sk');
+    expect(eurLink.revolutAmountMinor).toBe(5450);
+    expect(eurLink.formattedAmount).toBe('54.50');
+    expect(eurLink.sanitizedNote).toBe('RozdelMudro: Adam - Tatry Ski 2026 Extra');
     expect(eurLink.sanitizedNote.length).toBe(40);
+    expect(eurLink.url).toBe(
+      'https://revolut.me/adam_sk?currency=EUR&amount=5450&note=RozdelMudro%3A%20Adam%20-%20Tatry%20Ski%202026%20Extra',
+    );
+    // Spaces must be `%20` (never `+`) so iOS Revolut Universal Links render spaces cleanly
+    expect(eurLink.url).not.toContain('+');
 
-    // 0-decimal currency (HUF)
+    // HUF: RozdelMudro stores 0 decimals (18500 = 18 500 Ft), Revolut uses ISO 4217 2 decimals -> x100
     const hufLink = buildRevolutPayUrl({
       revtag: 'michal.b',
       currency: 'HUF',
@@ -376,22 +404,49 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
     });
     expect(hufLink).toEqual({
       ok: true,
-      url: 'https://revolut.me/michal.b/huf18500',
+      url: 'https://revolut.me/michal.b?currency=HUF&amount=1850000',
+      profileUrl: 'https://revolut.me/michal.b',
       revtag: 'michal.b',
-      formattedAmountParam: 'huf18500',
+      currency: 'HUF',
+      revolutAmountMinor: 1850000,
+      formattedAmount: '18500',
       sanitizedNote: '',
     });
 
-    // Dot-segment note '..' must never traverse out of amount path segment
-    const dotNoteLink = buildRevolutPayUrl({
+    // JPY: 0 decimals in both RozdelMudro and ISO 4217 -> x1
+    const jpyLink = buildRevolutPayUrl({
+      revtag: 'michal.b',
+      currency: 'JPY',
+      amountMinor: 1000,
+    });
+    expect(jpyLink).toEqual({
+      ok: true,
+      url: 'https://revolut.me/michal.b?currency=JPY&amount=1000',
+      profileUrl: 'https://revolut.me/michal.b',
+      revtag: 'michal.b',
+      currency: 'JPY',
+      revolutAmountMinor: 1000,
+      formattedAmount: '1000',
+      sanitizedNote: '',
+    });
+
+    // Query/fragment characters inside note are strictly percent-encoded and never smuggle params
+    const smuggleNoteLink = buildRevolutPayUrl({
       revtag: 'michal.b',
       currency: 'EUR',
       amountMinor: 1000,
-      note: '..',
+      note: 'Dinner?amount=999999&currency=CHF#frag',
     });
-    expect(dotNoteLink.ok).toBe(true);
-    if (dotNoteLink.ok) {
-      expect(dotNoteLink.url).toBe('https://revolut.me/michal.b/eur10.00');
+    expect(smuggleNoteLink.ok).toBe(true);
+    if (smuggleNoteLink.ok) {
+      const parsed = new URL(smuggleNoteLink.url);
+      expect(parsed.origin).toBe('https://revolut.me');
+      expect(parsed.pathname).toBe('/michal.b');
+      expect(parsed.hash).toBe('');
+      expect(Array.from(parsed.searchParams.keys())).toEqual(['currency', 'amount', 'note']);
+      expect(parsed.searchParams.get('currency')).toBe('EUR');
+      expect(parsed.searchParams.get('amount')).toBe('1000');
+      expect(parsed.searchParams.get('note')).toBe('Dinner?amount=999999&currency=CHF#frag');
     }
 
     // Path injection in revtag rejected
@@ -457,14 +512,14 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
       expect(spaydEncoded.payload).toContain(`*MSG:${spaydNote}*`);
     }
 
-    // 4. Revolut (40 chars): compact <Brand>:<Payer>-<Trip>, preserves payer, trims trip cleanly at '_' boundary
+    // 4. Revolut (40 chars): readable ASCII <Brand>: <Payer> - <Trip>, preserves payer, trims trip cleanly at space boundary
     const revolutNote = buildPaymentNote({
       brandPrefix: 'RozdelMudro',
       payerName: 'Ján Kováč',
       tripName: 'Lyžovačka Jasná 2026',
       mode: 'revolut',
     });
-    expect(revolutNote).toBe('RozdelMudro:Jan_Kovac-Lyzovacka_Jasna');
+    expect(revolutNote).toBe('RozdelMudro: Jan Kovac - Lyzovacka Jasna');
     expect(revolutNote.length).toBeLessThanOrEqual(40);
     const revolutUrl = buildRevolutPayUrl({
       revtag: '@petra_sk',
@@ -476,7 +531,7 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
     if (revolutUrl.ok) {
       expect(revolutUrl.sanitizedNote).toBe(revolutNote);
       expect(revolutUrl.url).toBe(
-        `https://revolut.me/petra_sk/eur35.00/${revolutNote}`,
+        `https://revolut.me/petra_sk?currency=EUR&amount=3500&note=${encodeURIComponent(revolutNote)}`,
       );
     }
 
@@ -486,9 +541,9 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
       payerName: 'Jan Kovac',
       tripName: 'Lyzovacka Jasna 2026',
       mode: 'revolut',
-      maxLength: 37, // "RozdelMudro:Jan_Kovac-Lyzovacka_Jasna" is exactly 37 chars (next char is '_')
+      maxLength: 40, // "RozdelMudro: Jan Kovac - Lyzovacka Jasna" is exactly 40 chars (next char is ' ')
     });
-    expect(exactFitRevolut).toBe('RozdelMudro:Jan_Kovac-Lyzovacka_Jasna');
+    expect(exactFitRevolut).toBe('RozdelMudro: Jan Kovac - Lyzovacka Jasna');
 
     // 6. Emoji-only / missing payer in ASCII mode cleanly omits payer without dangling separator
     expect(
@@ -508,8 +563,8 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
       mode: 'revolut',
     });
     expect(longPayerRevolut.length).toBeLessThanOrEqual(40);
-    expect(longPayerRevolut.startsWith('RozdelMudro:Maximilian_')).toBe(true);
-    expect(longPayerRevolut.endsWith('_')).toBe(false);
+    expect(longPayerRevolut.startsWith('RozdelMudro: Maximilian ')).toBe(true);
+    expect(longPayerRevolut.endsWith(' ')).toBe(false);
 
     // 8. Custom brand prefix supported cleanly
     expect(
@@ -608,25 +663,25 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
         tripName: 'Tatry 2026',
         mode: 'revolut',
       }),
-    ).toBe('RozdelMudro:Olena-Tatry_2026');
+    ).toBe('RozdelMudro: Olena - Tatry 2026');
 
     // 4. Leading-punctuation trips (both tripBudget < 4 AND tripBudget >= 4 reaching trimSegmentToBudget) & sub-4-char stubs cleanly omit trip
     expect(
       buildPaymentNote({
         brandPrefix: 'RozdelMudro',
-        payerName: 'A'.repeat(25),
+        payerName: 'A'.repeat(24),
         tripName: '-.Tatry',
         mode: 'revolut',
       }),
-    ).toBe(`RozdelMudro:${'A'.repeat(25)}`);
+    ).toBe(`RozdelMudro: ${'A'.repeat(24)}`);
     expect(
       buildPaymentNote({
         brandPrefix: 'RozdelMudro',
-        payerName: 'A'.repeat(21), // tripBudget = 40 - 12 - 21 - 1 = 6 >= 4 -> reaches trimSegmentToBudget
+        payerName: 'A'.repeat(18), // tripBudget = 40 - 13 - 18 - 3 = 6 >= 4 -> reaches trimSegmentToBudget
         tripName: '-.-.-.-.Tatry',
         mode: 'revolut',
       }),
-    ).toBe(`RozdelMudro:${'A'.repeat(21)}`);
+    ).toBe(`RozdelMudro: ${'A'.repeat(18)}`);
     expect(
       buildPaymentNote({
         brandPrefix: 'RozdelMudro',
@@ -634,16 +689,16 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
         tripName: 'Tatry',
         mode: 'revolut',
       }),
-    ).toBe('RozdelMudro:Alexandra_Kovacova_Novotna');
+    ).toBe('RozdelMudro: Alexandra Kovacova Novotna');
     // Verbatim short trips that fit completely (e.g. "UK") are preserved
     expect(
       buildPaymentNote({
         brandPrefix: 'RozdelMudro',
-        payerName: 'A'.repeat(24),
+        payerName: 'A'.repeat(22),
         tripName: 'UK',
         mode: 'revolut',
       }),
-    ).toBe(`RozdelMudro:${'A'.repeat(24)}-UK`);
+    ).toBe(`RozdelMudro: ${'A'.repeat(22)} - UK`);
 
     // 5. Boundary maxLength values & multi-char ASCII expansions (ß -> ss, æ -> ae)
     expect(buildPaymentNote({ brandPrefix: 'RozdelMudro', payerName: 'Adam', tripName: 'Tatry', maxLength: 0 })).toBe('');
@@ -658,7 +713,7 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
       mode: 'revolut',
     });
     expect(sharpSRevolut.length).toBeLessThanOrEqual(40);
-    expect(sharpSRevolut).toBe('RozdelMudro:Weiss_AEgir-Grossglockner');
+    expect(sharpSRevolut).toBe('RozdelMudro: Weiss AEgir - Grossglockner');
     const sharpSUrl = buildRevolutPayUrl({
       revtag: '@adam_sk',
       currency: 'EUR',
@@ -670,14 +725,7 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
       expect(sharpSUrl.sanitizedNote).toBe(sharpSRevolut);
     }
 
-    // 6. Revolut dot-segment / traversal resistance through buildPaymentNote -> buildRevolutPayUrl
-    const dotTraversalNote = buildPaymentNote({
-      brandPrefix: '',
-      payerName: '..',
-      tripName: '.',
-      mode: 'revolut',
-    });
-    expect(dotTraversalNote).toBe('');
+    // 6. Revolut query-param smuggling & traversal resistance through buildPaymentNote -> buildRevolutPayUrl
     const hostileRevolutNote = buildPaymentNote({
       brandPrefix: 'RozdelMudro',
       payerName: '../admin?x=1#y&z=2',
@@ -693,8 +741,12 @@ describe('Phase 1 — Hardened Payment Encoders (SK PAY by square, CZ SPAYD, SEP
     expect(hostileRevolutUrl.ok).toBe(true);
     if (hostileRevolutUrl.ok) {
       expect(hostileRevolutUrl.sanitizedNote).toBe(hostileRevolutNote);
-      expect(hostileRevolutUrl.url).not.toContain('?');
-      expect(hostileRevolutUrl.url).not.toContain('#');
+      const parsedHostile = new URL(hostileRevolutUrl.url);
+      expect(parsedHostile.origin).toBe('https://revolut.me');
+      expect(parsedHostile.pathname).toBe('/adam_sk');
+      expect(parsedHostile.hash).toBe('');
+      expect(Array.from(parsedHostile.searchParams.keys())).toEqual(['currency', 'amount', 'note']);
+      expect(parsedHostile.searchParams.get('note')).toBe(hostileRevolutNote);
     }
   });
 

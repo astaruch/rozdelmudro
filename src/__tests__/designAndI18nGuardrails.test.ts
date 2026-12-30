@@ -553,6 +553,23 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       }
     }
 
+    // Revolut error matching must map Revtag validation errors cleanly without hijacking unrelated Revolut errors
+    for (const loc of locales) {
+      const revtagErr = formatLocalizedError(
+        new Error('Invalid Revolut tag: expected 1-32 characters matching [a-zA-Z0-9._-]'),
+        loc,
+        'FALLBACK_SENTINEL',
+      );
+      expect(revtagErr, `invalidRevtag (${loc})`).not.toBe('FALLBACK_SENTINEL');
+
+      const genericRevolutErr = formatLocalizedError(
+        new Error('Constructed Revolut URL failed safety verification'),
+        loc,
+        'FALLBACK_SENTINEL',
+      );
+      expect(genericRevolutErr, `non-revtag revolut error (${loc})`).toBe('FALLBACK_SENTINEL');
+    }
+
     // Every registered feature flag must have complete SK/CS/EN presentation metadata
     for (const name of FEATURE_FLAG_NAMES) {
       const pres = ADMIN_FLAG_PRESENTATION[name];

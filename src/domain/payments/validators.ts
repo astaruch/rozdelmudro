@@ -424,23 +424,33 @@ export function validateAndNormalizeBic(raw: string): BicValidationResult {
   };
 }
 
+const REVOLUT_ME_URL_REGEX = /^(?:https?:\/\/)?(?:www\.)?revolut\.me\/([^/?#]+)\/?$/i;
+const REVOLUT_BARE_HOST_REGEX = /^(?:www\.)?revolut\.me$/i;
+
 /**
- * Strips an optional single leading `@` and enforces `^[a-zA-Z0-9._-]{1,32}$`
- * while blocking dot-segments (`.`, `..`) and `/ ? # % \` URL path-injection vectors.
+ * Normalizes a Revolut `@revtag` or pasted `https://revolut.me/<tag>` link,
+ * strips an optional single leading `@`, and enforces `^[a-zA-Z0-9._-]{1,32}$`
+ * while blocking dot-segments (`.`, `..`), bare hostnames, and `/ ? # % \` injection vectors.
  */
 export function validateRevtag(raw: string): RevtagValidationResult {
   if (typeof raw !== 'string') {
     return { ok: false, revtag: '', error: 'Revolut tag must be a string' };
   }
 
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
+  const urlMatch = REVOLUT_ME_URL_REGEX.exec(trimmed);
+  if (urlMatch?.[1]) {
+    trimmed = urlMatch[1];
+  }
+
   const candidate = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
 
   if (
     !REVTAG_REGEX.test(candidate) ||
     !REVTAG_HAS_ALNUM_REGEX.test(candidate) ||
     candidate === '.' ||
-    candidate === '..'
+    candidate === '..' ||
+    REVOLUT_BARE_HOST_REGEX.test(candidate)
   ) {
     return {
       ok: false,
@@ -453,6 +463,15 @@ export function validateRevtag(raw: string): RevtagValidationResult {
     ok: true,
     revtag: candidate,
   };
+}
+
+/**
+ * Builds the bare, validated `https://revolut.me/<revtag>` profile URL (zero extra path/query params).
+ */
+export function buildRevolutProfileUrl(raw: string): string | null {
+  const check = validateRevtag(raw);
+  if (!check.ok) return null;
+  return `https://revolut.me/${check.revtag}`;
 }
 
 /**

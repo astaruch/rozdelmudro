@@ -38,6 +38,7 @@ export {
   CopyIcon,
   DeviceIcon,
   ErrorCircleIcon,
+  ExternalLinkIcon,
   InfoCircleIcon,
   LockIcon,
   LogOutIcon,

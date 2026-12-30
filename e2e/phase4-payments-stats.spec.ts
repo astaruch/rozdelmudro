@@ -126,6 +126,8 @@ test.describe('Phase 4 — Payment Setup, PaymentModal (QR/Revolut/TWINT) & Stat
     await expect(page.getByTestId('payment-modal')).toBeVisible();
     await expect(page.getByTestId('payment-qr-img')).toBeVisible();
     await expect(page.getByTestId('payment-revolut-link')).toBeVisible();
+    await expect(page.getByTestId('payment-revolut-copy-revtag')).toBeVisible();
+    await expect(page.getByTestId('payment-revolut-profile-link')).toBeVisible();
     await expect(page.getByTestId('payment-twint-phone-display')).toBeVisible();
     await assertNoOverflowAndTouchTargets(page, 'PaymentModal Domestic QR (344x882 Light)');
     await assertWcagAA(page, 'PaymentModal Domestic QR (344x882 Light)');

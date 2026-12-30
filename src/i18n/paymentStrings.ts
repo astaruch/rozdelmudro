@@ -75,10 +75,14 @@ export interface PaymentDictionary {
   copiedFeedback: string;
 
   revolutSectionHeading: string;
+  revolutFieldLabel: string;
   revolutOpenLinkBtn: (revtag: string, formattedAmount: string) => string;
+  revolutOpenProfileLinkBtn: string;
   revolutCopyBtn: string;
   copiedRevtagLabel: string;
   revolutHint: string;
+  revolutTestMyLinkBtn: string;
+  opensInNewTabSrOnly: string;
 
   twintSectionHeading: string;
   twintPhoneLabel: string;
@@ -112,7 +116,7 @@ const SK_PAYMENT_STRINGS: PaymentDictionary = {
   bicLabel: 'BIC / SWIFT (voliteľné, povinné pre CH/GB SEPA)',
   bicPlaceholder: 'napr. TATRSKBX',
   revtagLabel: 'Revolut (@meno)',
-  revtagPlaceholder: '@jan_novak',
+  revtagPlaceholder: '@jannovak',
   twintLabel: 'Švajčiarsky TWINT (+41XXXXXXXXX)',
   twintPlaceholder: '+41791234567',
 
@@ -174,11 +178,16 @@ const SK_PAYMENT_STRINGS: PaymentDictionary = {
   copiedFeedback: 'Skopírované do schránky.',
 
   revolutSectionHeading: 'Revolut',
+  revolutFieldLabel: 'Revolut (@Revtag)',
   revolutOpenLinkBtn: (revtag, formattedAmount) =>
     `Zaplatiť cez Revolut (@${revtag} · ${formattedAmount})`,
-  revolutCopyBtn: 'Kopírovať Revolut',
-  copiedRevtagLabel: 'Revolut skopírovaný',
-  revolutHint: 'Otvorí predvyplnený odkaz revolut.me v novej karte.',
+  revolutOpenProfileLinkBtn: 'Otvoriť profil revolut.me',
+  revolutCopyBtn: 'Kopírovať @Revtag',
+  copiedRevtagLabel: '@Revtag skopírovaný',
+  revolutHint:
+    'Otvorí Revolut s predvyplnenou sumou. Pred odoslaním skontrolujte príjemcu aj sumu — ak sa neotvorí alebo nepredvyplní, použite kopírovanie nižšie.',
+  revolutTestMyLinkBtn: 'Otestovať môj Revolut odkaz',
+  opensInNewTabSrOnly: ' (otvorí sa na novej karte)',
 
   twintSectionHeading: 'TWINT (+41)',
   twintPhoneLabel: 'Telefónne číslo TWINT',
@@ -280,11 +289,16 @@ const CS_PAYMENT_STRINGS: PaymentDictionary = {
   copiedFeedback: 'Zkopírováno do schránky.',
 
   revolutSectionHeading: 'Revolut',
+  revolutFieldLabel: 'Revolut (@Revtag)',
   revolutOpenLinkBtn: (revtag, formattedAmount) =>
     `Zaplatit přes Revolut (@${revtag} · ${formattedAmount})`,
-  revolutCopyBtn: 'Kopírovat Revolut',
-  copiedRevtagLabel: 'Revolut zkopírován',
-  revolutHint: 'Otevře předvyplněný odkaz revolut.me v nové kartě.',
+  revolutOpenProfileLinkBtn: 'Otevřít profil revolut.me',
+  revolutCopyBtn: 'Kopírovat @Revtag',
+  copiedRevtagLabel: '@Revtag zkopírován',
+  revolutHint:
+    'Otevře Revolut s předvyplněnou částkou. Před odesláním zkontrolujte příjemce i částku — pokud se neotevře nebo nepředvyplní, použijte kopírování níže.',
+  revolutTestMyLinkBtn: 'Otestovat můj Revolut odkaz',
+  opensInNewTabSrOnly: ' (otevře se na nové kartě)',
 
   twintSectionHeading: 'TWINT (+41)',
   twintPhoneLabel: 'Telefonní číslo TWINT',
@@ -386,11 +400,16 @@ const EN_PAYMENT_STRINGS: PaymentDictionary = {
   copiedFeedback: 'Copied to clipboard.',
 
   revolutSectionHeading: 'Revolut',
+  revolutFieldLabel: 'Revolut (@Revtag)',
   revolutOpenLinkBtn: (revtag, formattedAmount) =>
     `Pay via Revolut (@${revtag} · ${formattedAmount})`,
-  revolutCopyBtn: 'Copy Revolut',
-  copiedRevtagLabel: 'Revolut copied',
-  revolutHint: 'Opens a pre-filled revolut.me link in a new tab.',
+  revolutOpenProfileLinkBtn: 'Open revolut.me profile',
+  revolutCopyBtn: 'Copy @Revtag',
+  copiedRevtagLabel: '@Revtag copied',
+  revolutHint:
+    'Opens Revolut with the amount prefilled. Verify the recipient and amount before sending — if it does not open or prefill, copy the details below.',
+  revolutTestMyLinkBtn: 'Test my Revolut link',
+  opensInNewTabSrOnly: ' (opens in a new tab)',
 
   twintSectionHeading: 'Swiss TWINT (+41)',
   twintPhoneLabel: 'TWINT Phone Number',

@@ -29,6 +29,7 @@ import {
   Button,
   Callout,
   CopyButton,
+  ExternalLinkIcon,
   copyTextWithFallback,
   ModalSheet,
   SegmentedControl,
@@ -579,7 +580,10 @@ export function PaymentModal({
       amountMinor: transfer.amountMinor,
       note: revolutPaymentNote,
     });
-    return res.ok ? res : null;
+    if (!res.ok) {
+      return { valid: false as const, error: res.error };
+    }
+    return { valid: true as const, ...res };
   }, [
     baseCurrency,
     effectiveProfile?.revtag,
@@ -615,7 +619,7 @@ export function PaymentModal({
   ]);
 
   const hasRenderableSection = Boolean(
-    (ibanDetails && ibanDetails.valid) || revolutDetails || twintDetails,
+    (ibanDetails && ibanDetails.valid) || (revolutDetails && revolutDetails.valid) || twintDetails,
   );
 
   const hasInvalidProfileField = Boolean(
@@ -1077,7 +1081,13 @@ export function PaymentModal({
               <Callout variant="danger" size="xs" data-testid="payment-invalid-profile-error">
                 {ibanDetails && !ibanDetails.valid
                   ? formatLocalizedError(ibanDetails.error, locale, ps.invalidPaymentDetailsError)
-                  : ps.invalidPaymentDetailsError}
+                  : revolutDetails && !revolutDetails.valid
+                    ? formatLocalizedError(
+                        revolutDetails.error,
+                        locale,
+                        ps.invalidPaymentDetailsError,
+                      )
+                    : ps.invalidPaymentDetailsError}
               </Callout>
             )}
             {renderEmptyProfileFallback()}
@@ -1089,6 +1099,13 @@ export function PaymentModal({
                 {formatLocalizedError(ibanDetails.error, locale, ps.invalidPaymentDetailsError)}
               </Callout>
             )}
+            {revolutDetails &&
+              !revolutDetails.valid &&
+              (isValidTransferAmount || !fallbackValidation.validRevtag) && (
+                <Callout variant="danger" size="xs" data-testid="payment-revolut-invalid-error">
+                  {formatLocalizedError(revolutDetails.error, locale, ps.invalidPaymentDetailsError)}
+                </Callout>
+              )}
 
             {/* 1. Bank IBAN & Offline QR Section */}
             {ibanDetails && ibanDetails.valid && (
@@ -1312,7 +1329,7 @@ export function PaymentModal({
             )}
 
             {/* 2. Revolut Deep Link Section */}
-            {revolutDetails && (
+            {revolutDetails && revolutDetails.valid && (
               <section
                 data-testid="payment-section-revolut"
                 aria-label={ps.revolutSectionHeading}
@@ -1343,14 +1360,89 @@ export function PaymentModal({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid="payment-revolut-link"
-                      className="w-full min-h-[44px] min-w-[44px] px-4 py-2.5 rounded-lg border border-[var(--rm-input-border)] bg-[var(--rm-surface)] hover:bg-[var(--rm-subtle)] text-[var(--rm-text)] text-xs sm:text-sm font-semibold inline-flex items-center justify-center text-center"
+                      className="w-full min-h-[44px] min-w-[44px] px-4 py-2.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 text-center"
                     >
                       <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
                         {ps.revolutOpenLinkBtn(revolutDetails.revtag, formattedTransferAmount)}
                       </span>
+                      <ExternalLinkIcon className="w-4 h-4 shrink-0" />
+                      <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
                     </a>
                     <p className="text-xs text-[var(--rm-muted)] break-words">{ps.revolutHint}</p>
                   </>
+                )}
+
+                <dl className="space-y-1.5 text-xs sm:text-sm">
+                  <div className="space-y-0.5">
+                    <dt className="text-xs text-[var(--rm-muted)]">{ps.revolutFieldLabel}</dt>
+                    <dd
+                      data-testid="payment-revolut-tag-display"
+                      className="font-mono font-semibold text-sm break-words [overflow-wrap:anywhere]"
+                    >
+                      @{revolutDetails.revtag}
+                    </dd>
+                  </div>
+                  {paymentNote && (
+                    <div className="space-y-0.5">
+                      <dt className="text-xs text-[var(--rm-muted)]">{ps.modalNoteLabel}</dt>
+                      <dd
+                        data-testid="payment-revolut-note-display"
+                        className="font-medium text-xs sm:text-sm break-words [overflow-wrap:anywhere] min-w-0"
+                      >
+                        {paymentNote}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <CopyButton
+                    variant="secondary"
+                    size="xs"
+                    testId="payment-revolut-copy-revtag"
+                    text={`@${revolutDetails.revtag}`}
+                    label={ps.revolutCopyBtn}
+                    copiedLabel={ps.copiedRevtagLabel}
+                    failedLabel={uxs.copyFailedLabel}
+                    srContext={ps.revolutSectionHeading}
+                  />
+                  <CopyButton
+                    variant="secondary"
+                    size="xs"
+                    disabled={!paymentNote}
+                    testId="payment-revolut-copy-note"
+                    text={paymentNote}
+                    label={ps.copyNoteBtn}
+                    copiedLabel={ps.copiedNoteLabel}
+                    failedLabel={uxs.copyFailedLabel}
+                    srContext={ps.revolutSectionHeading}
+                  />
+                  <CopyButton
+                    variant="secondary"
+                    size="xs"
+                    disabled={!isValidTransferAmount}
+                    testId="payment-revolut-copy-amount"
+                    text={revolutDetails.formattedAmount}
+                    label={ps.copyAmountBtn(formattedTransferAmount)}
+                    copiedLabel={ps.copiedAmountLabel}
+                    failedLabel={uxs.copyFailedLabel}
+                    srContext={ps.revolutSectionHeading}
+                    className="col-span-2"
+                  />
+                </div>
+
+                {!isReadOnlyDemo && (
+                  <a
+                    href={revolutDetails.profileUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="payment-revolut-profile-link"
+                    className="w-full min-h-[44px] min-w-[44px] px-2 py-2 rounded-lg text-xs sm:text-sm font-medium text-[var(--rm-primary-text)] underline underline-offset-4 hover:text-[var(--rm-text)] inline-flex items-center justify-center gap-1.5 text-center break-words [overflow-wrap:anywhere]"
+                  >
+                    <span>{ps.revolutOpenProfileLinkBtn}</span>
+                    <ExternalLinkIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sr-only">{ps.opensInNewTabSrOnly}</span>
+                  </a>
                 )}
               </section>
             )}
