@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Script } from 'node:vm';
@@ -29,6 +29,7 @@ import {
   computeVisualExitCode,
   extractPreflightRegistry,
   formatDisplayLabels,
+  parseArgs,
   resolveBaseCommit,
   sanitizeDisplayLabel,
   shouldInstallBaseDependencies,
@@ -764,6 +765,90 @@ export const FLOW_1_SCENARIOS: VisualScenario[] = [
     for (const ref of usesMatches) {
       expect(ref).toMatch(/^[^@]+@[0-9a-f]{40}$/);
     }
+  });
+
+  it('keeps every documented `npm run visual:diff -- ...` CLI flag in `.agents/skills/**` valid in parseArgs', () => {
+    const collectMd = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = resolve(dir, entry.name);
+        if (entry.isDirectory()) return collectMd(full);
+        return entry.isFile() && entry.name.endsWith('.md') ? [full] : [];
+      });
+
+    // Quote-aware tokenizer that stops before unquoted shell comments or chaining operators.
+    const tokenizeVisualDiffArgs = (raw: string): string[] => {
+      const tokens: string[] = [];
+      let current = '';
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw[i]!;
+        if (quote) {
+          if (ch === quote) quote = null;
+          else current += ch;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          continue;
+        }
+        if (
+          ch === '#' ||
+          ch === ';' ||
+          ch === '|' ||
+          ch === '&' ||
+          (ch === '>' && !current.includes('<'))
+        ) {
+          break;
+        }
+        if (/\s/.test(ch)) {
+          if (current) {
+            tokens.push(current);
+            current = '';
+          }
+          continue;
+        }
+        current += ch;
+      }
+      if (current) tokens.push(current);
+      return tokens;
+    };
+
+    const extractVisualDiffSnippets = (content: string): string[] => {
+      const snippets: string[] = [];
+      // 1. Inline backticked commands (works in both prose and fenced comments)
+      for (const m of content.matchAll(/`npm run visual:diff -- ([^`\n]+)`/g)) {
+        snippets.push(m[1]!.trim());
+      }
+      // 2. Standalone shell lines inside fenced code blocks
+      let inFence = false;
+      for (const line of content.split(/\r?\n/)) {
+        if (/^\s*```/.test(line)) {
+          inFence = !inFence;
+          continue;
+        }
+        if (!inFence) continue;
+        const m = line.match(/^\s*npm run visual:diff -- (.+)$/);
+        if (m) snippets.push(m[1]!.trim());
+      }
+      return snippets;
+    };
+
+    const skillFiles = collectMd(resolve(process.cwd(), '.agents/skills'));
+    let checkedCommands = 0;
+    for (const filePath of skillFiles) {
+      const content = readFileSync(filePath, 'utf8');
+      for (const rawArgs of extractVisualDiffSnippets(content)) {
+        const tokens = tokenizeVisualDiffArgs(rawArgs);
+        expect(tokens.length, `empty flags in ${filePath}`).toBeGreaterThan(0);
+        const parsed = parseArgs(['--mode=diff', ...tokens]);
+        expect(
+          parsed.mode,
+          `${filePath} overrides visual:diff mode via "${rawArgs}"`,
+        ).toBe('diff');
+        checkedCommands += 1;
+      }
+    }
+    expect(checkedCommands).toBeGreaterThanOrEqual(4);
   });
 });
 

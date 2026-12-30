@@ -3,15 +3,16 @@ name: ux-review
 description: >-
   Runs a comprehensive 6-lens UI, UX, Mild Daltonism (Deuteranomaly / Protanomaly),
   CSS contrast & 344px-to-4K responsive layout, SK/CS/EN localization, Android
-  & iOS mobile PWA accessibility, and Gestalt visual hierarchy & perceptual grouping
-  audit on RozdelMúdro v3 changes. Activate this skill before committing or merging
-  UI, copy, theme, or onboarding/payment flow changes, or whenever the user asks for
-  a UX, CSS, daltonism, Gestalt, or design review.
+  & iOS mobile PWA accessibility, Gestalt visual hierarchy & perceptual grouping,
+  and live interactive browser UX (app & visual workbench) audit on RozdelMúdro v3
+  changes. Activate this skill before committing or merging UI, copy, theme,
+  visual-workbench, or onboarding/payment flow changes, or whenever the user asks
+  for a UX, CSS, daltonism, Gestalt, live browser UX, or design review.
 ---
 
 # UX, Mild Daltonism, Gestalt & Localization Review Protocol (L0)
 
-Use this **Pure L0 rubric** to review UI, theme, localization, or user-journey changes in **RozdelMúdro v3**. For onboarding, authentication, invite-link, or in-app webview changes, also apply [references/onboarding.md](references/onboarding.md). For async buttons, loading indicators, ref locks, or background refresh UX, also apply [references/async-feedback.md](references/async-feedback.md). **Leaf-reviewer / orchestrator boundary:** When loaded by an orchestrator (`pre-merge-gate`, `dual-model-cold-audit`, or `cold-review`) **or when acting as a leaf reviewer** (internal or external handover), apply this rubric only — never launch sub-reviewers or emit handovers. When invoked standalone by the user on non-trivial (T1/T2) UI/UX changes, delegate orchestration to `.agents/skills/dual-model-cold-audit/SKILL.md` using the UX handover path `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md` (inheriting its blind-isolation, exact-path archive, and `Done`/`Skipped` rules), then present reconciled findings and options before editing or committing.
+Use this **Pure L0 rubric** to review UI, theme, localization, or user-journey changes in **RozdelMúdro v3**. For onboarding, authentication, invite-link, or in-app webview changes, also apply [references/onboarding.md](references/onboarding.md). For async buttons, loading indicators, ref locks, or background refresh UX, also apply [references/async-feedback.md](references/async-feedback.md). For live interactive browser UX passes (including visual-workbench reviews and throwaway showcase-diff previews), also apply [references/live-browser.md](references/live-browser.md). **Leaf-reviewer / orchestrator boundary:** When loaded by an orchestrator (`pre-merge-gate`, `dual-model-cold-audit`, or `cold-review`) **or when acting as a leaf reviewer** (internal or external handover), apply this rubric only — never launch sub-reviewers or emit handovers. When invoked standalone by the user on non-trivial (T1/T2) UI/UX changes, delegate orchestration to `.agents/skills/dual-model-cold-audit/SKILL.md` using the UX handover path `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md` (inheriting its blind-isolation, exact-path archive, and `Done`/`Skipped` rules), then present reconciled findings and options before editing or committing.
 
 ---
 
@@ -94,4 +95,4 @@ Audit screens and components against all 9 core Gestalt principles (`gestaltprin
 Always pair manual/subagent review with the automated checks:
 1. `npm test -- --run src/__tests__/designAndI18nGuardrails.test.ts src/__tests__/asyncFeedbackContract.test.tsx`
 2. `VITE_BASE_PATH=/rozdelmudro/ npm run build && VITE_BASE_PATH=/rozdelmudro/ npm run test:e2e:all`
-3. **Manual Gestalt visual pass (for layout/hierarchy changes):** Inspect Playwright screenshots (or live preview) of the touched views at `344px`, `744px`, and `1920px` in Light and Dark modes, since automated Vitest/`axe` checks cannot detect perceptual grouping or CTA-inflation regressions.
+3. **Live Browser Human UX & Gestalt pass *(orchestrator or standalone main chat only; text-only leaf reviewers skip this and cite supplied evidence)*:** For UI/CSS/workbench changes, follow [references/live-browser.md](references/live-browser.md) via the `browser` subagent (`Model: "flash"`) — mandatory `344×882` + `1440×900` Light sweep with verified `window.innerWidth` and `scrollWidth <= clientWidth` at every measurement, interactive traversal, zero `console.error`/`pageerror`, orchestrator screenshot inspection, and clean server teardown (plus optional `393×852`, `744×1133`, app Dark, `forced-colors`, and reduced-motion sweeps when theme/CSS changed), since automated Vitest/`axe` checks cannot catch perceptual grouping, CTA-inflation, or live workbench cascade bugs.
