@@ -63,7 +63,7 @@ describe('AddTripMembersModal', () => {
     expect(screen.getByTestId('add-members-submit-btn')).toHaveTextContent('Pridať 1 člena');
   });
 
-  it('supports zero-RPC local selection in expense-payer mode even when offline', () => {
+  it('supports zero-RPC local selection in expense-participants mode even when offline', () => {
     const members = [makeMember('m1', 'Andrej'), makeMember('m2', 'Katka')];
     const onSubmitBatch = vi.fn<() => Promise<AddTripMembersBatchResult>>();
     const onSuccess = vi.fn();
@@ -72,7 +72,7 @@ describe('AddTripMembersModal', () => {
       <AddTripMembersModal
         tripId="trip_1"
         members={members}
-        mode="expense-payer"
+        mode="expense-participants"
         isOnline={false}
         isCloudMode={true}
         onSubmitBatch={onSubmitBatch}
@@ -87,7 +87,6 @@ describe('AddTripMembersModal', () => {
 
     // No offline block because all names already exist locally
     expect(screen.queryByTestId('add-members-offline-callout')).toBeNull();
-    expect(screen.getByTestId('add-members-set-payer-checkbox')).toBeChecked();
     const submitBtn = screen.getByTestId('add-members-submit-btn');
     expect(submitBtn).toHaveTextContent('Použiť vo výdavku');
     expect(submitBtn).not.toBeDisabled();
@@ -102,7 +101,6 @@ describe('AddTripMembersModal', () => {
       },
       {
         includeInExpense: true,
-        setAsPayer: true,
         wasLocalOnly: true,
       },
     );
@@ -311,20 +309,12 @@ describe('ExpenseFormView + AddTripMembersModal integration', () => {
     expect(screen.getByTestId('expense-add-members-status')).toHaveTextContent('Katka, Palo');
     expect(screen.getByTestId('expense-add-members-status')).toHaveTextContent('nulovým podielom');
 
-    // Open from Platil trigger and add Mišo as payer
-    fireEvent.click(screen.getByTestId('expense-payer-add-member-btn'));
-    fireEvent.change(screen.getByTestId('add-trip-members-textarea'), {
-      target: { value: 'Mišo' },
+    // Newly added members are immediately selectable in the Platil dropdown without any top-bar add button
+    expect(screen.queryByTestId('expense-payer-add-member-btn')).toBeNull();
+    fireEvent.change(screen.getByTestId('expense-payer-select'), {
+      target: { value: mKatka.id },
     });
-    fireEvent.click(screen.getByTestId('add-members-submit-btn'));
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('add-trip-members-modal')).not.toBeInTheDocument();
-    });
-    const wsAfterPayer = await repo.getTripWorkspace(created.trip.id);
-    const mMiso = wsAfterPayer.members.find((m) => m.nickname === 'Mišo')!;
-    expect(screen.getByTestId('expense-payer-select')).toHaveValue(mMiso.id);
-    expect(screen.getByTestId('expense-payer-add-status')).toHaveTextContent('Mišo');
+    expect(screen.getByTestId('expense-payer-select')).toHaveValue(mKatka.id);
     expect(onSaved).not.toHaveBeenCalled();
   });
 

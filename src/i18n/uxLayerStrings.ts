@@ -91,13 +91,6 @@ export interface UxLayerDictionary {
   adminPromotedNotice: (name: string) => string;
   adminRemovedNotice: (name: string) => string;
 
-  addMemberLabel: string;
-  addMemberPlaceholder: string;
-  addMemberBtn: string;
-  addingMemberBtn: string;
-  memberAddedNotice: (name: string) => string;
-  memberAddErrorFallback: string;
-
   advancedAdminSummary: string;
   confirmMergeMembersPrompt: (sourceName: string, targetName: string) => string;
   confirmMergeMembersBtn: string;
@@ -607,13 +600,6 @@ const SK_UX_LAYER_STRINGS: UxLayerDictionary = {
   confirmSelfDemoteBtn: 'Potvrdiť odobratie',
   adminPromotedNotice: (name) => `${name} je teraz správcom tohto výletu.`,
   adminRemovedNotice: (name) => `Správcovské práva pre člena ${name} boli odobraté.`,
-
-  addMemberLabel: 'Nový člen výletu (môže si profil prevziať cez pozvánku)',
-  addMemberPlaceholder: 'napr. Martin',
-  addMemberBtn: '+ Pridať člena do výletu',
-  addingMemberBtn: 'Pridávam…',
-  memberAddedNotice: (name) => `Člen ${name} bol pridaný do výletu.`,
-  memberAddErrorFallback: 'Nepodarilo sa pridať člena do výletu.',
 
   advancedAdminSummary:
     'Pokročilé nástroje správcu (zlúčenie duplikátov, uvoľnenie profilu a zrušenie PIN kódu)',
@@ -1232,13 +1218,6 @@ const CS_UX_LAYER_STRINGS: UxLayerDictionary = {
   adminPromotedNotice: (name) => `${name} je nyní správcem tohoto výletu.`,
   adminRemovedNotice: (name) => `Správcovská práva pro člena ${name} byla odebrána.`,
 
-  addMemberLabel: 'Nový člen výletu (může si profil převzít přes pozvánku)',
-  addMemberPlaceholder: 'např. Martin',
-  addMemberBtn: '+ Přidat člena do výletu',
-  addingMemberBtn: 'Přidávám…',
-  memberAddedNotice: (name) => `Člen ${name} byl přidán do výletu.`,
-  memberAddErrorFallback: 'Nepodařilo se přidat člena do výletu.',
-
   advancedAdminSummary:
     'Pokročilé nástroje správce (sloučení duplikátů, uvolnění profilu a zrušení PIN kódu)',
   confirmMergeMembersPrompt: (src, dst) =>
@@ -1849,13 +1828,6 @@ const EN_UX_LAYER_STRINGS: UxLayerDictionary = {
   confirmSelfDemoteBtn: 'Confirm Removal',
   adminPromotedNotice: (name) => `${name} is now a trip admin.`,
   adminRemovedNotice: (name) => `Removed admin permissions for ${name}.`,
-
-  addMemberLabel: 'Add member to trip (can claim later via invite link)',
-  addMemberPlaceholder: 'e.g. Sam',
-  addMemberBtn: '+ Add Member',
-  addingMemberBtn: 'Adding…',
-  memberAddedNotice: (name) => `${name} was added to the trip.`,
-  memberAddErrorFallback: 'Could not add member to the trip.',
 
   advancedAdminSummary:
     'Advanced Admin Tools (Merge Duplicates, Release Claim & Emergency PIN Reset)',

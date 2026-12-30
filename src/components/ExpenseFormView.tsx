@@ -73,10 +73,9 @@ import { FxOverridePanel } from './expense/FxOverridePanel';
 import { ParticipantsSplitSection } from './expense/ParticipantsSplitSection';
 import {
   AddTripMembersModal,
-  type AddTripMembersModalMode,
   type AddTripMembersSuccessMeta,
 } from './trip/AddTripMembersModal';
-import { Button, Callout, Card, CheckIcon, CloseIcon, UserPlusIcon } from './ui';
+import { Button, Callout, Card } from './ui';
 
 export interface ExpenseFormViewProps {
   /** Non-null when editing an existing expense; null/undefined when creating a new expense */
@@ -200,21 +199,16 @@ function ExpenseFormInner({
     () => getArchivedDisambiguationIds(displayedMembers),
     [displayedMembers],
   );
-  const [addMembersModalMode, setAddMembersModalMode] = useState<
-    Exclude<AddTripMembersModalMode, 'trip-settings'> | null
-  >(null);
+  const [addMembersModalOpen, setAddMembersModalOpen] = useState<boolean>(false);
   const [addMembersRawInput, setAddMembersRawInput] = useState<string>('');
-  const [payerAddNotice, setPayerAddNotice] = useState<string | null>(null);
   const [participantsAddNotice, setParticipantsAddNotice] = useState<string | null>(null);
-  const payerAddTriggerRef = useRef<HTMLButtonElement | null>(null);
   const participantsAddTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const activeAddTriggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (isHidden && addMembersModalMode !== null) {
-      setAddMembersModalMode(null);
+    if (isHidden && addMembersModalOpen) {
+      setAddMembersModalOpen(false);
     }
-  }, [addMembersModalMode, isHidden]);
+  }, [addMembersModalOpen, isHidden]);
   const [seededAutoEcbSource, setSeededAutoEcbSource] = useState<Expense | null>(
     () => editingExpense,
   );
@@ -1374,8 +1368,7 @@ function ExpenseFormInner({
           prefillReset: false,
         }));
         setAddMembersRawInput('');
-        setAddMembersModalMode(null);
-        setPayerAddNotice(null);
+        setAddMembersModalOpen(false);
         setParticipantsAddNotice(null);
         if (typeof formSectionRef.current?.scrollIntoView === 'function') {
           formSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1383,7 +1376,7 @@ function ExpenseFormInner({
         descriptionInputRef.current?.focus({ preventScroll: true });
       } else {
         setAddMembersRawInput('');
-        setAddMembersModalMode(null);
+        setAddMembersModalOpen(false);
         onSaved();
       }
     } catch (err: unknown) {
@@ -1436,13 +1429,9 @@ function ExpenseFormInner({
     originalCurrency === trip.baseCurrency,
   );
 
-  function openAddMembersModal(
-    mode: Exclude<AddTripMembersModalMode, 'trip-settings'>,
-    triggerEl: HTMLButtonElement,
-  ) {
-    activeAddTriggerRef.current = triggerEl;
+  function openAddMembersModal() {
     setFormError(null);
-    setAddMembersModalMode(mode);
+    setAddMembersModalOpen(true);
   }
 
   function handleAddMembersSuccess(
@@ -1507,10 +1496,6 @@ function ExpenseFormInner({
       }
     }
 
-    if (meta.setAsPayer && resolvedMembers.length === 1) {
-      setPayerMemberId(resolvedMembers[0]!.id);
-    }
-
     const addedNamesStr = result.addedMembers.map((m) => m.nickname).join(', ');
     const matchedNamesStr = result.existingMatchedMembers.map((m) => m.nickname).join(', ');
     let noticeText = '';
@@ -1521,26 +1506,19 @@ function ExpenseFormInner({
         ? ams.successAddedIncludedNotice(addedNamesStr)
         : ams.successAddedTripOnlyNotice(addedNamesStr);
     } else if (result.existingMatchedMembers.length > 0) {
-      noticeText =
-        meta.setAsPayer && resolvedMembers.length === 1
-          ? ams.successPayerSetNotice(resolvedMembers[0]!.nickname)
-          : ams.successMatchedOnlyNotice(matchedNamesStr, result.existingMatchedMembers.length);
+      noticeText = ams.successMatchedOnlyNotice(
+        matchedNamesStr,
+        result.existingMatchedMembers.length,
+      );
     }
     if (zeroShareHint) {
       noticeText = noticeText ? `${noticeText} ${zeroShareHint}` : zeroShareHint;
     }
 
-    const openedMode = addMembersModalMode;
     setAddMembersRawInput('');
-    setAddMembersModalMode(null);
+    setAddMembersModalOpen(false);
     setFormError(null);
-    if (openedMode === 'expense-payer') {
-      setPayerAddNotice(noticeText || null);
-      setParticipantsAddNotice(null);
-    } else {
-      setParticipantsAddNotice(noticeText || null);
-      setPayerAddNotice(null);
-    }
+    setParticipantsAddNotice(noticeText || null);
   }
 
   return (
@@ -1574,29 +1552,11 @@ function ExpenseFormInner({
         noValidate
         className="border border-[var(--rm-border)] rounded-xl bg-[var(--rm-surface)] p-3.5 sm:p-5 space-y-4 [&_input]:scroll-mb-52 [&_select]:scroll-mb-52"
       >
-        {/* 1. Meno / Platil (Full-width line + optional Add Member trigger) */}
+        {/* 1. Meno / Platil (Full-width line) */}
         <div>
-          <div className="flex flex-wrap items-end justify-between gap-2 mb-1">
-            <label htmlFor="expense-payer-select" className="text-sm font-medium">
-              {s.payerLabel}
-            </label>
-            {!isReadOnlyDemo && (
-              <Button
-                ref={payerAddTriggerRef}
-                variant="subtle"
-                size="xs"
-                disabled={isFormReadOnly}
-                leftIcon={<UserPlusIcon className="h-4 w-4 shrink-0" />}
-                data-testid="expense-payer-add-member-btn"
-                onClick={(e) => {
-                  e.currentTarget.focus();
-                  openAddMembersModal('expense-payer', e.currentTarget);
-                }}
-              >
-                {ams.triggerExpensePayerBtn}
-              </Button>
-            )}
-          </div>
+          <label htmlFor="expense-payer-select" className="block text-sm font-medium mb-1">
+            {s.payerLabel}
+          </label>
           <select
             id="expense-payer-select"
             data-testid="expense-payer-select"
@@ -1616,28 +1576,6 @@ function ExpenseFormInner({
               </option>
             ))}
           </select>
-          <div role="status" aria-live="polite" data-testid="expense-payer-add-status">
-            {payerAddNotice && (
-              <div className="mt-1.5 rounded-lg border border-[var(--rm-primary)] bg-[var(--rm-primary-soft)] text-[var(--rm-primary-soft-fg)] px-3 py-2 text-xs font-medium flex items-start justify-between gap-2">
-                <span className="flex items-start gap-1.5 min-w-0">
-                  <CheckIcon className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                  <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                    {payerAddNotice}
-                  </span>
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={ams.dismissNoticeAriaLabel}
-                  data-testid="expense-payer-add-status-dismiss"
-                  onClick={() => setPayerAddNotice(null)}
-                  className="-my-2 -mr-2 shrink-0"
-                >
-                  <CloseIcon className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
-          </div>
         </div>
 
         {/* 2. Za čo / Účel (Full-width line) */}
@@ -1907,7 +1845,7 @@ function ExpenseFormInner({
           canAddMembers={!isReadOnlyDemo}
           addMembersTriggerRef={participantsAddTriggerRef}
           addMembersNotice={participantsAddNotice}
-          onOpenAddMembers={(triggerEl) => openAddMembersModal('expense-participants', triggerEl)}
+          onOpenAddMembers={() => openAddMembersModal()}
           onDismissAddMembersNotice={() => setParticipantsAddNotice(null)}
         />
 
@@ -1976,12 +1914,12 @@ function ExpenseFormInner({
       </form>
 
       {/* Shared AddTripMembersModal rendered OUTSIDE </form> to avoid nested-form submit hazards */}
-      {addMembersModalMode !== null && !isHidden && !hasPendingUnsavedNav && (
+      {addMembersModalOpen && !isHidden && !hasPendingUnsavedNav && (
         <AddTripMembersModal
           tripId={trip.id}
           members={activeNonArchivedMembers}
           totalMembersCount={fullMembers.length}
-          mode={addMembersModalMode}
+          mode="expense-participants"
           isOnline={isOnline}
           isCloudMode={isCloudMode}
           currentExpenseCheckedCount={orderedCheckedIds.length}
@@ -1989,15 +1927,15 @@ function ExpenseFormInner({
           maxExpenseParticipants={maxExpenseParticipants}
           rawInput={addMembersRawInput}
           onRawInputChange={setAddMembersRawInput}
-          returnFocusRef={activeAddTriggerRef}
+          returnFocusRef={participantsAddTriggerRef}
           suppressReturnFocus={isHidden || hasPendingUnsavedNav}
           onSubmitBatch={addTripMembersBatch}
           onSuccess={handleAddMembersSuccess}
           onCancel={() => {
             setAddMembersRawInput('');
-            setAddMembersModalMode(null);
+            setAddMembersModalOpen(false);
           }}
-          onClose={() => setAddMembersModalMode(null)}
+          onClose={() => setAddMembersModalOpen(false)}
         />
       )}
     </section>

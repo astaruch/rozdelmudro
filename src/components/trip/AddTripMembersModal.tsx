@@ -29,11 +29,10 @@ import {
   WifiOffIcon,
 } from '../ui';
 
-export type AddTripMembersModalMode = 'expense-participants' | 'expense-payer' | 'trip-settings';
+export type AddTripMembersModalMode = 'expense-participants' | 'trip-settings';
 
 export interface AddTripMembersSuccessMeta {
   includeInExpense: boolean;
-  setAsPayer: boolean;
   wasLocalOnly: boolean;
 }
 
@@ -103,7 +102,6 @@ export function AddTripMembersModal({
 
   const [rosterExpanded, setRosterExpanded] = useState<boolean>(false);
   const [includeInExpense, setIncludeInExpense] = useState<boolean>(true);
-  const [setAsPayer, setSetAsPayer] = useState<boolean>(mode === 'expense-payer');
   const [confirmingLargeBatch, setConfirmingLargeBatch] = useState<boolean>(false);
   const [lockedLargeBatchCount, setLockedLargeBatchCount] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -206,15 +204,6 @@ export function AddTripMembersModal({
   const effectiveIncludeInExpense =
     isExpenseMode && includeInExpense && !includeBlockedByParticipantCap;
 
-  const singleResolvedName = useMemo(() => {
-    if (parsed.uniqueResolvedCount !== 1) return null;
-    if (parsed.newNames.length === 1) return parsed.newNames[0] ?? null;
-    return parsed.existingMatches[0]?.nickname ?? null;
-  }, [parsed.existingMatches, parsed.newNames, parsed.uniqueResolvedCount]);
-
-  const showPayerOption = mode === 'expense-payer' && singleResolvedName !== null;
-  const effectiveSetAsPayer = showPayerOption && setAsPayer;
-
   const isLocalOnlySelection =
     isExpenseMode && parsed.newNames.length === 0 && parsed.existingMatches.length > 0;
   const offlineBlocksSubmit =
@@ -223,7 +212,7 @@ export function AddTripMembersModal({
     !isOnline && isCloudMode && (mode === 'trip-settings' || parsed.newNames.length > 0);
 
   const hasValidAction = isLocalOnlySelection
-    ? effectiveIncludeInExpense || effectiveSetAsPayer
+    ? effectiveIncludeInExpense
     : parsed.newNames.length > 0;
 
   const canSubmit =
@@ -249,7 +238,6 @@ export function AddTripMembersModal({
         },
         {
           includeInExpense: effectiveIncludeInExpense,
-          setAsPayer: effectiveSetAsPayer,
           wasLocalOnly: true,
         },
       );
@@ -290,7 +278,6 @@ export function AddTripMembersModal({
         setLockedLargeBatchCount(null);
         onSuccess(combinedResult, {
           includeInExpense: effectiveIncludeInExpense,
-          setAsPayer: effectiveSetAsPayer,
           wasLocalOnly: false,
         });
       } catch (err: unknown) {
@@ -541,22 +528,6 @@ export function AddTripMembersModal({
               {s.includeInExpenseLabel}
             </span>
           </label>
-
-          {showPayerOption && singleResolvedName && (
-            <label className="min-h-[44px] py-2 flex items-center gap-2.5 cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 text-sm">
-              <input
-                type="checkbox"
-                data-testid="add-members-set-payer-checkbox"
-                checked={setAsPayer}
-                disabled={isSubmitting}
-                onChange={(e) => setSetAsPayer(e.target.checked)}
-                className="h-4 w-4 shrink-0 rounded accent-[var(--rm-primary)]"
-              />
-              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {s.setAsPayerLabel(singleResolvedName)}
-              </span>
-            </label>
-          )}
         </div>
       )}
 

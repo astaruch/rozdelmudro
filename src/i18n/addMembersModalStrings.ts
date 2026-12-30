@@ -24,7 +24,6 @@ export interface AddMembersModalStrings {
   chipTooLong: string;
   tooLongWarning: (count: number) => string;
   includeInExpenseLabel: string;
-  setAsPayerLabel: (name: string) => string;
   participantCapIncludeBlockedWarning: (cap: number) => string;
   participantCapLocalOnlyBlockedWarning: (cap: number) => string;
   expenseParticipantCapError: (selectedCount: number, cap: number) => string;
@@ -43,7 +42,6 @@ export interface AddMembersModalStrings {
   cancelBtn: string;
   closeModalAriaLabel: string;
   triggerExpenseParticipantsBtn: string;
-  triggerExpensePayerBtn: string;
   triggerTripSettingsBtn: string;
   tripSettingsHelperNote: string;
   archivedMemberSuffix: string;
@@ -51,7 +49,6 @@ export interface AddMembersModalStrings {
   successAddedIncludedNotice: (names: string) => string;
   successAddedMixedNotice: (added: string, matched: string) => string;
   successMatchedOnlyNotice: (names: string, count: number) => string;
-  successPayerSetNotice: (name: string) => string;
   zeroShareExactHint: (names: string) => string;
   zeroSharePercentageHint: (names: string) => string;
   dismissNoticeAriaLabel: string;
@@ -87,7 +84,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
           ? `${count} mená sú príliš dlhé — skráťte ich najviac na 40 znakov.`
           : `${count} mien je príliš dlhých — skráťte ich najviac na 40 znakov.`,
     includeInExpenseLabel: 'Zahrnúť do tohto výdavku',
-    setAsPayerLabel: (name) => `Nastaviť ako platiteľa: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `V tomto režime rozdelenia môže byť vo výdavku najviac ${cap} členov — noví členovia sa pridajú len do výletu.`,
     participantCapLocalOnlyBlockedWarning: (cap) =>
@@ -121,7 +117,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
     cancelBtn: 'Zrušiť',
     closeModalAriaLabel: 'Zavrieť okno',
     triggerExpenseParticipantsBtn: 'Pridať členov do výletu',
-    triggerExpensePayerBtn: 'Pridať člena',
     triggerTripSettingsBtn: 'Pridať členov do výletu',
     tripSettingsHelperNote:
       'Noví členovia si svoje profily prevezmú neskôr cez pozývací odkaz.',
@@ -134,7 +129,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
       count === 1
         ? `Už v zozname (bez duplikátu): ${names} — použil sa existujúci profil.`
         : `Už v zozname (bez duplikátu): ${names} — použili sa existujúce profily.`,
-    successPayerSetNotice: (name) => `Platiteľ nastavený: ${name}.`,
     zeroShareExactHint: (names) =>
       `Zatiaľ s nulovým podielom: ${names}. Doplňte sumu v rozdelení.`,
     zeroSharePercentageHint: (names) =>
@@ -170,7 +164,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
           ? `${count} jména jsou příliš dlouhá — zkraťte je nejvýše na 40 znaků.`
           : `${count} jmen je příliš dlouhých — zkraťte je nejvýše na 40 znaků.`,
     includeInExpenseLabel: 'Zahrnout do tohoto výdaje',
-    setAsPayerLabel: (name) => `Nastavit jako plátce: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `V tomto režimu rozdělení může být ve výdaji nejvýše ${cap} členů — noví členové se přidají jen do výletu.`,
     participantCapLocalOnlyBlockedWarning: (cap) =>
@@ -214,7 +207,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
     cancelBtn: 'Zrušit',
     closeModalAriaLabel: 'Zavřít okno',
     triggerExpenseParticipantsBtn: 'Přidat členy do výletu',
-    triggerExpensePayerBtn: 'Přidat člena',
     triggerTripSettingsBtn: 'Přidat členy do výletu',
     tripSettingsHelperNote:
       'Noví členové si své profily převezmou později přes zvací odkaz.',
@@ -227,7 +219,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
       count === 1
         ? `Už v seznamu (bez duplikátu): ${names} — použit stávající profil.`
         : `Už v seznamu (bez duplikátu): ${names} — použity stávající profily.`,
-    successPayerSetNotice: (name) => `Plátce nastaven: ${name}.`,
     zeroShareExactHint: (names) =>
       `Zatím s nulovým podílem: ${names}. Doplňte částku v rozdělení.`,
     zeroSharePercentageHint: (names) =>
@@ -256,7 +247,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
         ? '1 name is too long — shorten it to at most 40 characters.'
         : `${count} names are too long — shorten them to at most 40 characters.`,
     includeInExpenseLabel: 'Include in this expense',
-    setAsPayerLabel: (name) => `Set as payer: ${name}`,
     participantCapIncludeBlockedWarning: (cap) =>
       `This split mode supports at most ${cap} members per expense — new members will be added to the trip only.`,
     participantCapLocalOnlyBlockedWarning: (cap) =>
@@ -286,7 +276,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
     cancelBtn: 'Cancel',
     closeModalAriaLabel: 'Close dialog',
     triggerExpenseParticipantsBtn: 'Add members to trip',
-    triggerExpensePayerBtn: 'Add member',
     triggerTripSettingsBtn: 'Add members to trip',
     tripSettingsHelperNote: 'New members can claim their profiles later via the invite link.',
     archivedMemberSuffix: 'archived',
@@ -298,7 +287,6 @@ export const ADD_MEMBERS_MODAL_STRINGS: Record<Locale, AddMembersModalStrings> =
       count === 1
         ? `Already on the list (no duplicate): ${names} — existing profile selected.`
         : `Already on the list (no duplicate): ${names} — existing profiles selected.`,
-    successPayerSetNotice: (name) => `Payer set: ${name}.`,
     zeroShareExactHint: (names) => `No share yet: ${names}. Enter an amount in the split.`,
     zeroSharePercentageHint: (names) => `No share yet: ${names}. Enter a percentage in the split.`,
     dismissNoticeAriaLabel: 'Dismiss notice',

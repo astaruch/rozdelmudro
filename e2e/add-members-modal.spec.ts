@@ -111,21 +111,15 @@ test.describe('Shared Batched AddTripMembersModal — Expense Form & Trip Member
       'true',
     );
 
-    // 4. Add a new payer from the Platil trigger at 393px Dark mode
+    // 4. Newly added members are immediately selectable as payer at 393px Dark mode (no distracting Platil button)
     await page.setViewportSize({ width: 393, height: 852 });
     await page.evaluate(() => {
       document.documentElement.setAttribute('data-theme', 'dark');
     });
-    await page.getByTestId('expense-payer-add-member-btn').click();
-    await expect(page.getByTestId('add-trip-members-modal')).toBeVisible();
-    await page.getByTestId('add-trip-members-textarea').fill('Lukáš');
-    await expect(page.getByTestId('add-members-set-payer-checkbox')).toBeChecked();
-    await assertNoOverflowAndTouchTargets(page, 'AddTripMembersModal Payer (393px Dark)');
-    await assertWcagAA(page, 'AddTripMembersModal Payer (393px Dark)');
-
-    await page.getByTestId('add-members-submit-btn').click();
-    await expect(page.getByTestId('add-trip-members-modal')).not.toBeVisible();
-    await expect(page.getByTestId('expense-payer-add-status')).toContainText('Lukáš');
+    await expect(page.getByTestId('expense-payer-add-member-btn')).toHaveCount(0);
+    await page.getByTestId('expense-payer-select').selectOption({ label: 'Katka' });
+    await assertNoOverflowAndTouchTargets(page, 'ExpenseForm after batch-add (393px Dark)');
+    await assertWcagAA(page, 'ExpenseForm after batch-add (393px Dark)');
 
     // Save the expense cleanly
     await page.getByTestId('submit-expense-btn').click();
