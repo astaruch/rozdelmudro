@@ -125,6 +125,11 @@ describe('Read-Only 10-Member Demo Trip (A–J, Zero DB Writes)', () => {
     await expect(capturedSync!.addTripMember(DEMO_TRIP_ID, 'Mallory')).rejects.toMatchObject({
       code: 'PERMISSION_DENIED',
     });
+    await expect(
+      capturedSync!.addTripMembersBatch(DEMO_TRIP_ID, ['Mallory', 'Eve']),
+    ).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
     await expect(capturedSync!.renameTrip(DEMO_TRIP_ID, 'Hacked')).rejects.toMatchObject({
       code: 'PERMISSION_DENIED',
     });

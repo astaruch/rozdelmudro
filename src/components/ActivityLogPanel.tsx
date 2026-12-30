@@ -30,8 +30,12 @@ function getActionLabel(action: ActivityActionType, t: Dictionary): string {
       return t.activityActionSettlement;
     case 'member_renamed':
       return t.activityActionMemberRenamed;
+    case 'members_added':
+      return t.activityActionMembersAdded;
     case 'subgroup_saved':
       return t.activityActionSubgroupSaved;
+    default:
+      return t.activityActionUpdated;
   }
 }
 

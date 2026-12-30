@@ -69,6 +69,12 @@ import {
 import { scrubAccidentalPii } from '../domain/export';
 import { isSupportedCurrency } from '../domain/math';
 import {
+  cleanMemberNickname,
+  hasBaseMemberNicknameChar,
+  MAX_BATCH_MEMBER_NICKNAMES,
+  MAX_MEMBER_NICKNAME_LENGTH,
+} from '../domain/memberBatch';
+import {
   isEffectiveMemberOwner,
   isMemberProtected,
   normalizeLegacyMemberProtection,
@@ -282,6 +288,9 @@ export function mapFirebaseCallableError(err: unknown): SyncEngineError {
   }
   if (msgLower.includes('feature_flags_revision_conflict')) {
     return new SyncEngineError('FLAGS_REVISION_CONFLICT', message);
+  }
+  if (msgLower.includes('max_trip_members_reached')) {
+    return new SyncEngineError('MAX_TRIP_MEMBERS_REACHED', message);
   }
 
   if (normalizedCode === 'already-exists') {
@@ -2994,6 +3003,80 @@ export function createFirebaseRepository(explicitConfig?: FirebaseEnvConfig): Tr
         tripLedgerCache.delete(tripId);
         return res.data.member;
       } catch (err: unknown) {
+        throw mapFirebaseCallableError(err);
+      }
+    },
+
+    async addTripMembersBatch(tripId: string, nicknames: string[]) {
+      assertSafeFirestoreSegment(tripId, 'tripId');
+      const rt = getRuntime();
+      await ensureAuthenticatedUser();
+      if (
+        !Array.isArray(nicknames) ||
+        nicknames.length < 1 ||
+        nicknames.length > MAX_BATCH_MEMBER_NICKNAMES
+      ) {
+        throw new SyncEngineError(
+          'INVALID_INPUT',
+          `Provide between 1 and ${MAX_BATCH_MEMBER_NICKNAMES} member nicknames.`,
+        );
+      }
+      const cleanedList: string[] = [];
+      for (const rawName of nicknames) {
+        const cleaned = cleanMemberNickname(typeof rawName === 'string' ? rawName : '');
+        if (
+          cleaned.length < 1 ||
+          cleaned.length > MAX_MEMBER_NICKNAME_LENGTH ||
+          !hasBaseMemberNicknameChar(cleaned)
+        ) {
+          throw new SyncEngineError('INVALID_INPUT', 'Nickname must be 1 to 40 valid characters');
+        }
+        cleanedList.push(cleaned);
+      }
+
+      const manageRpc = httpsCallable<
+        { action: 'add-batch'; tripId: string; nicknames: string[] },
+        {
+          addedMembers: TripMember[];
+          existingMatchedMembers: TripMember[];
+          updatedAtIso: string;
+        }
+      >(rt.functions, 'manageTripMembers');
+
+      try {
+        const res = await manageRpc({ action: 'add-batch', tripId, nicknames: cleanedList });
+        const addedMembers = Array.isArray(res.data?.addedMembers) ? res.data.addedMembers : [];
+        const existingMatchedMembers = Array.isArray(res.data?.existingMatchedMembers)
+          ? res.data.existingMatchedMembers
+          : [];
+        const updatedAtIso =
+          typeof res.data?.updatedAtIso === 'string' ? res.data.updatedAtIso : '';
+        tripLedgerCache.delete(tripId);
+        if (addedMembers.length > 0 && updatedAtIso) {
+          emitOwnTripBump(tripId, updatedAtIso);
+        }
+        return {
+          addedMembers,
+          existingMatchedMembers,
+          updatedAtIso,
+        };
+      } catch (err: unknown) {
+        const errObj = err as { code?: unknown; message?: unknown } | null;
+        const rawCode = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+        const normalizedCode = rawCode.includes('/') ? rawCode.split('/').pop() ?? rawCode : rawCode;
+        const rawMessage =
+          typeof errObj?.message === 'string'
+            ? errObj.message
+            : err instanceof Error
+              ? err.message
+              : '';
+        if (
+          normalizedCode === 'invalid-argument' &&
+          rawMessage.includes('manageTripMembers action must be') &&
+          !rawMessage.includes('"add-batch"')
+        ) {
+          throw new SyncEngineError('SERVER_UPDATE_PENDING', rawMessage);
+        }
         throw mapFirebaseCallableError(err);
       }
     },

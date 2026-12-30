@@ -516,6 +516,7 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       'GUEST_TRANSFER_TOKEN_UNAVAILABLE',
       'OUTBOX_SYNCING',
       'FLAGS_REVISION_CONFLICT',
+      'SERVER_UPDATE_PENDING',
       'NETWORK_ERROR',
     ];
     for (const code of mappedCodes) {

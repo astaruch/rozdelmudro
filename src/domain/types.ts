@@ -139,6 +139,7 @@ export type ActivityActionType =
   | 'expense_restored'
   | 'settlement_recorded'
   | 'member_renamed'
+  | 'members_added'
   | 'subgroup_saved';
 
 export interface ActivityLogEntry {

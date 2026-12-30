@@ -9,6 +9,17 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { scrubAccidentalPii } from '../domain/export';
 import { isForbiddenObjectKey, isSupportedCurrency, MAX_FX_RATE, MAX_MINOR_AMOUNT } from '../domain/math';
 import {
+  cleanMemberNickname,
+  formatMembersAddedSummary,
+  hasBaseMemberNicknameChar,
+  MAX_ACTIVE_TRIP_MEMBERS_CLIENT,
+  MAX_BATCH_MEMBER_NICKNAMES,
+  MAX_MEMBER_NICKNAME_LENGTH,
+  MAX_TOTAL_TRIP_MEMBERS_CLIENT,
+  normalizeMemberNicknameFolded,
+  selectBestMatchingActiveMember,
+} from '../domain/memberBatch';
+import {
   applyProtection,
   isAccountProtected,
   isEffectiveMemberOwner,
@@ -2935,6 +2946,133 @@ export function createLocalRepository(options: LocalRepositoryOptions = {}): Tri
       });
 
       return member;
+    },
+
+    async addTripMembersBatch(tripId: string, nicknames: string[]) {
+      assertSafeFirestoreSegment(tripId, 'tripId');
+      const uid = resolveUid();
+      const trip = await requireTripMemberAccess(tripId, uid);
+      if (
+        !Array.isArray(nicknames) ||
+        nicknames.length < 1 ||
+        nicknames.length > MAX_BATCH_MEMBER_NICKNAMES
+      ) {
+        throw new SyncEngineError(
+          'INVALID_INPUT',
+          `Provide between 1 and ${MAX_BATCH_MEMBER_NICKNAMES} member nicknames.`,
+        );
+      }
+
+      const dedupedIncoming: string[] = [];
+      const seenFolded = new Set<string>();
+      for (const rawName of nicknames) {
+        const cleaned = cleanMemberNickname(typeof rawName === 'string' ? rawName : '');
+        if (
+          cleaned.length < 1 ||
+          cleaned.length > MAX_MEMBER_NICKNAME_LENGTH ||
+          !hasBaseMemberNicknameChar(cleaned)
+        ) {
+          throw new SyncEngineError('INVALID_INPUT', 'Nickname must be 1 to 40 valid characters');
+        }
+        const folded = normalizeMemberNicknameFolded(cleaned);
+        if (!seenFolded.has(folded)) {
+          seenFolded.add(folded);
+          dedupedIncoming.push(cleaned);
+        }
+      }
+
+      const existingMembers = await store.getMembers(tripId);
+      const activeMemberCount = existingMembers.filter((m) => !m.isArchived).length;
+      const existingMatchedMembers: TripMember[] = [];
+      const matchedIds = new Set<string>();
+      const namesToCreate: string[] = [];
+
+      for (const nickname of dedupedIncoming) {
+        const match = selectBestMatchingActiveMember(nickname, existingMembers);
+        if (match) {
+          if (!matchedIds.has(match.id)) {
+            matchedIds.add(match.id);
+            existingMatchedMembers.push(match);
+          }
+        } else {
+          namesToCreate.push(nickname);
+        }
+      }
+
+      if (namesToCreate.length === 0) {
+        return {
+          addedMembers: [],
+          existingMatchedMembers,
+          updatedAtIso: trip.updatedAtIso,
+        };
+      }
+
+      if (activeMemberCount + namesToCreate.length > MAX_ACTIVE_TRIP_MEMBERS_CLIENT) {
+        throw new SyncEngineError(
+          'MAX_TRIP_MEMBERS_REACHED',
+          `MAX_TRIP_MEMBERS_REACHED: Trip has reached the maximum of ${MAX_ACTIVE_TRIP_MEMBERS_CLIENT} active members.`,
+        );
+      }
+      if (existingMembers.length + namesToCreate.length > MAX_TOTAL_TRIP_MEMBERS_CLIENT) {
+        throw new SyncEngineError(
+          'MAX_TRIP_MEMBERS_REACHED',
+          `MAX_TRIP_MEMBERS_REACHED: Trip has reached the maximum of ${MAX_TOTAL_TRIP_MEMBERS_CLIENT} total member records.`,
+        );
+      }
+
+      const baseMs = Date.parse(resolveNowIso()) || Date.now();
+      const addedMembers: TripMember[] = namesToCreate.map((nickname, idx) =>
+        applyProtection(
+          {
+            id: generateRandomId('m'),
+            nickname,
+            claimedByUids: [],
+            isLocked: false,
+            isArchived: false,
+            createdAtIso: new Date(baseMs + idx).toISOString(),
+          },
+          'open',
+          null,
+          [],
+        ),
+      );
+      const finalUpdatedAtIso = new Date(baseMs + Math.max(0, addedMembers.length - 1)).toISOString();
+
+      for (const member of addedMembers) {
+        await store.putMember(tripId, member);
+      }
+      await store.putTrip({
+        ...trip,
+        updatedAtIso: finalUpdatedAtIso,
+      });
+
+      const actorMember =
+        existingMembers.find((m) => !m.isArchived && m.claimedByUids.includes(uid)) ??
+        existingMembers.find((m) => m.claimedByUids.includes(uid)) ??
+        null;
+      if (actorMember) {
+        const summaryText = formatMembersAddedSummary(
+          addedMembers.map((m) => m.nickname),
+          300,
+        );
+        if (summaryText.length > 0) {
+          await store.putActivity(tripId, {
+            id: generateRandomId('act'),
+            tripId,
+            action: 'members_added',
+            actorMemberId: actorMember.id,
+            actorUid: uid,
+            summaryText,
+            createdAtIso: finalUpdatedAtIso,
+          });
+        }
+      }
+
+      return {
+        addedMembers,
+        existingMatchedMembers,
+        updatedAtIso: finalUpdatedAtIso,
+      };
     },
 
     async renameTrip(tripId: string, newName: string): Promise<TripSummary> {

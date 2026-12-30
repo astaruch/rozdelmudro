@@ -297,6 +297,7 @@ describe('Firebase Configuration & Structural Security Invariants', () => {
       'functions/src/handlers.ts',
       'functions/src/index.ts',
       'src/domain/security/accessPolicy.ts',
+      'src/domain/memberBatch.ts',
       'src/domain/security/firestoreRuleEvaluator.ts',
       'src/domain/security/index.ts',
     ];
