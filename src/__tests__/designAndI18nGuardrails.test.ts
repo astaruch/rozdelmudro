@@ -666,7 +666,6 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
     };
 
     const MAX_SKILL_MD_BYTES = 16_000;
-    const skillDocsToScanForRefs: Array<[string, string]> = [];
     const allSkillMarkdownFiles: string[] = [];
 
     for (const skillName of discoveredSkills) {
@@ -715,7 +714,6 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
         }
       }
 
-      skillDocsToScanForRefs.push([`.agents/skills/${skillName}/SKILL.md`, content]);
       const skillMdFiles = collectMarkdownFiles(skillDir);
       allSkillMarkdownFiles.push(...skillMdFiles);
 
@@ -732,19 +730,61 @@ describe('Repository Design System, Mild Daltonism, i18n & Docs-Sync Guardrails'
       }
     }
 
-    // Ensure every `.agents/skills/<name>` path referenced in root governance docs and SKILL.md files exists on disk
-    for (const [docName, docText] of [
+    // Ensure every `.agents/skills/<name>` dir, `.agents/skills/<name>/references/<file>` path, and brace-expanded `references/{a,b}.md` list resolves on disk
+    const expandBraceSegment = (segment: string): string[] => {
+      const m = segment.match(/^([^{]*)\{([^{}]+)\}(.*)$/);
+      if (!m) return [segment];
+      const [, prefix, body, suffix] = m;
+      return body!
+        .split(',')
+        .map((part) => `${prefix!}${part.trim()}${suffix!}`)
+        .filter(Boolean);
+    };
+
+    const allDocsToScanForSkillPaths: Array<[string, string]> = [
       ['AGENTS.md', agentsMd],
       ['CLAUDE.md', claudeMd],
       ['CONTRIBUTING.md', contributingMd],
-      ...skillDocsToScanForRefs,
-    ] as const) {
-      for (const m of docText.matchAll(/\.agents\/skills\/([a-z0-9-]+)\b/g)) {
-        const refSkill = m[1]!;
+      ...allSkillMarkdownFiles.map((mdPath): [string, string] => [
+        mdPath.slice(ROOT_DIR.length + 1),
+        readFileSync(mdPath, 'utf8'),
+      ]),
+    ];
+    for (const [docName, docText] of allDocsToScanForSkillPaths) {
+      for (const m of docText.matchAll(/\.agents\/skills\/([^\s/`'")\],;*<>#?]+)/g)) {
+        const refSkill = m[1]!.replace(/\.+$/, '');
+        if (!refSkill || /[{}<>*]/.test(refSkill)) continue;
         expect(
           discoveredSkills,
           `${docName} references missing skill ".agents/skills/${refSkill}"`,
         ).toContain(refSkill);
+      }
+      for (const m of docText.matchAll(
+        /\.agents\/skills\/([A-Za-z0-9._-]+)\/references\/((?:\{[A-Za-z0-9._,-]+\}[A-Za-z0-9._/-]*|[A-Za-z0-9._/-]+))(?=$|[\s`'")\],;:#?])/g,
+      )) {
+        const skillName = m[1]!;
+        const rawRef = m[2]!.replace(/\.+$/, '');
+        for (const expanded of expandBraceSegment(rawRef)) {
+          const refRelPath = `.agents/skills/${skillName}/references/${expanded}`;
+          expect(
+            existsSync(resolve(ROOT_DIR, refRelPath)),
+            `${docName} references missing skill reference "${refRelPath}"`,
+          ).toBe(true);
+        }
+      }
+      for (const m of docText.matchAll(
+        /(?<![A-Za-z0-9._/-])references\/(\{[A-Za-z0-9._,-]+\}\.[A-Za-z0-9_-]+)(?=$|[\s`'")\],;:#?])/g,
+      )) {
+        const rawBrace = m[1]!;
+        for (const expanded of expandBraceSegment(rawBrace)) {
+          const existsInAnySkill = discoveredSkills.some((skillName) =>
+            existsSync(resolve(skillsRoot, skillName, 'references', expanded)),
+          );
+          expect(
+            existsInAnySkill,
+            `${docName} references missing brace-expanded skill reference "references/${expanded}"`,
+          ).toBe(true);
+        }
       }
     }
 
