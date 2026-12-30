@@ -513,6 +513,7 @@ export const ACTION_ACCESS_POLICY = {
     callerAuth: 'signed_in',
     appCheckMode: 'standard',
     authCheck: 'token',
+    rateLimitPerMin: 15,
     description: 'Add a new unclaimed member slot to a trip (bounded <= 50 members).',
   },
   'rpc:manageTripMembers.add-batch': {

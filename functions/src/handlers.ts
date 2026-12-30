@@ -3453,8 +3453,6 @@ export async function handleAddTripMembersBatch(
     }
   }
 
-  const baseMs = nowMillis(options);
-
   return store.runTransaction(async (tx) => {
     const trip = await tx.getTrip(tripId);
     if (!trip) {
@@ -3503,6 +3501,10 @@ export async function handleAddTripMembersBatch(
         `MAX_TRIP_MEMBERS_REACHED: Trip has reached the maximum of ${MAX_TOTAL_TRIP_MEMBERS} total member records.`,
       );
     }
+
+    const prevMs = Date.parse(trip.updatedAtIso);
+    const currentMs = nowMillis(options);
+    const baseMs = Number.isFinite(prevMs) ? Math.max(currentMs, prevMs + 1) : currentMs;
 
     const addedMembers: BackendMemberRecord[] = namesToCreate.map((nickname, idx) =>
       applyProtection(

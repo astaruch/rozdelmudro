@@ -132,15 +132,46 @@ export function selectBestMatchingActiveMember<T extends MatchableMemberRecord>(
   return null;
 }
 
+const BATCH_EMAIL_SCRUB_REGEX =
+  /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}\b/g;
+
+const BATCH_IBAN_SCRUB_REGEX =
+  /\b[A-Za-z]{2}\d{2}(?:[ -]?[A-Za-z0-9]{4}){3,7}(?:[ -]?[A-Za-z0-9]{1,4})?\b/g;
+
+const BATCH_PHONE_SCRUB_REGEX =
+  /(?:(?:\+|00)(?:41|421|420|43|48|36|49|44|385|386|39|33))(?:\s*\(0\))?(?:[\s./\u00A0-]?\d){7,12}\b/g;
+
+const BATCH_INVITE_SECRET_REGEX = /[?&]k=[A-Za-z0-9_-]+/g;
+
+/**
+ * Scrubs accidental emails, IBANs, EU/+41 phone numbers, and `?k=` invite secrets
+ * before writing immutable `members_added` activity summaries.
+ */
+export function scrubBatchActivityPii(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(BATCH_INVITE_SECRET_REGEX, '')
+    .replace(BATCH_EMAIL_SCRUB_REGEX, '[REDACTED]')
+    .replace(BATCH_IBAN_SCRUB_REGEX, (candidate) =>
+      /^[A-Za-z]{2}\d{2}[A-Za-z0-9]{11,30}$/.test(candidate.replace(/[\s-]+/g, ''))
+        ? '[REDACTED]'
+        : candidate,
+    )
+    .replace(BATCH_PHONE_SCRUB_REGEX, '[REDACTED]');
+}
+
 /**
  * Formats a bounded (`<= maxLen`) summary of added member nicknames with a `+N`
- * tail when truncated, keeping activity log documents within Firestore's 300-char rule.
+ * tail when truncated, scrubbing accidental PII and keeping activity log
+ * documents within Firestore's 300-char rule.
  */
 export function formatMembersAddedSummary(
   nicknames: readonly string[],
   maxLen = 300,
 ): string {
-  const cleaned = nicknames.map((n) => cleanMemberNickname(n)).filter((n) => n.length > 0);
+  const cleaned = nicknames
+    .map((n) => cleanMemberNickname(scrubBatchActivityPii(n)))
+    .filter((n) => n.length > 0);
   if (cleaned.length === 0) return '';
 
   const full = cleaned.join(', ');

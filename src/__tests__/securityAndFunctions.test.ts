@@ -3507,6 +3507,60 @@ describe('Cloud Functions v2 Crypto & Transactional RPC Handlers', () => {
       });
     });
 
+    it('scrubs accidental PII from members_added activity summaries, clamps trip.updatedAtIso monotonically, and rate-limits legacy manageTripMembers.add', async () => {
+      expect(ACTION_ACCESS_POLICY['rpc:manageTripMembers.add'].rateLimitPerMin).toBe(15);
+      expect(
+        formatMembersAddedSummary([
+          'user@example.com',
+          'SK8911000000002612345678',
+          '+41791234567',
+          'Katka',
+        ]),
+      ).toBe('[REDACTED], [REDACTED], [REDACTED], Katka');
+
+      const s = new InMemoryBackendStore();
+      await s.runTransaction(async (tx) => {
+        tx.setTrip({
+          id: 'trip_mono',
+          name: 'Monotonic Trip',
+          baseCurrency: 'EUR',
+          inviteSecretHash: 'h',
+          allowedUids: ['u_owner'],
+          adminUids: ['u_owner'],
+          isArchived: false,
+          createdAtIso: '2026-12-01T10:00:00.000Z',
+          updatedAtIso: '2026-12-01T12:00:00.500Z',
+        });
+        tx.setMember('trip_mono', {
+          id: 'm_owner',
+          nickname: 'Andrej',
+          claimedByUids: ['u_owner'],
+          protectionMode: 'account',
+          accountOwnerUid: 'u_owner',
+          isLocked: true,
+          isArchived: false,
+          createdAtIso: '2026-12-01T10:00:00.000Z',
+        });
+      });
+
+      // Clock skewed earlier than existing trip.updatedAtIso must still advance monotonically
+      const res = await handleAddTripMembersBatch(
+        s,
+        {
+          uid: 'u_owner',
+          tripId: 'trip_mono',
+          nicknames: ['test@example.com', 'Lukas'],
+        },
+        { nowMs: Date.parse('2026-12-01T12:00:00.000Z') },
+      );
+
+      expect(res.addedMembers).toHaveLength(2);
+      expect(Date.parse(res.updatedAtIso)).toBeGreaterThan(Date.parse('2026-12-01T12:00:00.500Z'));
+      const act = s.peekActivities('trip_mono').find((a) => a.action === 'members_added');
+      expect(act?.summaryText).toBe('[REDACTED], Lukas');
+      expect(act?.summaryText).not.toContain('test@example.com');
+    });
+
     it('P1-2: handleBillingBudgetAlert writes _secrets/killSwitch at >= 100% and FirestoreRuleSimulator blocks client reads/writes while active', async () => {
       const s = new InMemoryBackendStore();
       const below = await handleBillingBudgetAlert(s, {

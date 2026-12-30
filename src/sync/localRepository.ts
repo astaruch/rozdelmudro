@@ -3020,7 +3020,9 @@ export function createLocalRepository(options: LocalRepositoryOptions = {}): Tri
         );
       }
 
-      const baseMs = Date.parse(resolveNowIso()) || Date.now();
+      const prevMs = Date.parse(trip.updatedAtIso);
+      const rawNowMs = Date.parse(resolveNowIso()) || Date.now();
+      const baseMs = Number.isFinite(prevMs) ? Math.max(rawNowMs, prevMs + 1) : rawNowMs;
       const addedMembers: TripMember[] = namesToCreate.map((nickname, idx) =>
         applyProtection(
           {
