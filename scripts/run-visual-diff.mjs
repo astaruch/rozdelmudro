@@ -373,10 +373,15 @@ async function buildBundle(sourceDir, outDir, extraArgs = []) {
   const viteBin = existsSync(localViteBin)
     ? localViteBin
     : resolve(ROOT_DIR, 'node_modules/vite/bin/vite.js');
+  const isUnminifiedCoverageBuild =
+    extraArgs.includes('--minify') && extraArgs.includes('false');
+  const buildEnv = isUnminifiedCoverageBuild
+    ? { ...VISUAL_BUILD_ENV, VITE_VISUAL_COVERAGE_UNMINIFIED: 'true' }
+    : VISUAL_BUILD_ENV;
   const status = await runChildProcess(
     process.execPath,
     [viteBin, 'build', '--outDir', outDir, '--emptyOutDir', ...extraArgs],
-    { cwd: sourceDir, env: VISUAL_BUILD_ENV },
+    { cwd: sourceDir, env: buildEnv },
   );
   if (status !== 0) {
     throw new Error(`Vite build failed (exit ${status}) for ${sourceDir}`);
