@@ -211,7 +211,7 @@ export function ModalSheet({
   return (
     <div
       data-testid={backdropTestId}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-2 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 m-0 flex items-end justify-center bg-black/50 p-2 sm:items-center sm:p-4"
       onClick={(event) => {
         if (
           closeOnBackdropClick &&
