@@ -7,9 +7,10 @@ description: >-
   runs the single deterministic verification gate once (check:docs, functions
   build + ESM smoke, typecheck, lint, Vitest guardrails, npm run security:all
   with live Docker Firebase Emulator, production build, and cross-engine
-  Playwright E2E), defaults to dual-model-cold-audit (with a separate UX Opus
-  handover whenever UI/UX paths are touched, plus non-blocking Done/Skipped
-  user confirmation), audits commit hygiene, and stops with a unified Pass/Fail
+  Playwright E2E), runs a conditional live browser UX pass on UI/workbench
+  changes, defaults to dual-model-cold-audit (with a separate UX Opus handover
+  whenever UI/UX paths are touched, plus non-blocking Done/Skipped user
+  confirmation), audits commit hygiene, and stops with a unified Pass/Fail
   scorecard before any merge or push.
 ---
 
@@ -38,7 +39,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 
 | Touched Paths | Triggered Rubric / Focus |
 | --- | --- |
-| `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**` | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) |
+| `src/App.tsx`, `src/components/**`, `src/styles/**`, `src/theme/**`, `src/i18n/**`, `index.html`, `public/manifest*`, `scripts/generate-readme-assets.mjs`, `docs/screenshots/**`, `scripts/generate-visual-gallery.mjs` *(workbench UI)* | Load L0 `.agents/skills/ux-review/SKILL.md` + verify README screenshot parity (`docs/screenshots/*.webp`) when app UI/styles changed |
 | `firestore.rules`, `firestore.indexes.json`, `firebase.json`, `functions/**`, `src/{domain,sync,storage,security}/**`, `src/main.tsx`, `src/sw.ts`, `public/frame-buster.js`, `vite.config.ts`, `package.json`, `package-lock.json` *(excluding version-only bumps)*, `docker-compose.emulator.yml`, `docker/Dockerfile.emulator`, `.gitleaks.toml`, `.semgrepignore`, `.github/workflows/**`, `tools/firebase-cli/**`, `scripts/check-no-pii.mjs`, `scripts/security/**`, `SECURITY.md`, `docs/{CLOUD_SETUP,LIMITS_AND_SCALING}.md` | Load L0 `.agents/skills/backend-cloud-ops-security-audit/SKILL.md` |
 | `src/App.tsx`, `src/sync/hashRouter.ts`, `src/sync/SyncContext.tsx` | **Client State & Routing audit:** cold deep links (`#/account`, `#/t/...`), Back/Forward history symmetry, async refresh/hydration race conditions, `?k=` secret stripping, offline/Demo Trip isolation |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.agents/skills/**`, `scripts/check-*.mjs`, `scripts/bump-version.mjs`, `scripts/version-bump-lib.mjs`, `e2e-visual/**`, `playwright.visual.config.ts`, `scripts/run-visual-diff.mjs`, `scripts/generate-visual-gallery.mjs`, `scripts/visual-diff-regions.mjs`, `scripts/build-visual-coverage.mjs`, `scripts/write-visual-summary.mjs` | **Governance & Guardrail audit:** non-circular skill layering, zero broken paths/references, guardrail test coverage |
@@ -53,7 +54,7 @@ Run this top-level **L2 umbrella** before merging a feature/fix branch into `mai
 
 ## Phase 2 — Single Deterministic Verification Gate
 
-Run sequentially so 16 GiB laptops stay comfortable and Docker containers never fight over ports. **Keep Phase 2 strictly read-only on tracked repo files** — complete two pre-gate commits during implementation *before* invoking `/pre-merge-gate`: (a) if screenshot-captured UI/styles changed visually, run `npm run screenshots`, visually inspect `docs/screenshots/*.webp` for clipping/contrast/copy parity, and commit them (or use `Screenshots-Impact: none (<reason>)`); (b) if shipped client inputs changed, run `npm run version:bump` and commit `chore(release): bump client version to X.Y.Z` (`check:docs` and `check:version` enforce both). **Option A (unconditional full security suite):** Step 4 (`npm run security:all`) always runs in full regardless of touched paths. **Do not** run `npm run emulator:up` + `npm run test:emulator` separately when running `npm run security:all` — `security:rules` inside `security:all` already builds, boots, tests, and tears down the Dockerized Firebase Emulator cleanly (use `.agents/skills/firebase-emulator-testing/SKILL.md` for interactive debugging or live previews). **Before step 4 (`npm run security:all`), run the `firebase-emulator-testing` Section 2 pre-flight check:** if a live preview or another chat's emulator is running, ask the user before continuing since `security:all` wipes and tears down `rozdelmudro-firebase-emulator`.
+Run sequentially so 16 GiB laptops stay comfortable and Docker ports never collide. **Keep Phase 2 strictly read-only on tracked files** — complete pre-gate commits *before* `/pre-merge-gate`: (a) if screenshot-captured UI/styles changed visually, run `npm run screenshots`, visually inspect `docs/screenshots/*.webp`, and commit (or add `Screenshots-Impact: none (<reason>)`); (b) if shipped client inputs changed, run `npm run version:bump` and commit `chore(release): bump client version to X.Y.Z`. **Option A:** Step 4 (`npm run security:all`) always runs in full (do **not** run `emulator:up` + `test:emulator` separately; `security:rules` manages the emulator cleanly — use `.agents/skills/firebase-emulator-testing/SKILL.md` for interactive previews). **Before step 4**, run the `firebase-emulator-testing` §2 pre-flight check and ask the user if another emulator/preview is running (`security:all` wipes `rozdelmudro-firebase-emulator`).
 
 ```bash
 # 1. PII/secret hygiene (always required),
@@ -103,25 +104,25 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 
 ---
 
-## Phase 3 — Cold Review & Commit Hygiene
+## Phase 3 — Live Browser UX, Cold Review & Commit Hygiene
 
-1. **Execute the dual-model cold review (fresh context, strictly read-only, default for T1 & T2):**
+1. **Conditional Live Browser Human UX Pass (T1/T2 default on any Phase 1 Row 1 path, `e2e-visual/**`, or `scripts/{run-visual-diff,visual-diff-regions,build-visual-coverage}.mjs`; skip on T0 or `"skip live browser"` / `"no browser"`):**
+   - Launch **before or in parallel with Step 2** (strictly after Phase 2 completes, before pausing for wrapper completion or `Done`/`Skipped`) so live evidence feeds UX briefs and Phase 4.
+   - Follow `.agents/skills/ux-review/references/live-browser.md` via `browser` subagent (`Model: "flash"`, read-only on tracked files; short-lived `127.0.0.1` `http.server` for `visual-gallery/`, blanked-Firebase `mktemp` build + `--bypass-lock` `vite preview` on a non-`4173` port, or `localhost:5173` emulator; tear down servers/temp dir afterward).
+   - **Mandatory:** `344×882` + `1440×900` Light (re-assert `window.innerWidth` & `scrollWidth <= clientWidth`), interactive traversal, zero `console.error`/`pageerror`; **orchestrator** inspects screenshots for Lenses 1–6. **Optional** (theme/CSS): `393×852`, `744×1133`, app Dark, `forced-colors`, reduced-motion. When clean Phase 2 workbench has `identicalBundle: true`, require matching `git hash-object` pre-gate showcase evidence or report `PARTIAL (diff states not exercised)`.
+2. **Execute the dual-model cold review (fresh context, strictly read-only, default for T1 & T2):**
    - Follow `.agents/skills/dual-model-cold-audit/SKILL.md` (passing exact Phase 1 git facts, Phase 2 gate results, and the mandatory leaf-reviewer no-recursion rule into every brief upfront).
    - **Split UX vs. Engineering/Security external passes when UI/UX paths are touched** *(sanitize `<ref-slug>` by replacing `/` with `-`, or use short SHA; launch automatically via `/usr/local/bin/claude-opus-readonly` — or opt-in `/usr/local/bin/claude-opus-verify` when the user explicitly requests live `Bash`/browser checks on this trusted repo — falling back to manual copy-paste handovers only when unavailable, failed, or requested)*:
-     - **UI/UX/CSS/i18n/screenshots touched:** launch a dedicated internal UX reviewer (`ux-review` + `references/{onboarding,async-feedback}.md` + `.webp` inspection) **and** run/emit a **separate UX-focused external Opus pass** targeting `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md`. Whenever Phase 2 step 6 ran, include `visual-gallery/manifest.json` summary plus any `changed`, `new-no-baseline`, `base-failed`, `failed`, and quality finding (`axe`/`overflow`/`consoleErrors`) scenario IDs in **both** the internal and external UX briefs.
+     - **Phase 1 Row 1 UI/UX/CSS/i18n/screenshots/workbench-UI touched:** launch a dedicated internal UX reviewer (`ux-review` + `references/{onboarding,async-feedback}.md` + `.webp` inspection) **and** run/emit a **separate UX-focused external Opus pass** targeting `/tmp/external-ux-review-<repo>-<ref-slug>-r<N>.md`. Include Phase 2 step 6 `visual-gallery/manifest.json` summary (`changed`, `new-no-baseline`, `base-failed`, `failed`, `axe`/`overflow`/`consoleErrors`) and Step 1 live-browser evidence (when available) in **both** UX briefs.
      - **Backend/rules/sync/routing/CI/governance touched** *(excluding version-only `package*.json` bumps)*: launch the internal engineering/security reviewer **and** run/emit the **code/security external Opus pass** targeting `/tmp/external-cold-audit-<repo>-<ref-slug>-r<N>.md`.
-     - *(If only one track is touched, run/emit only that track; if both tracks are touched, launch both in parallel — up to 2 wrapper slots — or print both clearly labeled handovers in the same turn in manual mode.)*
-   - **Completion & non-hanging checkpoint:** In automated wrapper mode, end the turn to wait reactively for all internal and background wrapper tasks (validate exit `0` + verdict line; on failure, report exact stderr and fall back to manual handover rather than silently downgrading). In manual mode, end the turn asking the user to reply **`Done`** or **`Skipped`**.
-     - On completion / **`Done`**: read & archive **only the exact report file path(s) issued in this round** (never glob `/tmp/external-*.md`) into the session scratch archive, verify `HEAD` + `git status --porcelain --ignored` if `claude-opus-verify` ran, then reconcile against primary source truth.
-     - On **`Skipped`** or explicit upfront opt-out: follow `.agents/skills/dual-model-cold-audit/SKILL.md` Steps 2.3–2.4 (for T1 finalize immediately as `internal-only (external skipped)`; for T2 run a second disjoint internal reviewer as `single-provider` unless the user explicitly asked for 1-reviewer `internal-only`).
-   - Reconcile any contested findings against primary source truth (code, installed package tarball, empirical emulator output, or official vendor docs) — never downgrade a finding without primary evidence.
-2. **Commit Hygiene & Phase-Closure Check (`AGENTS.md §1` & `§7`):**
-   - Every commit on the branch is focused and independently green (`small-cls`) with an imperative *What* subject + *Why* body (`cl-descriptions`).
-   - Every commit author uses `<handle>@users.noreply.github.com` (verified by `git log --format='%h %ae %s'`).
-   - Working tree has zero unexpected modifications or untracked leftovers (`git status --short --untracked-files=all`).
-   - Any manual cloud/console/UI changes performed during the branch are reconciled in `docs/CLOUD_SETUP.md`, `docs/LIMITS_AND_SCALING.md`, or `docs/IMPLEMENTATION_STATUS.md`.
-   - Client version bump commit (`chore(release): bump client version to X.Y.Z` via `npm run version:bump`) is present iff shipped client inputs changed (`npm run check:version` passes without unintended waivers).
-   - Visual showcase screenshots in `docs/screenshots/*.webp` are refreshed (`npm run screenshots`) and visually inspected whenever screenshot-captured UI/styles changed (or explicitly exempted with `Screenshots-Impact: none (<reason>)`).
+     - *(Run/emit only the touched track(s); when both are touched, run both in parallel — up to 2 wrapper slots — or emit both handovers together in manual mode.)*
+   - **Completion & non-hanging checkpoint:** In wrapper mode, wait reactively for all internal and background tasks (validate exit `0`, non-empty Markdown, and verdict line; on failure, report exact stderr and fall back to manual handover — never silently downgrade or retry with `claude-opus-verify`). In manual mode, end the turn asking the user to reply **`Done`** or **`Skipped`**.
+     - On completion / **`Done`**: read & archive **only the exact report path(s) issued this round** (never glob `/tmp/external-*.md`) into scratch, verify `HEAD` + `git status --porcelain --ignored` if `claude-opus-verify` ran, then reconcile against primary source truth.
+     - On **`Skipped`** or upfront opt-out: follow `.agents/skills/dual-model-cold-audit/SKILL.md` Steps 2.3–2.4 (`T1`: `internal-only (external skipped)`; `T2`: second disjoint internal reviewer as `single-provider` unless 1-reviewer `internal-only` was requested).
+   - Reconcile contested findings against primary source truth (code, installed tarball, emulator output, or vendor docs) — never downgrade without primary evidence.
+3. **Commit Hygiene & Phase-Closure Check (`AGENTS.md §1` & `§7`):**
+   - Commits are small, focused, and independently green (`small-cls`), with *What* subject + *Why* body (`cl-descriptions`), and `<handle>@users.noreply.github.com` authors (`git log --format='%h %ae %s'`).
+   - Clean working tree (`git status --short --untracked-files=all`), manual cloud/console changes reconciled in `docs/`, `chore(release): bump client version to X.Y.Z` present iff shipped client inputs changed (`check:version` passes without unintended waivers), and if screenshot-captured UI/styles changed visually, `docs/screenshots/*.webp` refreshed & visually inspected (or `Screenshots-Impact: none (<reason>)`).
 
 ---
 
@@ -129,9 +130,9 @@ After step 4, confirm `docker ps -a --filter name=rozdelmudro` shows zero leftov
 
 Present **one concise Pre-Merge Scorecard** covering:
 
-1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts **and a `Duration` column** showing each `npm` step duration + combined total so regressions stand out — unit tests, emulator rules/functions suite, security scanners, E2E projects, and conditional Visual Coverage + Visual Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD capture inspected manually)` / `0 changed` / `N/A` / `FAIL` with an explicit note that it covers iPhone 15 Light mode only and does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` findings as `FAIL`). Whenever `visual:diff` ran, always print `file:///.../visual-gallery/index.html` inside a fenced `text` code block (1-click copy for the browser address bar; never start a local HTTP server).
-2. **Triggered Rubric & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Optional Polish (Non-Blocking)** as numbered `A1…` / `B1…` Markdown tables with `ID | Sev | Finding (Plain English) | Effort | Pros (Do Now) | Cons / Risk (Defer)`, ordered easiest-first in Group B).
+1. **Automated Gate Matrix** (`PASS` / `FAIL` / `SKIPPED` with exact counts **and a `Duration` column** per `npm` step + total — unit tests, emulator rules/functions, security scanners, E2E projects, and conditional Visual Coverage + Diff reported as `N changed / M new - reviewed` / `K base-failed - reviewed (HEAD inspected manually)` / `0 changed` / `N/A` / `FAIL`, noting iPhone 15 Light only — does not replace `344px`–`4K`, Dark mode, or README screenshots; treat `baseCrashed`, `failed > 0`, and any `axe`/`overflow`/`consoleErrors` as `FAIL`). Whenever `visual:diff` ran, print `file:///.../visual-gallery/index.html` in a fenced `text` block (1-click copy; never leave a local HTTP server running).
+2. **Triggered Rubric, Live Browser & Cold Review Summary** (tier, mode `dual-model` vs. `single-provider` vs. `internal-only (external skipped)`, Live Browser UX status `PASS` / `PARTIAL (diff states not exercised)` / `FAIL` / `SKIPPED (opted out)` / `N/A`, separate UX vs. Engineering/Security reconciliation tables when applicable, and `P0`–`P3` + `INFO` findings split into **Group A — Fix Before Merge** and **Group B — Optional Polish (Non-Blocking)** as numbered `A1…` / `B1…` Markdown tables with `ID | Sev | Finding (Plain English) | Effort | Pros (Do Now) | Cons / Risk (Defer)`, ordered easiest-first in Group B).
 3. **Commit Hygiene & Phase Closure** (`PASS` / `NEEDS ATTENTION`).
-4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` / `NO-GO`.
+4. **Overall Verdict:** `GO` / `GO WITH MINOR CAVEATS` *(cap here when Live Browser is `PARTIAL`)* / `NO-GO`.
 
 **Mandatory Hard Stop:** Do **not** apply fixes, commit, merge, or push until the user reviews the scorecard and gives explicit sign-off.
