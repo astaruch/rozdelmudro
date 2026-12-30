@@ -67,10 +67,18 @@ export const FLOW_7_SCENARIOS: VisualScenario[] = [
       await gotoApp(page);
       await createOwnTrip(page, { name: 'Tatry Skupina', creator: 'Adam', members: 'Martin, Lucia' });
       await goToMobileTab(page, 'group');
-      await page.getByTestId('open-add-trip-members-btn').click();
-      await page.getByTestId('add-trip-members-textarea').fill('Petra');
-      await page.getByTestId('add-members-submit-btn').click();
-      await expect(page.getByTestId('trip-members-add-status')).toContainText('Petra');
+      const modalTrigger = page.getByTestId('open-add-trip-members-btn');
+      if ((await modalTrigger.count()) > 0) {
+        await modalTrigger.click();
+        await page.getByTestId('add-trip-members-textarea').fill('Petra');
+        await page.getByTestId('add-members-submit-btn').click();
+        await expect(page.getByTestId('trip-members-add-status')).toContainText('Petra');
+      } else {
+        // Fallback for base origin/main before AddTripMembersModal replaced the inline input
+        await page.getByTestId('add-trip-member-input').fill('Petra');
+        await page.getByTestId('add-trip-member-btn').click();
+        await expect(page.getByTestId('member-mgmt-notice')).toBeVisible();
+      }
     },
   },
   {
