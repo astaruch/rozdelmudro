@@ -1048,6 +1048,18 @@ describe('Phase 5 — Detailed Web Push Backend, Bundled Zero-CDN SW, PWA Instal
       expect(pagesYml).toContain('rozdelmudro/*|financesplit/*)');
       expect(pagesYml).toContain('git add -- rozdelmudro/ financesplit/');
       expect(pagesYml).toContain('VITE_OUT_DIR: dist-financesplit');
+
+      // CI workflow parallel cross-engine E2E promotion & workflow_call-safe concurrency
+      const ciYml = readFileSync(resolve(ROOT_DIR, '.github/workflows/ci.yml'), 'utf8');
+      expect(ciYml).toContain('group: ci-${{ github.event_name }}-${{ github.ref }}');
+      expect(ciYml).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
+      expect(ciYml).not.toContain('e2e-cross-engine-main:');
+      expect(ciYml).toMatch(/^\s{2}e2e-firefox:\n\s{4}name: Playwright Firefox \(FullHD \+ 4K\)\n\s{4}runs-on: ubuntu-latest/m);
+      expect(ciYml).toContain('playwright install --with-deps firefox');
+      expect(ciYml).toContain('--project=desktop-firefox-fullhd --project=desktop-firefox-4k');
+      expect(ciYml).toMatch(/^\s{2}e2e-webkit:\n\s{4}name: Playwright WebKit \(iPhone 15 Pro \+ iPad Mini\)\n\s{4}runs-on: ubuntu-latest/m);
+      expect(ciYml).toContain('playwright install --with-deps webkit');
+      expect(ciYml).toContain('--project=ios-webkit-iphone15pro --project=ipad-mini-webkit');
     });
   });
 
